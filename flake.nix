@@ -11,6 +11,11 @@
       url = "github:edolstra/flake-compat";
       flake = false;
     };
+    # Zig for building libghostty-vt (ghostty-vt crate); see nix/ghostty.nix.
+    zig = {
+      url = "github:mitchellh/zig-overlay";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     # Rex beta, snapshot channel. Lock pins the immutable release URL.
     rex = {
       url = "https://pkgs.superlogical.com/rex/nix/snapshot.tar.gz";
@@ -30,6 +35,7 @@
       flake-utils,
       rust-overlay,
       crane,
+      zig,
       nargs,
       ...
     }:
@@ -45,32 +51,48 @@
           type: pkgs :: Pkgs
         */
         pkgs = import nixpkgs { inherit system overlays; };
-        rustAttrs = import ./nix/rust.nix { inherit pkgs crane rev; };
+        ghostty = import ./nix/ghostty.nix {
+          inherit pkgs;
+          zig = zig.packages.${system}."0.17.1";
+        };
+        rustAttrs = import ./nix/rust.nix {
+          inherit
+            pkgs
+            crane
+            rev
+            ghostty
+            ;
+        };
       in
       {
         formatter = pkgs.nixfmt;
 
-        devShells.default = pkgs.mkShell {
-          # `packages` (nativeBuildInputs) puts dev's share/ on XDG_DATA_DIRS,
-          # which is how shells find its completions under direnv.
-          packages = [
-            (nargs.lib.mkCli pkgs {
-              name = "dev";
-              file = "commands.nix";
-            })
-          ];
-          buildInputs = [
-            rustAttrs.rust-shell
-            pkgs.cargo-nextest
-            pkgs.nixfmt
-          ];
+        devShells.default = pkgs.mkShell (
+          ghostty.env
+          // {
+            # `packages` (nativeBuildInputs) puts dev's share/ on XDG_DATA_DIRS,
+            # which is how shells find its completions under direnv.
+            packages = [
+              (nargs.lib.mkCli pkgs {
+                name = "dev";
+                file = "commands.nix";
+              })
+            ];
+            buildInputs = [
+              rustAttrs.rust-shell
+              pkgs.cargo-nextest
+              pkgs.nixfmt
+              ghostty.zig
+            ];
 
-          # tix stubs for commands.nix, pinned to the locked nargs (see tix.toml).
-          shellHook = ''
-            mkdir -p .nargs
-            ln -sfn ${nargs}/nargs.tix .nargs/nargs.tix
-          '';
-        };
+            # tix stubs for commands.nix, pinned to the locked nargs (see tix.toml).
+            shellHook = ''
+              mkdir -p .nargs
+              ln -sfn ${nargs}/nargs.tix .nargs/nargs.tix
+            ''
+            + ghostty.zigCacheHook;
+          }
+        );
 
         packages.default = rustAttrs.binary;
 

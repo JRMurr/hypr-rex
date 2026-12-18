@@ -6,6 +6,8 @@
   crane,
   # Git short rev appended to the version (`0.1.0+abc1234`); null for plain.
   rev ? null,
+  # Offline libghostty-vt inputs (nix/ghostty.nix).
+  ghostty,
 }:
 
 let
@@ -23,13 +25,16 @@ let
       ../crates
       ../Cargo.toml
       ../Cargo.lock
+      # Test fixtures, read with include_bytes!.
+      ../docs/fixtures
     ];
   };
 
-  commonArgs = {
+  commonArgs = ghostty.env // {
     inherit src;
     pname = "hypr-rex";
     version = baseVersion;
+    preBuild = ghostty.zigCacheHook;
   };
 
   cargoArtifacts = craneLib.buildDepsOnly commonArgs;
@@ -71,8 +76,7 @@ let
     checkArgs
     // {
       cargoArtifacts = checkArtifacts;
-      # TODO: drop --no-tests once the first test lands.
-      cargoNextestExtraArgs = "--no-tests=pass --failure-output immediate --success-output never";
+      cargoNextestExtraArgs = "--failure-output immediate --success-output never";
       HEGEL_TEST_CASES = "10000";
     }
   );
