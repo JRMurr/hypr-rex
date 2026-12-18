@@ -1,0 +1,75 @@
+{
+  inputs = {
+    nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
+    flake-utils.url = "github:numtide/flake-utils";
+    rust-overlay = {
+      url = "github:oxalica/rust-overlay";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    crane.url = "github:ipetkov/crane";
+    flake-compat = {
+      url = "github:edolstra/flake-compat";
+      flake = false;
+    };
+    nargs = {
+      url = "github:JRMurr/nargs";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.crane.follows = "crane";
+    };
+  };
+
+  outputs =
+    {
+      self,
+      nixpkgs,
+      flake-utils,
+      rust-overlay,
+      crane,
+      nargs,
+      ...
+    }:
+    let
+      # `dirtyShortRev` covers builds from an uncommitted tree.
+      rev = self.shortRev or self.dirtyShortRev or null;
+    in
+    flake-utils.lib.eachDefaultSystem (
+      system:
+      let
+        overlays = [ (import rust-overlay) ];
+        /**
+          type: pkgs :: Pkgs
+        */
+        pkgs = import nixpkgs { inherit system overlays; };
+        rustAttrs = import ./nix/rust.nix { inherit pkgs crane rev; };
+      in
+      {
+        formatter = pkgs.nixfmt;
+
+        devShells.default = pkgs.mkShell {
+          # `packages` (nativeBuildInputs) puts dev's share/ on XDG_DATA_DIRS,
+          # which is how shells find its completions under direnv.
+          packages = [
+            (nargs.lib.mkCli pkgs {
+              name = "dev";
+              file = "commands.nix";
+            })
+          ];
+          buildInputs = [
+            rustAttrs.rust-shell
+            pkgs.cargo-nextest
+            pkgs.nixfmt
+          ];
+
+          # tix stubs for commands.nix, pinned to the locked nargs (see tix.toml).
+          shellHook = ''
+            mkdir -p .nargs
+            ln -sfn ${nargs}/nargs.tix .nargs/nargs.tix
+          '';
+        };
+
+        packages.default = rustAttrs.binary;
+
+        checks = rustAttrs.checks;
+      }
+    );
+}

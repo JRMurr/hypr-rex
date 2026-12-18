@@ -1,0 +1,4 @@
+[toolchain]
+# https://rust-lang.github.io/rustup-components-history/
+channel = "1.98.0"
+components = ["cargo", "clippy", "rustfmt"]

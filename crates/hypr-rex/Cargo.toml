@@ -1,0 +1,10 @@
+[package]
+name = "hypr-rex"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+
+[[bin]]
+name = "hypr-rex"
+path = "src/main.rs"

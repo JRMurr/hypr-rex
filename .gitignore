@@ -7,3 +7,11 @@ result-*
 
 # Ignore NixOS interactive test driver history
 **/.nixos-test-history
+
+/target
+
+# hegel failure database
+.hegel/
+
+# nargs tix stubs, linked by the dev shell
+.nargs/
