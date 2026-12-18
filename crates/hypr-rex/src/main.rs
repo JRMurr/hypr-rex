@@ -11,6 +11,7 @@ mod title;
 mod tty;
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -107,6 +108,7 @@ async fn run(cli: Cli) -> Result<()> {
                 terminal: config.terminal,
                 exe: std::env::current_exe()?,
                 server: endpoint.clone(),
+                spawn_timeout: Duration::from_secs(config.spawn_timeout_secs),
             };
             return daemon::run(Server::parse(&endpoint), launcher).await;
         }

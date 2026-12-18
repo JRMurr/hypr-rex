@@ -27,6 +27,86 @@ pub struct Window {
     pub label: String,
     /// Terminal blocks in its tiled layout, in layout order.
     pub blocks: Vec<String>,
+    /// The tiled layout of its terminal blocks.
+    pub tree: Option<Tree>,
+}
+
+/// A tab's split tree, holding terminal blocks only.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Tree {
+    Leaf(String),
+    Split(Box<Split>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Split {
+    pub direction: Direction,
+    /// The `before` side's share.
+    pub ratio: f64,
+    /// Left or top.
+    pub before: Tree,
+    /// Right or bottom.
+    pub after: Tree,
+}
+
+/// How a split lays out its sides.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Direction {
+    /// Side by side.
+    Horizontal,
+    /// Stacked.
+    Vertical,
+}
+
+/// Where a window goes beside another.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Side {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+impl Tree {
+    /// The leaves in layout order: each split's `before` side first.
+    pub fn leaves(&self) -> Vec<&str> {
+        match self {
+            Tree::Leaf(block) => vec![block],
+            Tree::Split(split) => {
+                let mut leaves = split.before.leaves();
+                leaves.extend(split.after.leaves());
+                leaves
+            }
+        }
+    }
+
+    pub fn first(&self) -> &str {
+        match self {
+            Tree::Leaf(block) => block,
+            Tree::Split(split) => split.before.first(),
+        }
+    }
+
+    /// The tree of `node`'s blocks that `keep` accepts. A split losing a side becomes the other.
+    fn prune(node: &Node, keep: &impl Fn(&str) -> bool) -> Option<Tree> {
+        if let Some(id) = &node.block_id {
+            return keep(id).then(|| Tree::Leaf(id.clone()));
+        }
+
+        let split = node.split.as_ref()?;
+        let before = Tree::prune(&split.before, keep);
+        let after = Tree::prune(&split.after, keep);
+        match (before, after) {
+            (Some(before), Some(after)) => Some(Tree::Split(Box::new(Split {
+                direction: split.direction,
+                ratio: split.ratio,
+                before,
+                after,
+            }))),
+            (side, None) | (None, side) => side,
+        }
+    }
 }
 
 impl Session {
@@ -34,10 +114,18 @@ impl Session {
         let windows = view
             .windows
             .iter()
-            .map(|window| Window {
-                id: window.window_id.clone(),
-                label: window.label.clone(),
-                blocks: terminal_blocks(window),
+            .map(|window| {
+                let tree = terminal_tree(window);
+                let blocks = tree
+                    .as_ref()
+                    .map(|t| t.leaves().into_iter().map(str::to_string).collect())
+                    .unwrap_or_default();
+                Window {
+                    id: window.window_id.clone(),
+                    label: window.label.clone(),
+                    blocks,
+                    tree,
+                }
             })
             .collect();
 
@@ -51,41 +139,21 @@ impl Session {
     }
 }
 
-/// A window's tiled terminal blocks, in layout order.
-fn terminal_blocks(window: &ViewWindow) -> Vec<String> {
-    let mut blocks = Vec::new();
-    for layer in &window.layers {
-        if layer.kind != TILED {
-            continue;
-        }
-        let Some(layout) = &layer.layout else {
-            continue;
-        };
-
-        let mut leaves = Vec::new();
-        layout.leaves(&mut leaves);
-
-        let terminal = |id: &&String| {
-            layer
-                .blocks
-                .iter()
-                .any(|b| &b.block_id == *id && b.creator_name == TERMINAL_CREATOR)
-        };
-        blocks.extend(leaves.iter().filter(terminal).cloned());
-    }
-    blocks
-}
-
-impl Node {
-    fn leaves(&self, out: &mut Vec<String>) {
-        if let Some(id) = &self.block_id {
-            out.push(id.clone());
-        }
-        if let Some(split) = &self.split {
-            split.before.leaves(out);
-            split.after.leaves(out);
-        }
-    }
+/// A window's tiled layout of terminal blocks, from its first tiled layer that has one.
+fn terminal_tree(window: &ViewWindow) -> Option<Tree> {
+    window
+        .layers
+        .iter()
+        .filter(|layer| layer.kind == TILED)
+        .find_map(|layer| {
+            let terminal = |id: &str| {
+                layer
+                    .blocks
+                    .iter()
+                    .any(|b| b.block_id == id && b.creator_name == TERMINAL_CREATOR)
+            };
+            Tree::prune(layer.layout.as_ref()?, &terminal)
+        })
 }
 
 /// What a block's window title names.
@@ -172,11 +240,13 @@ pub struct Layer {
 #[derive(Debug, Deserialize)]
 pub struct Node {
     pub block_id: Option<String>,
-    pub split: Option<Box<Split>>,
+    pub split: Option<Box<ViewSplit>>,
 }
 
 #[derive(Debug, Deserialize)]
-pub struct Split {
+pub struct ViewSplit {
+    pub direction: Direction,
+    pub ratio: f64,
     pub before: Node,
     pub after: Node,
 }
@@ -236,6 +306,43 @@ mod tests {
 
         assert_eq!(leaves.len(), 4);
         assert_eq!(session.windows[0].blocks, leaves);
+    }
+
+    #[test]
+    fn from_view_keeps_the_split_tree() {
+        // (h 0.3 A (v 0.5 (h 0.75 B C) D))
+        let session = Session::from_view(&fixture("view-deep"));
+        let window = &session.windows[0];
+        let [a, b, c, d] = [0, 1, 2, 3].map(|i| Tree::Leaf(window.blocks[i].clone()));
+        let split = |direction, ratio, before, after| {
+            Tree::Split(Box::new(Split {
+                direction,
+                ratio,
+                before,
+                after,
+            }))
+        };
+        let expected = split(
+            Direction::Horizontal,
+            0.3,
+            a,
+            split(
+                Direction::Vertical,
+                0.5,
+                split(Direction::Horizontal, 0.75, b, c),
+                d,
+            ),
+        );
+        assert_eq!(window.tree, Some(expected));
+    }
+
+    #[test]
+    fn from_view_prunes_other_block_kinds_from_the_tree() {
+        let mut view = fixture("view-right");
+        view.windows[0].layers[0].blocks[0].creator_name = "com.example.browser".into();
+        let session = Session::from_view(&view);
+        let kept = session.windows[0].blocks[0].clone();
+        assert_eq!(session.windows[0].tree, Some(Tree::Leaf(kept)));
     }
 
     #[test]

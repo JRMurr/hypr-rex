@@ -129,6 +129,7 @@ mod tests {
                 id: id.to_string(),
                 label: String::new(),
                 blocks: blocks.iter().map(|&n| block(n)).collect(),
+                tree: None,
             })
             .collect();
         Session {

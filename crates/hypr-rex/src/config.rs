@@ -6,6 +6,7 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 
 const DEFAULT_TERMINAL: &str = "ghostty";
+const DEFAULT_SPAWN_TIMEOUT_SECS: u64 = 10;
 /// dmenu-style: entries on stdin, the pick on stdout. The prompt is in `$HYPR_REX_PROMPT`.
 const DEFAULT_MENU: &str = r#"rofi -dmenu -i -p "$HYPR_REX_PROMPT""#;
 
@@ -18,6 +19,8 @@ pub struct Config {
     pub terminal: String,
     /// The picker `hypr-rex menu` runs through `sh -c`.
     pub menu: String,
+    /// Seconds a pane window may take to open before the daemon spawns it again.
+    pub spawn_timeout_secs: u64,
 }
 
 impl Default for Config {
@@ -26,6 +29,7 @@ impl Default for Config {
             server: None,
             terminal: DEFAULT_TERMINAL.into(),
             menu: DEFAULT_MENU.into(),
+            spawn_timeout_secs: DEFAULT_SPAWN_TIMEOUT_SECS,
         }
     }
 }
@@ -71,6 +75,7 @@ mod tests {
                 server: Some("unix:///run/rex/server.sock".into()),
                 terminal: "ghostty".into(),
                 menu: DEFAULT_MENU.into(),
+                spawn_timeout_secs: DEFAULT_SPAWN_TIMEOUT_SECS,
             }
         );
     }

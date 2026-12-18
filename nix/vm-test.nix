@@ -39,6 +39,29 @@ let
     printf '%s\n' "$entries" >> /tmp/menu-entries
     printf '%s\n' "$entries" | grep -F -m1 -- "$want" || printf '%s\n' "$want"
   '';
+  # A session with one pane on the left, at 30%, and two stacked on the right.
+  shellBlock = {
+    block.flavor = "com.superlogical.terminal.shell";
+  };
+  mirroredSession = pkgs.writeText "mirrored.json" (
+    builtins.toJSON {
+      label = "mirrored";
+      initial_windows = [
+        {
+          layout.split = {
+            direction = "horizontal";
+            ratio = 0.3;
+            before = shellBlock;
+            after.split = {
+              direction = "vertical";
+              before = shellBlock;
+              after = shellBlock;
+            };
+          };
+        }
+      ];
+    }
+  );
   menuConfig = pkgs.writeText "menu.toml" ''
     menu = "${stubPicker}"
   '';
@@ -76,7 +99,11 @@ pkgs.testers.runNixOSTest {
 
       services.hypr-rex = {
         enable = true;
-        settings.server = rexSocket;
+        settings = {
+          server = rexSocket;
+          # Room for Ghostty under QEMU without KVM; see SLOW.
+          spawn_timeout_secs = 300;
+        };
       };
 
       environment.systemPackages = [
@@ -91,6 +118,11 @@ pkgs.testers.runNixOSTest {
   testScript = ''
     import json
     import time
+
+    machine.wait_for_unit("multi-user.target")
+    # Without KVM, QEMU emulates the CPU and everything takes many times longer.
+    SLOW = 1 if machine.succeed("systemd-detect-virt").strip() == "kvm" else 10
+    print(f"timeouts scaled by {SLOW}")
 
     def rex(args):
         return machine.succeed(f"as-user rex -S ${rexSocket} --autostart=false {args}")
@@ -113,7 +145,7 @@ pkgs.testers.runNixOSTest {
     def wait_panes(count, timeout=30):
         machine.wait_until_succeeds(
             f"as-user hyprctl clients -j | jq -e '[.[] | select(.class | startswith(\"dev.hyprrex.b\"))] | length == {count}'",
-            timeout=timeout,
+            timeout=timeout * SLOW,
         )
 
     def menu(*picks):
@@ -121,23 +153,36 @@ pkgs.testers.runNixOSTest {
         machine.succeed(f"as-user sh -c \"printf '%s\\n' {lines} > /tmp/picks\"")
         hypr_rex("--config ${menuConfig} menu")
 
+    MONITOR_WIDTH = 1280
+
+    def block_class(block):
+        return "dev.hyprrex.b" + block.removeprefix("block:")
+
+    def geometry():
+        """Our windows' rectangles, (x, y, width, height), by block."""
+        clients = json.loads(machine.succeed("as-user hyprctl clients -j"))
+        return {
+            "block:" + c["class"].removeprefix("dev.hyprrex.b"): (*c["at"], *c["size"])
+            for c in clients
+            if c["class"].startswith("dev.hyprrex.b")
+        }
+
     def shown_special():
         monitors = json.loads(machine.succeed("as-user hyprctl monitors -j"))
         return monitors[0]["specialWorkspace"]["name"]
 
-    machine.wait_for_unit("multi-user.target")
-    machine.wait_until_succeeds("ls ${runtimeDir}/hypr/*/.socket.sock", timeout=120)
+    machine.wait_until_succeeds("ls ${runtimeDir}/hypr/*/.socket.sock", timeout=120 * SLOW)
 
     machine.succeed("as-user systemd-run --user --unit=rex-server rex-server")
-    machine.wait_until_succeeds("test -S ${runtimeDir}/rex.sock", timeout=30)
+    machine.wait_until_succeeds("test -S ${runtimeDir}/rex.sock", timeout=30 * SLOW)
 
     # What Hyprland's systemd integration does in a real session.
     machine.succeed("as-user systemctl --user import-environment WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE")
     machine.succeed("as-user systemctl --user start hypr-rex")
-    machine.wait_until_succeeds("as-user hypr-rex ls --json", timeout=30)
+    machine.wait_until_succeeds("as-user hypr-rex ls --json", timeout=30 * SLOW)
 
     rex("new work")
-    machine.wait_until_succeeds("as-user hypr-rex ls | grep -q work", timeout=10)
+    machine.wait_until_succeeds("as-user hypr-rex ls | grep -q work", timeout=10 * SLOW)
     work = tab("work")
     first = work["blocks"][0]
     workspace = "special:" + work["workspace"]
@@ -159,19 +204,19 @@ pkgs.testers.runNixOSTest {
 
     with subtest("toggle hides the workspace and keeps its windows"):
         hypr_rex("toggle work")
-        machine.wait_until_succeeds("as-user hyprctl monitors -j | jq -e '.[0].specialWorkspace.name == \"\"'")
+        machine.wait_until_succeeds("as-user hyprctl monitors -j | jq -e '.[0].specialWorkspace.name == \"\"'", timeout=30 * SLOW)
         assert len(panes()) == 2, panes()
 
     with subtest("toggle without a target brings back the last tab"):
         hypr_rex("toggle")
-        machine.wait_until_succeeds(f"as-user hyprctl monitors -j | jq -e '.[0].specialWorkspace.name == \"{workspace}\"'")
+        machine.wait_until_succeeds(f"as-user hyprctl monitors -j | jq -e '.[0].specialWorkspace.name == \"{workspace}\"'", timeout=30 * SLOW)
         hypr_rex("toggle")
-        machine.wait_until_succeeds("as-user hyprctl monitors -j | jq -e '.[0].specialWorkspace.name == \"\"'")
+        machine.wait_until_succeeds("as-user hyprctl monitors -j | jq -e '.[0].specialWorkspace.name == \"\"'", timeout=30 * SLOW)
 
     with subtest("each window's title names its session, tab and block"):
         machine.wait_until_succeeds(
             "as-user hyprctl clients -j | jq -e '[.[] | select(.class | startswith(\"dev.hyprrex.b\")) | .title | startswith(\"work · \")] | (length > 0) and all'",
-            timeout=10,
+            timeout=10 * SLOW,
         )
 
     with subtest("exiting a pane's shell removes its window"):
@@ -181,14 +226,50 @@ pkgs.testers.runNixOSTest {
 
     with subtest("a restarted daemon adopts windows instead of spawning more"):
         machine.succeed("as-user systemctl --user restart hypr-rex")
-        machine.wait_until_succeeds("as-user hypr-rex ls --json", timeout=30)
-        time.sleep(3)
+        machine.wait_until_succeeds("as-user hypr-rex ls --json", timeout=30 * SLOW)
+        time.sleep(3 * SLOW)
         assert len(panes()) == 1, panes()
         rex(f"split -b {first}")
+        # A hidden tab's new windows wait for it to show.
+        time.sleep(3 * SLOW)
+        assert len(panes()) == 1, panes()
+        hypr_rex("show work")
         wait_panes(2)
 
     with subtest("killing the session leaves no windows"):
         rex("kill work")
+        wait_panes(0)
+
+    with subtest("a session opens in Rex's arrangement"):
+        rex("api call session.create \"$(cat ${mirroredSession})\"")
+        machine.wait_until_succeeds("as-user hypr-rex ls | grep -q mirrored", timeout=10 * SLOW)
+        left, top_right, bottom_right = tab("mirrored")["blocks"]
+        hypr_rex("show mirrored")
+        wait_panes(3, timeout=60)
+        # The ratio is set once the last window opens.
+        machine.wait_until_succeeds(
+            f"as-user hyprctl clients -j | jq -e '.[] | select(.class == \"{block_class(left)}\") | .size[0] < 640'",
+            timeout=10 * SLOW,
+        )
+        rects = geometry()
+        print(rects)
+        (lx, ly, lw, lh), (tx, ty, tw, th), (bx, by, bw, bh) = (
+            rects[left], rects[top_right], rects[bottom_right]
+        )
+        assert lx < tx and tx == bx, rects
+        assert ty < by, rects
+        assert lh > th and lh > bh, rects
+        assert abs(lw / MONITOR_WIDTH - 0.3) < 0.05, rects
+        machine.screenshot("mirrored")
+
+    with subtest("a split below a block opens below its window"):
+        rex(f"split --split below -b {left}")
+        wait_panes(4)
+        rects = geometry()
+        new = next(b for b in rects if b not in (left, top_right, bottom_right))
+        (lx, ly, lw, lh), (nx, ny, nw, nh) = rects[left], rects[new]
+        assert nx == lx and ny > ly, rects
+        rex("kill mirrored")
         wait_panes(0)
 
     with subtest("the menu creates a session and shows it"):
@@ -211,7 +292,7 @@ pkgs.testers.runNixOSTest {
         started = time.monotonic()
         menu("Rex offline")
         elapsed = time.monotonic() - started
-        assert elapsed < 5, elapsed
+        assert elapsed < 5 * SLOW, elapsed
         assert "Rex offline" in machine.succeed("cat /tmp/menu-entries")
   '';
 }

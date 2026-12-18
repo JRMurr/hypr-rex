@@ -3,6 +3,7 @@
 //! Targets Hyprland 0.57, where `dispatch` takes Lua dispatcher expressions only.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
@@ -10,11 +11,18 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::net::UnixStream;
 use tokio::net::unix::OwnedReadHalf;
 
+use crate::model::Side;
+
 const COMMAND_SOCKET: &str = ".socket.sock";
 const EVENT_SOCKET: &str = ".socket2.sock";
 const OK: &str = "ok";
 const SPECIAL_PREFIX: &str = "special:";
 const EVENT_SEPARATOR: &str = ">>";
+const MIN_SPLIT_RATIO: f64 = 0.1;
+/// Tries per command-socket request.
+const ATTEMPTS: u32 = 3;
+const RETRY_DELAY: Duration = Duration::from_millis(100);
+const MAX_SPLIT_RATIO: f64 = 1.9;
 
 /// The running Hyprland instance's sockets.
 #[derive(Clone, Debug)]
@@ -71,7 +79,21 @@ impl Hypr {
     }
 
     /// One request on its own connection: Hyprland serves the command socket synchronously.
+    /// Under load it may drop a connection with the request unread; that one is sent again.
     async fn request(&self, command: &str) -> Result<String> {
+        let mut attempt = 1;
+        loop {
+            match self.send(command).await {
+                Err(err) if attempt < ATTEMPTS && is_reset(&err) => {
+                    attempt += 1;
+                    tokio::time::sleep(RETRY_DELAY).await;
+                }
+                answer => return answer,
+            }
+        }
+    }
+
+    async fn send(&self, command: &str) -> Result<String> {
         let path = self.dir.join(COMMAND_SOCKET);
         let mut socket = UnixStream::connect(&path)
             .await
@@ -152,6 +174,12 @@ impl Event {
     }
 }
 
+/// The peer closed with our request unread, so it never ran.
+fn is_reset(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<std::io::Error>()
+        .is_some_and(|io| io.kind() == std::io::ErrorKind::ConnectionReset)
+}
+
 /// Events give addresses without the `0x` that `clients` and selectors use.
 fn address(raw: &str) -> String {
     format!("0x{raw}")
@@ -180,6 +208,29 @@ pub fn exec_silent(command: &str, workspace: &str) -> String {
 
 pub fn toggle_special(name: &str) -> String {
     format!("hl.dsp.workspace.toggle_special({})", lua_string(name))
+}
+
+/// Focus a window, showing its workspace if hidden.
+pub fn focus(address: &str) -> String {
+    format!("hl.dsp.focus({{ window = {} }})", window(address))
+}
+
+/// Dwindle: open the next window on `side` of the focused one.
+pub fn preselect(side: Side) -> String {
+    let side = match side {
+        Side::Left => "l",
+        Side::Right => "r",
+        Side::Up => "u",
+        Side::Down => "d",
+    };
+    format!("hl.dsp.layout(\"preselect {side}\")")
+}
+
+/// Dwindle: give the focused window's split `share` to its left or top side. Dwindle's ratio
+/// runs 0.1 to 1.9 with 1.0 even, and the first side gets half of it.
+pub fn split_ratio(share: f64) -> String {
+    let ratio = (share * 2.0).clamp(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO);
+    format!("hl.dsp.layout(\"splitratio {ratio} exact\")")
 }
 
 pub fn close(address: &str) -> String {
@@ -278,9 +329,44 @@ mod tests {
             r#"hl.dsp.window.close({ window = "address:0x55e6" })"#
         );
         assert_eq!(
+            focus("0x55e6"),
+            r#"hl.dsp.focus({ window = "address:0x55e6" })"#
+        );
+        assert_eq!(preselect(Side::Up), r#"hl.dsp.layout("preselect u")"#);
+        assert_eq!(preselect(Side::Right), r#"hl.dsp.layout("preselect r")"#);
+        assert_eq!(split_ratio(0.3), r#"hl.dsp.layout("splitratio 0.6 exact")"#);
+        assert_eq!(
             move_silent("0x55e6", "rex-a"),
             r#"hl.dsp.window.move({ workspace = "special:rex-a", follow = false, window = "address:0x55e6" })"#
         );
+    }
+
+    /// A request Hyprland dropped unread, as it does under load, is sent again.
+    #[tokio::test]
+    async fn retries_a_request_dropped_unread() {
+        let dir = std::env::temp_dir().join(format!("hypr-rex-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(COMMAND_SOCKET);
+        let _ = std::fs::remove_file(&path);
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+
+        let server = tokio::spawn(async move {
+            // Closing with the request unread resets the connection.
+            let (dropped, _) = listener.accept().await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            drop(dropped);
+
+            let (mut answered, _) = listener.accept().await.unwrap();
+            let mut request = vec![0; 64];
+            let read = answered.read(&mut request).await.unwrap();
+            assert_eq!(&request[..read], b"/dispatch x");
+            answered.write_all(OK.as_bytes()).await.unwrap();
+        });
+
+        let hypr = Hypr { dir: dir.clone() };
+        hypr.dispatch("x").await.unwrap();
+        server.await.unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Lua reads the literal back as the original text.

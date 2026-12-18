@@ -1,6 +1,7 @@
 //! The daemon: keeps one Ghostty window per placed Rex terminal block, and serves the CLI.
 
 pub mod ipc;
+mod layout;
 mod plan;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,14 +14,13 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 
 use crate::hypr::{self, Client, Event, Hypr};
-use crate::model::{Session, View, Window, block_class, workspace};
+use crate::model::{Session, Tree, View, Window, block_class, class_block, workspace};
 use crate::rex::Server;
 use crate::rex::control::{Control, refused};
 use ipc::{Reply, Request};
+use layout::{Anchor, Launch, schedule};
 use plan::{Action, Pane, World, adopted, plan};
 
-/// How long a spawned window may take to open before it is asked for again.
-const SPAWN_TIMEOUT: Duration = Duration::from_secs(10);
 const SESSION_NOT_FOUND: &str = "session_not_found";
 const SHELL_FLAVOR: &str = "com.superlogical.terminal.shell";
 const TICK: Duration = Duration::from_secs(1);
@@ -55,6 +55,8 @@ pub struct Launcher {
     pub exe: PathBuf,
     /// The Rex endpoint, as the panes should be given it.
     pub server: String,
+    /// How long a spawned window may take to open before it is asked for again.
+    pub spawn_timeout: Duration,
 }
 
 struct Daemon {
@@ -67,6 +69,27 @@ struct Daemon {
     spawning: BTreeMap<String, Instant>,
     /// The tab last shown, which a toggle without a target acts on.
     last: Option<String>,
+    /// The special workspace on screen, as Hyprland last reported it.
+    shown: Option<String>,
+    /// The steered window on its way, which the next waits for.
+    placing: Option<Placing>,
+    /// Workspaces whose steering timed out: their windows open without it until all are open.
+    fallback: BTreeSet<String>,
+}
+
+/// A window opened beside an anchor, waiting to appear so that its split's ratio can be set.
+struct Placing {
+    block: String,
+    workspace: String,
+    anchor: Option<Anchor>,
+    started: Instant,
+}
+
+/// Whether a launch waits its turn and is placed.
+#[derive(Clone, Copy, PartialEq)]
+enum Steering {
+    Steered,
+    Plain,
 }
 
 pub async fn run(server: Server, launcher: Launcher) -> Result<()> {
@@ -88,7 +111,11 @@ pub async fn run(server: Server, launcher: Launcher) -> Result<()> {
         opened: BTreeSet::new(),
         spawning: BTreeMap::new(),
         last: None,
+        shown: None,
+        placing: None,
+        fallback: BTreeSet::new(),
     };
+    daemon.shown = daemon.hypr.shown_special().await?;
     daemon.load().await?;
     daemon.sync().await?;
     eprintln!("hypr-rex: daemon ready, {} sessions", daemon.sessions.len());
@@ -197,10 +224,13 @@ impl Daemon {
         match event {
             Event::WindowOpened { .. } | Event::WindowClosed { .. } | Event::WindowMoved { .. } => {
             }
-            // A tab shown some other way, such as by hand, gets its windows too.
-            Event::SpecialShown(Some(name)) if self.tab_of(&name).is_some() => {
-                self.last = Some(name.clone());
-                self.opened.insert(name);
+            Event::SpecialShown(name) => {
+                self.shown = name.clone();
+                // A tab shown some other way, such as by hand, gets its windows too.
+                if let Some(name) = name.filter(|n| self.tab_of(n).is_some()) {
+                    self.last = Some(name.clone());
+                    self.opened.insert(name);
+                }
             }
             _ => return Ok(()),
         }
@@ -215,9 +245,12 @@ impl Daemon {
         let open: BTreeSet<_> = self
             .clients
             .iter()
-            .filter_map(|c| crate::model::class_block(&c.class))
+            .filter_map(|c| class_block(&c.class))
             .collect();
         self.spawning.retain(|block, _| !open.contains(block));
+        if let Err(err) = self.placed(&open).await {
+            eprintln!("hypr-rex: {err:#}");
+        }
 
         let sessions: Vec<Session> = self.sessions.values().cloned().collect();
         let spawning: BTreeSet<String> = self.spawning.keys().cloned().collect();
@@ -228,22 +261,107 @@ impl Daemon {
             spawning: &spawning,
         });
 
+        let mut spawns = Vec::new();
         for action in actions {
-            if let Err(err) = self.act(action).await {
+            let Action::Spawn(pane) = action else {
+                if let Err(err) = self.act(action).await {
+                    eprintln!("hypr-rex: {err:#}");
+                }
+                continue;
+            };
+            spawns.push(pane);
+        }
+
+        let waiting: BTreeSet<String> = spawns.iter().map(|p| p.workspace.clone()).collect();
+        self.fallback.retain(|ws| waiting.contains(ws));
+
+        let trees = self.trees();
+        let launches = schedule(
+            spawns,
+            &layout::Context {
+                shown: self.shown.as_deref(),
+                trees: &trees,
+                open: &open,
+                fallback: &self.fallback,
+                busy: self.placing.is_some(),
+            },
+        );
+        for launch in launches {
+            let steering = match self.fallback.contains(&launch.pane.workspace) {
+                true => Steering::Plain,
+                false => Steering::Steered,
+            };
+            if let Err(err) = self.launch(launch, steering).await {
                 eprintln!("hypr-rex: {err:#}");
             }
         }
         Ok(())
     }
 
+    /// Each tab's split tree, by workspace.
+    fn trees(&self) -> BTreeMap<String, Tree> {
+        self.sessions
+            .values()
+            .flat_map(|s| s.windows.iter().map(move |w| (s, w)))
+            .filter_map(|(s, w)| Some((workspace(&s.id, &w.id), w.tree.clone()?)))
+            .collect()
+    }
+
+    /// Open a pane's window: focus its anchor and pick the side first, if it has one.
+    async fn launch(&mut self, launch: Launch, steering: Steering) -> Result<()> {
+        let Launch { pane, anchor } = launch;
+        if let Some(anchor) = &anchor {
+            let address = self
+                .address(&anchor.block)
+                .with_context(|| format!("no window for anchor {}", anchor.block))?;
+            self.hypr.dispatch(&hypr::focus(&address)).await?;
+            self.hypr.dispatch(&hypr::preselect(anchor.side)).await?;
+        }
+
+        let command = self.launcher.command(&pane);
+        self.hypr
+            .dispatch(&hypr::exec_silent(&command, &pane.workspace))
+            .await?;
+        self.spawning.insert(pane.block.clone(), Instant::now());
+
+        if steering == Steering::Steered {
+            self.placing = Some(Placing {
+                block: pane.block,
+                workspace: pane.workspace,
+                anchor,
+                started: Instant::now(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Once the steered window is open, give its split Rex's ratio.
+    async fn placed(&mut self, open: &BTreeSet<String>) -> Result<()> {
+        let Some(placing) = self.placing.take_if(|p| open.contains(&p.block)) else {
+            return Ok(());
+        };
+        let Some(anchor) = placing.anchor else {
+            return Ok(());
+        };
+        let address = self
+            .address(&placing.block)
+            .context("the placed window is gone")?;
+        self.hypr.dispatch(&hypr::focus(&address)).await?;
+        self.hypr.dispatch(&hypr::split_ratio(anchor.ratio)).await
+    }
+
+    fn address(&self, block: &str) -> Option<String> {
+        self.clients
+            .iter()
+            .find(|c| class_block(&c.class).as_deref() == Some(block))
+            .map(|c| c.address.clone())
+    }
+
     async fn act(&mut self, action: Action) -> Result<()> {
         match action {
             Action::Spawn(pane) => {
-                let command = self.launcher.command(&pane);
-                self.hypr
-                    .dispatch(&hypr::exec_silent(&command, &pane.workspace))
-                    .await?;
-                self.spawning.insert(pane.block, Instant::now());
+                let launch = Launch { pane, anchor: None };
+                self.launch(launch, Steering::Plain).await?
             }
             Action::Close { address } => self.hypr.dispatch(&hypr::close(&address)).await?,
             Action::Move { address, workspace } => {
@@ -255,11 +373,22 @@ impl Daemon {
         Ok(())
     }
 
-    /// Forget spawns that never opened, so they are tried again. True if any were.
+    /// Forget spawns that never opened, so they are tried again, and stop steering a workspace
+    /// whose window is late. True if anything changed.
     fn expire(&mut self) -> bool {
+        let timeout = self.launcher.spawn_timeout;
+        let late = self.placing.take_if(|p| p.started.elapsed() >= timeout);
+        if let Some(late) = &late {
+            eprintln!(
+                "hypr-rex: warning: {} took over {timeout:?} to open; placing {} plainly",
+                late.block, late.workspace
+            );
+            self.fallback.insert(late.workspace.clone());
+        }
+
         let before = self.spawning.len();
-        self.spawning.retain(|_, at| at.elapsed() < SPAWN_TIMEOUT);
-        self.spawning.len() != before
+        self.spawning.retain(|_, at| at.elapsed() < timeout);
+        late.is_some() || self.spawning.len() != before
     }
 
     async fn serve(&mut self, stream: UnixStream) -> Result<()> {
@@ -502,6 +631,7 @@ mod tests {
                     id: t.to_string(),
                     label: String::new(),
                     blocks: vec![],
+                    tree: None,
                 })
                 .collect(),
         }
@@ -555,6 +685,7 @@ mod tests {
             terminal: "ghostty".into(),
             exe: "/nix/store/x-hypr-rex/bin/hypr-rex".into(),
             server: "unix:///run/user/1000/it's/server.sock".into(),
+            spawn_timeout: Duration::from_secs(1),
         };
         let pane = Pane {
             session: "session:a".into(),
