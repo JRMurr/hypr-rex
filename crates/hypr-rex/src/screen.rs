@@ -104,7 +104,9 @@ pub struct Painted {
 /// background: the formatter recreates the wait by printing a space there and erasing it. A
 /// broken soft wrap, such as a continuation erased or its head scrolled away by a scroll region,
 /// or the last cell before the wrap emptied, comes out differently: rows are written joined, for
-/// the local terminal to wrap again. When that wrap scrolls, the new row's blank cells take the
+/// the local terminal to wrap again. A continuation that starts with erased cells loses them and
+/// what follows on its row, which lands on the row before: the formatter writes erased cells as
+/// cursor movement, which doesn't wrap. When that wrap scrolls, the new row's blank cells take the
 /// background of the character that wrapped, which differs if it was recolored later.
 pub fn paint(stream: &[u8]) -> Result<Painted> {
     let (terminal, len) = decode(stream)?;
@@ -524,8 +526,8 @@ mod tests {
     }
 
     /// Whether a soft wrap is one paint can't carry: a wrapped row ending in an empty cell or
-    /// continuing onto a row with no text or with a styled first cell, or a wrapped row and the
-    /// next one disagreeing that it continues, as when a scroll region scrolls a head away.
+    /// continuing onto a row with no text or with an empty or styled first cell, or a wrapped row
+    /// and the next one disagreeing that it continues, as when a scroll region scrolls a head away.
     fn has_broken_wrap(terminal: &Terminal) -> bool {
         let at = |x, y| {
             terminal
@@ -543,8 +545,10 @@ mod tests {
                 let wrapped = at(0, y).row().unwrap().is_wrapped().unwrap();
                 let continues = at(0, y + 1).row().unwrap().is_wrap_continuation().unwrap();
                 let ends_empty = !at(cols - 1, y).cell().unwrap().has_text().unwrap();
+                let starts_empty = !at(0, y + 1).cell().unwrap().has_text().unwrap();
                 let recolored = at(0, y + 1).cell().unwrap().has_styling().unwrap();
-                wrapped != continues || (wrapped && (ends_empty || recolored || blank(y + 1)))
+                wrapped != continues
+                    || (wrapped && (ends_empty || starts_empty || recolored || blank(y + 1)))
             })
     }
 
