@@ -1,7 +1,15 @@
 # Dev commands, run with `dev <command> [args]` (see github.com/JRMurr/nargs).
 # Toolchain commands (cargo, nix) come from the dev shell's PATH.
-{ command, ... }:
+{
+  inputs,
+  pkgs,
+  command,
+  ...
+}:
 let
+  # Pinned by flake.lock; `rex` on PATH stays the user's own, for their real server.
+  rex = "${inputs.rex.packages.${pkgs.stdenv.hostPlatform.system}.rex}/bin/rex";
+
   # Throwaway Rex server, isolated from the user's own: own socket, state and empty config.
   devRexDir = "target/dev-rex";
   devRexSocket = "unix://$PWD/${devRexDir}/server.sock";
@@ -39,12 +47,12 @@ in
     command "rex" { description = "run a throwaway Rex server in the foreground"; } ''
       mkdir -p ${devRexDir}/state
       : > ${devRexDir}/init.lua
-      exec rex server run --listen "${devRexSocket}" --state-dir ${devRexDir}/state \
+      exec ${rex} server run --listen "${devRexSocket}" --state-dir ${devRexDir}/state \
         --restore=false --config ${devRexDir}/init.lua "$@"
     ''
     // {
       cli = command "rex-cli" { description = "run rex against the throwaway server"; } ''
-        exec rex -S "${devRexSocket}" --autostart=false "$@"
+        exec ${rex} -S "${devRexSocket}" --autostart=false "$@"
       '';
     };
 

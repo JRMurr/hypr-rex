@@ -11,6 +11,11 @@
       url = "github:edolstra/flake-compat";
       flake = false;
     };
+    # Rex beta, snapshot channel. Lock pins the immutable release URL.
+    rex = {
+      url = "https://pkgs.superlogical.com/rex/nix/snapshot.tar.gz";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     nargs = {
       url = "github:JRMurr/nargs";
       inputs.nixpkgs.follows = "nixpkgs";
