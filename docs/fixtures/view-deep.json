@@ -1,0 +1,158 @@
+{
+  "revision": 7,
+  "session_id": "session:01a28707-5dc9-7b7a-aed4-d7dc32c352cb",
+  "label": "fix-deep",
+  "active_window_id": "window:01a28707-5dca-7fe9-9989-2c44273a23c8",
+  "windows": [
+    {
+      "window_id": "window:01a28707-5dca-7fe9-9989-2c44273a23c8",
+      "label": "Window 273a23c8",
+      "focused_block_id": "block:01a28707-5e4e-753f-9d52-bdf2a8a7ead6",
+      "layers": [
+        {
+          "layer_id": "layer:01a28707-5dca-7ff4-81e3-f29792528ced",
+          "kind": "tiled",
+          "bounds": [
+            0,
+            0,
+            1,
+            1
+          ],
+          "layout": {
+            "rect": [
+              0,
+              0,
+              1,
+              1
+            ],
+            "split": {
+              "split_id": "split:01a28707-5e0e-7594-9379-eb4358afa7a4",
+              "direction": "horizontal",
+              "ratio": 0.3,
+              "before": {
+                "rect": [
+                  0,
+                  0,
+                  0.3,
+                  1
+                ],
+                "block_id": "block:01a28707-5e0d-715a-b6ae-13be0a4c9a28"
+              },
+              "after": {
+                "rect": [
+                  0.3,
+                  0,
+                  0.7,
+                  1
+                ],
+                "split": {
+                  "split_id": "split:01a28707-5e2f-7205-a32b-8ba42a10c2bf",
+                  "direction": "vertical",
+                  "ratio": 0.5,
+                  "before": {
+                    "rect": [
+                      0.3,
+                      0,
+                      0.7,
+                      0.5
+                    ],
+                    "split": {
+                      "split_id": "split:01a28707-5e4f-7b66-8c54-64e97697fcff",
+                      "direction": "horizontal",
+                      "ratio": 0.75,
+                      "before": {
+                        "rect": [
+                          0.3,
+                          0,
+                          0.5249999999999999,
+                          0.5
+                        ],
+                        "block_id": "block:01a28707-5e2e-7056-a26b-db3c44192599"
+                      },
+                      "after": {
+                        "rect": [
+                          0.825,
+                          0,
+                          0.175,
+                          0.5
+                        ],
+                        "block_id": "block:01a28707-5e4e-753f-9d52-bdf2a8a7ead6"
+                      }
+                    }
+                  },
+                  "after": {
+                    "rect": [
+                      0.3,
+                      0.5,
+                      0.7,
+                      0.5
+                    ],
+                    "block_id": "block:01a28707-5dc9-7d03-ab2c-edb8ac25e0e7"
+                  }
+                }
+              }
+            }
+          },
+          "blocks": [
+            {
+              "block_id": "block:01a28707-5e0d-715a-b6ae-13be0a4c9a28",
+              "label": "shell",
+              "creator_name": "com.superlogical.terminal",
+              "flavor": "com.superlogical.terminal.shell",
+              "host_id": "eb5e47f5-7843-4736-b18e-4e37daedd952",
+              "ui": [
+                "terminal"
+              ],
+              "drop": [
+                "file",
+                "directory"
+              ]
+            },
+            {
+              "block_id": "block:01a28707-5e2e-7056-a26b-db3c44192599",
+              "label": "shell",
+              "creator_name": "com.superlogical.terminal",
+              "flavor": "com.superlogical.terminal.shell",
+              "host_id": "eb5e47f5-7843-4736-b18e-4e37daedd952",
+              "ui": [
+                "terminal"
+              ],
+              "drop": [
+                "file",
+                "directory"
+              ]
+            },
+            {
+              "block_id": "block:01a28707-5e4e-753f-9d52-bdf2a8a7ead6",
+              "label": "shell",
+              "creator_name": "com.superlogical.terminal",
+              "flavor": "com.superlogical.terminal.shell",
+              "host_id": "eb5e47f5-7843-4736-b18e-4e37daedd952",
+              "ui": [
+                "terminal"
+              ],
+              "drop": [
+                "file",
+                "directory"
+              ]
+            },
+            {
+              "block_id": "block:01a28707-5dc9-7d03-ab2c-edb8ac25e0e7",
+              "label": "shell",
+              "creator_name": "com.superlogical.terminal",
+              "flavor": "com.superlogical.terminal.shell",
+              "host_id": "eb5e47f5-7843-4736-b18e-4e37daedd952",
+              "ui": [
+                "terminal"
+              ],
+              "drop": [
+                "file",
+                "directory"
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

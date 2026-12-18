@@ -1,0 +1,86 @@
+{
+  "revision": 3,
+  "session_id": "session:01a28707-379b-7576-873b-f2adf1762b17",
+  "label": "fix-right",
+  "active_window_id": "window:01a28707-37ab-7bfa-ad9e-9d478ecd3b16",
+  "windows": [
+    {
+      "window_id": "window:01a28707-37ab-7bfa-ad9e-9d478ecd3b16",
+      "label": "Window 8ecd3b16",
+      "focused_block_id": "block:01a28707-37e9-7eca-84c3-d950c1cd35cf",
+      "layers": [
+        {
+          "layer_id": "layer:01a28707-37ab-7c03-8baf-200899e323e6",
+          "kind": "tiled",
+          "bounds": [
+            0,
+            0,
+            1,
+            1
+          ],
+          "layout": {
+            "rect": [
+              0,
+              0,
+              1,
+              1
+            ],
+            "split": {
+              "split_id": "split:01a28707-37eb-7346-8153-69d0a3548b09",
+              "direction": "horizontal",
+              "ratio": 0.5,
+              "before": {
+                "rect": [
+                  0,
+                  0,
+                  0.5,
+                  1
+                ],
+                "block_id": "block:01a28707-379b-76e1-90bc-fd715817c490"
+              },
+              "after": {
+                "rect": [
+                  0.5,
+                  0,
+                  0.5,
+                  1
+                ],
+                "block_id": "block:01a28707-37e9-7eca-84c3-d950c1cd35cf"
+              }
+            }
+          },
+          "blocks": [
+            {
+              "block_id": "block:01a28707-379b-76e1-90bc-fd715817c490",
+              "label": "shell",
+              "creator_name": "com.superlogical.terminal",
+              "flavor": "com.superlogical.terminal.shell",
+              "host_id": "eb5e47f5-7843-4736-b18e-4e37daedd952",
+              "ui": [
+                "terminal"
+              ],
+              "drop": [
+                "file",
+                "directory"
+              ]
+            },
+            {
+              "block_id": "block:01a28707-37e9-7eca-84c3-d950c1cd35cf",
+              "label": "shell",
+              "creator_name": "com.superlogical.terminal",
+              "flavor": "com.superlogical.terminal.shell",
+              "host_id": "eb5e47f5-7843-4736-b18e-4e37daedd952",
+              "ui": [
+                "terminal"
+              ],
+              "drop": [
+                "file",
+                "directory"
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "type": "response",
+  "id": "10",
+  "seq": 12,
+  "payload": {
+    "content": "\r\n\u001b[0m\u001b[1m\u001b[38;5;7mfsh\u001b[0m \u001b[0m\u001b[1m\u001b[38;5;6m~\u001b[0m via \u001b[0m\u001b[1m\u001b[38;2;137;180;250m\u2744\ufe0f  \u001b[0mat \u001b[0m\u001b[1m\u001b[38;2;249;226;175m21:45:57\u001b[0m \r\n\u001b[0m\u001b[1m\u001b[38;2;166;227;161m\u276f\u001b[0m \u001b[0m\u001b[38;2;137;180;250mprintf\u001b[0m\u001b[38;2;205;214;244m \u001b[0m\u001b[38;2;242;205;205mhello-probe\u001b[0m\u001b[38;2;250;179;135m;\u001b[0m\u001b[38;2;205;214;244m \u001b[0m\u001b[38;2;137;180;250mecho\u001b[0m\r\nhello-probe\r\n\r\n\u001b[0m\u001b[1m\u001b[38;5;7mfsh\u001b[0m \u001b[0m\u001b[1m\u001b[38;5;6m~\u001b[0m via \u001b[0m\u001b[1m\u001b[38;2;137;180;250m\u2744\ufe0f  \u001b[0mat \u001b[0m\u001b[1m\u001b[38;2;249;226;175m21:46:00\u001b[0m \r\n\u001b[0m\u001b[1m\u001b[38;2;166;227;161m\u276f\u001b[0m \u001b[0m\u001b[38;2;137;180;250mecho\u001b[0m\u001b[38;2;205;214;244m \u001b[0m\u001b[38;2;242;205;205mtyped-while-away\u001b[0m\r\ntyped-while-away\r\n\r\n\u001b[0m\u001b[1m\u001b[38;5;7mfsh\u001b[0m \u001b[0m\u001b[1m\u001b[38;5;6m~\u001b[0m via \u001b[0m\u001b[1m\u001b[38;2;137;180;250m\u2744\ufe0f  \u001b[0mat \u001b[0m\u001b[1m\u001b[38;2;249;226;175m21:46:01\u001b[0m \r\n\u001b[0m\u001b[1m\u001b[38;2;166;227;161m\u276f\u001b[0m \r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n"
+  }
+}

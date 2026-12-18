@@ -1,0 +1,122 @@
+{
+  "revision": 5,
+  "session_id": "session:01a28707-5d60-77dd-9a69-a0d6d2ea69d3",
+  "label": "fix-nested",
+  "active_window_id": "window:01a28707-5d61-7b5e-bc48-10c272137d0c",
+  "windows": [
+    {
+      "window_id": "window:01a28707-5d61-7b5e-bc48-10c272137d0c",
+      "label": "Window 72137d0c",
+      "focused_block_id": "block:01a28707-5da6-7d89-8399-02bdc73a396e",
+      "layers": [
+        {
+          "layer_id": "layer:01a28707-5d61-7b65-8920-a06486e6d3bf",
+          "kind": "tiled",
+          "bounds": [
+            0,
+            0,
+            1,
+            1
+          ],
+          "layout": {
+            "rect": [
+              0,
+              0,
+              1,
+              1
+            ],
+            "split": {
+              "split_id": "split:01a28707-5d82-7614-8d9d-691eb7f3f3eb",
+              "direction": "horizontal",
+              "ratio": 0.5,
+              "before": {
+                "rect": [
+                  0,
+                  0,
+                  0.5,
+                  1
+                ],
+                "block_id": "block:01a28707-5d60-795f-8f83-95b9d010b848"
+              },
+              "after": {
+                "rect": [
+                  0.5,
+                  0,
+                  0.5,
+                  1
+                ],
+                "split": {
+                  "split_id": "split:01a28707-5da8-7154-8fa7-04d59c68153e",
+                  "direction": "vertical",
+                  "ratio": 0.5,
+                  "before": {
+                    "rect": [
+                      0.5,
+                      0,
+                      0.5,
+                      0.5
+                    ],
+                    "block_id": "block:01a28707-5d81-72e0-8e10-72159267c074"
+                  },
+                  "after": {
+                    "rect": [
+                      0.5,
+                      0.5,
+                      0.5,
+                      0.5
+                    ],
+                    "block_id": "block:01a28707-5da6-7d89-8399-02bdc73a396e"
+                  }
+                }
+              }
+            }
+          },
+          "blocks": [
+            {
+              "block_id": "block:01a28707-5d60-795f-8f83-95b9d010b848",
+              "label": "shell",
+              "creator_name": "com.superlogical.terminal",
+              "flavor": "com.superlogical.terminal.shell",
+              "host_id": "eb5e47f5-7843-4736-b18e-4e37daedd952",
+              "ui": [
+                "terminal"
+              ],
+              "drop": [
+                "file",
+                "directory"
+              ]
+            },
+            {
+              "block_id": "block:01a28707-5d81-72e0-8e10-72159267c074",
+              "label": "shell",
+              "creator_name": "com.superlogical.terminal",
+              "flavor": "com.superlogical.terminal.shell",
+              "host_id": "eb5e47f5-7843-4736-b18e-4e37daedd952",
+              "ui": [
+                "terminal"
+              ],
+              "drop": [
+                "file",
+                "directory"
+              ]
+            },
+            {
+              "block_id": "block:01a28707-5da6-7d89-8399-02bdc73a396e",
+              "label": "shell",
+              "creator_name": "com.superlogical.terminal",
+              "flavor": "com.superlogical.terminal.shell",
+              "host_id": "eb5e47f5-7843-4736-b18e-4e37daedd952",
+              "ui": [
+                "terminal"
+              ],
+              "drop": [
+                "file",
+                "directory"
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
