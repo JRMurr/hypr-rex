@@ -65,6 +65,10 @@ pub enum Event {
     },
     /// A special workspace was shown, by name without `special:`; `None` when one was hidden.
     SpecialShown(Option<String>),
+    /// `hl.dsp.event`'s data, as sent.
+    Custom(String),
+    /// The config was read again, which drops what `eval` loaded.
+    ConfigReloaded,
     Other,
 }
 
@@ -109,6 +113,15 @@ impl Hypr {
         let answer = self.request(&format!("/dispatch {dispatcher}")).await?;
         if answer.trim() != OK {
             bail!("dispatch {dispatcher}: {}", answer.trim());
+        }
+        Ok(())
+    }
+
+    /// Run Lua in Hyprland's config state.
+    pub async fn eval(&self, code: &str) -> Result<()> {
+        let answer = self.request(&format!("/eval {code}")).await?;
+        if answer.trim() != OK {
+            bail!("eval {code}: {}", answer.trim());
         }
         Ok(())
     }
@@ -169,6 +182,8 @@ impl Event {
                 address: address(&field()),
             },
             "activespecial" => Event::SpecialShown(special_name(&field())),
+            "custom" => Event::Custom(args.to_string()),
+            "configreloaded" => Event::ConfigReloaded,
             _ => Event::Other,
         }
     }
@@ -250,7 +265,7 @@ fn window(address: &str) -> String {
 }
 
 /// A Lua string literal that reads back as `text`.
-fn lua_string(text: &str) -> String {
+pub fn lua_string(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     out.push('"');
     for c in text.chars() {
@@ -305,6 +320,16 @@ mod tests {
             Event::parse("activespecial>>,WAYLAND-1"),
             Event::SpecialShown(None)
         );
+    }
+
+    /// As the probe VM saw them, commas and `>>` in the data kept.
+    #[test]
+    fn parses_custom_events_and_reloads() {
+        assert_eq!(
+            Event::parse("custom>>hyprrex>>pong B,C"),
+            Event::Custom("hyprrex>>pong B,C".into())
+        );
+        assert_eq!(Event::parse("configreloaded>>"), Event::ConfigReloaded);
     }
 
     #[test]

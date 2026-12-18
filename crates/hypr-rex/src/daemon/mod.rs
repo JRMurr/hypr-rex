@@ -1,5 +1,6 @@
 //! The daemon: keeps one Ghostty window per placed Rex terminal block, and serves the CLI.
 
+mod arrange;
 pub mod ipc;
 mod layout;
 mod plan;
@@ -13,10 +14,12 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 
+use crate::config::Layout;
 use crate::hypr::{self, Client, Event, Hypr};
 use crate::model::{Session, Tree, View, Window, block_class, class_block, workspace};
 use crate::rex::Server;
 use crate::rex::control::{Control, refused};
+use arrange::Intent;
 use ipc::{Reply, Request};
 use layout::{Anchor, Launch, schedule};
 use plan::{Action, Pane, World, adopted, plan};
@@ -57,6 +60,7 @@ pub struct Launcher {
     pub server: String,
     /// How long a spawned window may take to open before it is asked for again.
     pub spawn_timeout: Duration,
+    pub layout: Layout,
 }
 
 struct Daemon {
@@ -75,6 +79,8 @@ struct Daemon {
     placing: Option<Placing>,
     /// Workspaces whose steering timed out: their windows open without it until all are open.
     fallback: BTreeSet<String>,
+    /// What the Lua layout was last told for each workspace, by Hyprland name.
+    pushed: BTreeMap<String, String>,
 }
 
 /// A window opened beside an anchor, waiting to appear so that its split's ratio can be set.
@@ -114,7 +120,11 @@ pub async fn run(server: Server, launcher: Launcher) -> Result<()> {
         shown: None,
         placing: None,
         fallback: BTreeSet::new(),
+        pushed: BTreeMap::new(),
     };
+    if daemon.launcher.layout == Layout::Lua {
+        daemon.install().await?;
+    }
     daemon.shown = daemon.hypr.shown_special().await?;
     daemon.load().await?;
     daemon.sync().await?;
@@ -224,6 +234,13 @@ impl Daemon {
         match event {
             Event::WindowOpened { .. } | Event::WindowClosed { .. } | Event::WindowMoved { .. } => {
             }
+            Event::Custom(data) => {
+                if let Some(intent) = Intent::parse(&data) {
+                    self.relay(intent).await;
+                }
+                return Ok(());
+            }
+            Event::ConfigReloaded if self.launcher.layout == Layout::Lua => self.install().await?,
             Event::SpecialShown(name) => {
                 self.shown = name.clone();
                 // A tab shown some other way, such as by hand, gets its windows too.
@@ -272,6 +289,24 @@ impl Daemon {
             spawns.push(pane);
         }
 
+        match self.launcher.layout {
+            Layout::Lua => {
+                // Trees first, so that each window lands in place as it opens.
+                self.push().await;
+                for pane in spawns {
+                    let launch = Launch { pane, anchor: None };
+                    if let Err(err) = self.launch(launch, Steering::Plain).await {
+                        eprintln!("hypr-rex: {err:#}");
+                    }
+                }
+            }
+            Layout::Dwindle => self.steer(spawns, &open).await,
+        }
+        Ok(())
+    }
+
+    /// Open windows one at a time in the tab on screen, each beside its anchor.
+    async fn steer(&mut self, spawns: Vec<Pane>, open: &BTreeSet<String>) {
         let waiting: BTreeSet<String> = spawns.iter().map(|p| p.workspace.clone()).collect();
         self.fallback.retain(|ws| waiting.contains(ws));
 
@@ -281,7 +316,7 @@ impl Daemon {
             &layout::Context {
                 shown: self.shown.as_deref(),
                 trees: &trees,
-                open: &open,
+                open,
                 fallback: &self.fallback,
                 busy: self.placing.is_some(),
             },
@@ -295,7 +330,71 @@ impl Daemon {
                 eprintln!("hypr-rex: {err:#}");
             }
         }
+    }
+
+    /// Load the Lua layout into Hyprland, which forgets it on a config reload.
+    async fn install(&mut self) -> Result<()> {
+        let path = arrange::path()?;
+        std::fs::write(&path, arrange::SCRIPT)
+            .with_context(|| format!("writing {}", path.display()))?;
+        self.hypr
+            .eval(&arrange::load(&path.to_string_lossy()))
+            .await
+            .context("loading the Lua layout; Hyprland 0.57 with a Lua config is needed, or set layout = \"dwindle\"")?;
+        self.pushed.clear();
+        eprintln!("hypr-rex: loaded the Lua layout");
         Ok(())
+    }
+
+    /// Tell the Lua layout each tab's tree, where it changed.
+    async fn push(&mut self) {
+        let wanted: BTreeMap<String, String> = self
+            .trees()
+            .into_iter()
+            .map(|(name, tree)| {
+                let workspace = hypr::special(&name);
+                let code = arrange::set(&workspace, Some(&tree));
+                (workspace, code)
+            })
+            .collect();
+        let gone: Vec<String> = self
+            .pushed
+            .keys()
+            .filter(|w| !wanted.contains_key(*w))
+            .cloned()
+            .collect();
+
+        for workspace in gone {
+            match self.hypr.eval(&arrange::set(&workspace, None)).await {
+                Ok(()) => drop(self.pushed.remove(&workspace)),
+                Err(err) => eprintln!("hypr-rex: {err:#}"),
+            }
+        }
+        for (workspace, code) in wanted {
+            if self.pushed.get(&workspace) == Some(&code) {
+                continue;
+            }
+            match self.hypr.eval(&code).await {
+                Ok(()) => drop(self.pushed.insert(workspace, code)),
+                Err(err) => eprintln!("hypr-rex: {err:#}"),
+            }
+        }
+    }
+
+    /// Make a change from Hyprland in Rex, which then sends the new tree.
+    async fn relay(&mut self, intent: Intent) {
+        let block = intent.blocks()[0];
+        let Some(session) = self.sessions.values().find(|s| {
+            s.windows
+                .iter()
+                .any(|w| w.blocks.iter().any(|b| b == block))
+        }) else {
+            return;
+        };
+        let (method, args) = intent.request(&session.id);
+        if let Err(err) = self.control.call::<Value>(method, args).await {
+            eprintln!("hypr-rex: {method}: {err:#}");
+        }
     }
 
     /// Each tab's split tree, by workspace.
@@ -686,6 +785,7 @@ mod tests {
             exe: "/nix/store/x-hypr-rex/bin/hypr-rex".into(),
             server: "unix:///run/user/1000/it's/server.sock".into(),
             spawn_timeout: Duration::from_secs(1),
+            layout: Layout::Lua,
         };
         let pane = Pane {
             session: "session:a".into(),

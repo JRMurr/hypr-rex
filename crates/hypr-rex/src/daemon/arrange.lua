@@ -1,0 +1,346 @@
+-- hypr-rex's tiled layout for Rex tabs. The daemon loads this file with `hyprctl eval` and gives
+-- each tab's workspace its split tree with hyprrex.set. A window goes where its class's block sits
+-- in the tree. Changes made here go to the daemon as `custom>>hyprrex>>...` events; the daemon
+-- applies them to Rex, and Rex's new tree comes back through hyprrex.set.
+--
+-- Trees are { dir = "h"|"v", ratio = <before's share>, before = <tree>, after = <tree> }, with
+-- window classes as leaves.
+
+local LAYOUT = "hyprrex"
+local EVENT = "hyprrex>>"
+local REFRESH = "refresh"
+-- A resize never shrinks a side below this share.
+local MIN_SHARE = 0.05
+-- Box edges closer than this touch.
+local TOUCH = 2
+-- How often a drag follows the cursor: about once a frame.
+local DRAG_INTERVAL_MS = 16
+
+local DIRECTION_NAME = { h = "horizontal", v = "vertical" }
+-- For each side: the split direction it crosses, and the half the window grows from.
+local SIDES = {
+    l = { dir = "h", half = "after" },
+    r = { dir = "h", half = "before" },
+    u = { dir = "v", half = "after" },
+    d = { dir = "v", half = "before" },
+}
+
+local first_load = hyprrex == nil
+hyprrex = hyprrex or { trees = {}, boxes = {}, splits = {}, order = {}, ruled = {} }
+
+local function emit(text)
+    hl.dispatch(hl.dsp.event(EVENT .. text))
+end
+
+local function is_leaf(tree)
+    return type(tree) == "string"
+end
+
+local function leaves(tree, out)
+    out = out or {}
+    if is_leaf(tree) then
+        out[#out + 1] = tree
+        return out
+    end
+    leaves(tree.before, out)
+    leaves(tree.after, out)
+    return out
+end
+
+local function contains(tree, class)
+    for _, leaf in ipairs(leaves(tree)) do
+        if leaf == class then return true end
+    end
+    return false
+end
+
+local function any_open(tree, targets)
+    for _, leaf in ipairs(leaves(tree)) do
+        if targets[leaf] then return true end
+    end
+    return false
+end
+
+-- Place the open windows of `tree` in `box`. A side with no open window leaves its space to the
+-- other. Records each window's box, and each split shown with the box it divides.
+local function place(ctx, tree, box, targets, out)
+    if is_leaf(tree) then
+        targets[tree]:place(box)
+        out.boxes[tree] = box
+        return
+    end
+
+    local before, after = any_open(tree.before, targets), any_open(tree.after, targets)
+    if not after then return place(ctx, tree.before, box, targets, out) end
+    if not before then return place(ctx, tree.after, box, targets, out) end
+
+    out.splits[tree] = box
+    local first, second = "left", "right"
+    if tree.dir == "v" then first, second = "top", "bottom" end
+    place(ctx, tree.before, ctx:split(box, first, tree.ratio), targets, out)
+    place(ctx, tree.after, ctx:split(box, second, 1 - tree.ratio), targets, out)
+end
+
+local function stack(column, i, n)
+    return { x = column.x, y = column.y + column.h * (i - 1) / n, w = column.w, h = column.h / n }
+end
+
+-- Hyprland's own swap and move only reorder its list of windows. Two windows trading places in
+-- it is a swap to make in Rex.
+local function detect_swap(workspace, order, tree)
+    local before = hyprrex.order[workspace]
+    hyprrex.order[workspace] = order
+    if not before or #before ~= #order then return end
+
+    local moved = {}
+    for i, class in ipairs(order) do
+        if before[i] ~= class then moved[#moved + 1] = i end
+    end
+    if #moved ~= 2 then return end
+
+    local a, b = order[moved[1]], order[moved[2]]
+    if before[moved[1]] ~= b or before[moved[2]] ~= a then return end
+    if not (contains(tree, a) and contains(tree, b)) then return end
+    emit("swap " .. a .. " " .. b)
+end
+
+function hyprrex.recalculate(ctx)
+    local targets, order, workspace = {}, {}, nil
+    for _, target in ipairs(ctx.targets) do
+        local window = target.window
+        if window then
+            targets[window.class] = target
+            order[#order + 1] = window.class
+            workspace = workspace or (window.workspace and window.workspace.name)
+        end
+    end
+
+    local tree = workspace and hyprrex.trees[workspace]
+    if tree then detect_swap(workspace, order, tree) end
+
+    -- Windows outside the tree, such as one opened by hand, share a column on the right.
+    local strays = {}
+    for _, target in ipairs(ctx.targets) do
+        local window = target.window
+        if not (tree and window and contains(tree, window.class)) then
+            strays[#strays + 1] = target
+            if window then targets[window.class] = nil end
+        end
+    end
+
+    local area = ctx.area
+    if #strays > 0 then
+        local share = #strays / #ctx.targets
+        local column = ctx:split(ctx.area, "right", share)
+        for i, target in ipairs(strays) do target:place(stack(column, i, #strays)) end
+        area = ctx:split(ctx.area, "left", 1 - share)
+    end
+    if #strays == #ctx.targets then return end
+
+    local out = { boxes = {}, splits = {} }
+    place(ctx, tree, area, targets, out)
+    hyprrex.boxes[workspace] = out.boxes
+    hyprrex.splits[workspace] = out.splits
+end
+
+-- The splits from the root down to `class`, each with the half the path takes.
+local function path(tree, class)
+    if is_leaf(tree) then
+        if tree == class then return {} end
+        return nil
+    end
+    for _, half in ipairs({ "before", "after" }) do
+        local rest = path(tree[half], class)
+        if rest then
+            table.insert(rest, 1, { split = tree, half = half })
+            return rest
+        end
+    end
+    return nil
+end
+
+local function last_leaf(tree)
+    local all = leaves(tree)
+    return all[#all]
+end
+
+local function clamp_share(ratio)
+    return math.max(MIN_SHARE, math.min(1 - MIN_SHARE, ratio))
+end
+
+local function report_ratio(split)
+    emit(string.format("resize %s %s %s %.4f", DIRECTION_NAME[split.dir],
+        last_leaf(split.before), leaves(split.after)[1], split.ratio))
+end
+
+-- Grow the window toward `side`: move the nearest border on that side.
+local function resize(tree, class, side, amount)
+    local want = SIDES[side]
+    local steps = path(tree, class)
+    for i = #steps, 1, -1 do
+        local step = steps[i]
+        local split = step.split
+        if split.dir == want.dir and step.half == want.half then
+            local delta = amount
+            if want.half == "after" then delta = -amount end
+            split.ratio = clamp_share(split.ratio + delta)
+            report_ratio(split)
+            return
+        end
+    end
+end
+
+-- The window next to `class` on `side`: the nearest one that faces it, then the one facing most
+-- of it.
+local function neighbour(workspace, class, side)
+    local boxes = hyprrex.boxes[workspace] or {}
+    local me = boxes[class]
+    if not me then return nil end
+
+    local best, best_gap, best_facing
+    for other, box in pairs(boxes) do
+        local gap, facing
+        if side == "l" then gap = me.x - (box.x + box.w) end
+        if side == "r" then gap = box.x - (me.x + me.w) end
+        if side == "u" then gap = me.y - (box.y + box.h) end
+        if side == "d" then gap = box.y - (me.y + me.h) end
+        if side == "l" or side == "r" then
+            facing = math.min(me.y + me.h, box.y + box.h) - math.max(me.y, box.y)
+        else
+            facing = math.min(me.x + me.w, box.x + box.w) - math.max(me.x, box.x)
+        end
+        local better = best == nil or gap < best_gap - TOUCH
+            or (math.abs(gap - best_gap) <= TOUCH and (facing > best_facing
+                or (facing == best_facing and other < best)))
+        if other ~= class and gap > -TOUCH and facing > 0 and better then
+            best, best_gap, best_facing = other, gap, facing
+        end
+    end
+    return best
+end
+
+function hyprrex.layout_msg(ctx, msg)
+    local verb, side, amount = msg:match("^(%a+)%s*(%a?)%s*([%d.]*)$")
+    if verb == REFRESH then return true end
+
+    local window = hl.get_active_window()
+    local workspace = window and window.workspace and window.workspace.name
+    local tree = workspace and hyprrex.trees[workspace]
+    if not (tree and contains(tree, window.class)) then return true end
+    if not SIDES[side] then return "hyprrex: expected resize, move or swap, then l, r, u or d" end
+
+    if verb == "resize" then
+        resize(tree, window.class, side, tonumber(amount) or 0.05)
+        return true
+    end
+
+    local other = neighbour(workspace, window.class, side)
+    if verb == "swap" then
+        if other then emit("swap " .. window.class .. " " .. other) end
+        return true
+    end
+    if verb == "move" then
+        if not other then return true end
+        local half = "before"
+        if side == "l" or side == "u" then half = "after" end
+        emit(string.format("move %s %s %s %s", window.class, other,
+            DIRECTION_NAME[SIDES[side].dir], half))
+        return true
+    end
+    return "hyprrex: unknown message " .. msg
+end
+
+local function inside(box, point)
+    return point.x >= box.x and point.x <= box.x + box.w
+        and point.y >= box.y and point.y <= box.y + box.h
+end
+
+-- Where the cursor sits along the split's direction, as a share of its box.
+local function cursor_share(split, box)
+    local cursor = hl.get_cursor_pos()
+    if split.dir == "h" then return clamp_share((cursor.x - box.x) / box.w) end
+    return clamp_share((cursor.y - box.y) / box.h)
+end
+
+-- Bound to a mouse button: start moving the border nearest the cursor, among those around the
+-- window under it.
+function hyprrex.drag_start()
+    local shown = hl.get_active_special_workspace()
+    local workspace = shown and shown.name
+    local tree = workspace and hyprrex.trees[workspace]
+    if not tree then return end
+
+    local cursor = hl.get_cursor_pos()
+    local under
+    for class, box in pairs(hyprrex.boxes[workspace] or {}) do
+        if inside(box, cursor) then under = class end
+    end
+    if not under then return end
+
+    local splits = hyprrex.splits[workspace]
+    local best, best_box, best_distance
+    for _, step in ipairs(path(tree, under)) do
+        local box = splits[step.split]
+        if box then
+            local split = step.split
+            local distance
+            if split.dir == "h" then
+                distance = math.abs(cursor.x - (box.x + box.w * split.ratio))
+            else
+                distance = math.abs(cursor.y - (box.y + box.h * split.ratio))
+            end
+            if best == nil or distance < best_distance then
+                best, best_box, best_distance = split, box, distance
+            end
+        end
+    end
+    if not best then return end
+
+    hyprrex.dragging = { split = best, box = best_box, from = best.ratio }
+    if hyprrex.timer then
+        hyprrex.timer:set_enabled(true)
+    else
+        hyprrex.timer = hl.timer(function() hyprrex.drag_step() end,
+            { timeout = DRAG_INTERVAL_MS, type = "repeat" })
+    end
+end
+
+function hyprrex.drag_step()
+    local drag = hyprrex.dragging
+    if not drag then return end
+    local ratio = cursor_share(drag.split, drag.box)
+    if ratio == drag.split.ratio then return end
+    drag.split.ratio = ratio
+    hl.dispatch(hl.dsp.layout(REFRESH))
+end
+
+-- Bound to the button's release: tell Rex where the border ended up.
+function hyprrex.drag_end()
+    local drag = hyprrex.dragging
+    hyprrex.dragging = nil
+    if hyprrex.timer then hyprrex.timer:set_enabled(false) end
+    if not drag then return end
+    if drag.split.ratio ~= drag.from then report_ratio(drag.split) end
+end
+
+-- Give `workspace` its tree, or forget it with nil.
+function hyprrex.set(workspace, tree)
+    hyprrex.trees[workspace] = tree
+    if tree and not hyprrex.ruled[workspace] then
+        -- Switching to this layout lays the workspace out; it happens after this call, so a
+        -- refresh now would reach the old layout.
+        hl.workspace_rule({ workspace = workspace, layout = "lua:" .. LAYOUT })
+        hyprrex.ruled[workspace] = true
+        return
+    end
+    local shown = hl.get_active_special_workspace()
+    if shown and shown.name == workspace then hl.dispatch(hl.dsp.layout(REFRESH)) end
+end
+
+-- Registered once per Lua state; loading again replaces the functions it calls.
+if first_load then
+    hl.layout.register(LAYOUT, {
+        recalculate = function(ctx) return hyprrex.recalculate(ctx) end,
+        layout_msg = function(ctx, msg) return hyprrex.layout_msg(ctx, msg) end,
+    })
+end

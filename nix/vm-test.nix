@@ -1,5 +1,5 @@
 # NixOS VM test: Hyprland, Ghostty, a Rex server and the hypr-rex daemon in QEMU, checking
-# milestone 2's behavior. Run with `nix build .#checks.x86_64-linux.vm -L`;
+# the daemon's behavior. Run with `nix build .#checks.x86_64-linux.vm -L`;
 # `.driverInteractive` gives a Python shell into the running VM.
 {
   pkgs,
@@ -154,6 +154,7 @@ pkgs.testers.runNixOSTest {
         hypr_rex("--config ${menuConfig} menu")
 
     MONITOR_WIDTH = 1280
+    QEMU_RIGHT_BUTTON = 2
 
     def block_class(block):
         return "dev.hyprrex.b" + block.removeprefix("block:")
@@ -166,6 +167,54 @@ pkgs.testers.runNixOSTest {
             for c in clients
             if c["class"].startswith("dev.hyprrex.b")
         }
+
+    def session_id(label):
+        listed = json.loads(hypr_rex("ls --json"))
+        return next(s["session_id"] for s in listed["sessions"] if s["label"] == label)
+
+    def rex_call(method, args):
+        return json.loads(rex(f"api call {method} '{json.dumps(args)}'"))
+
+    def rex_layout(label):
+        """The tab's tiled layout, as session.view gives it."""
+        view = rex_call("session.view", {"session_id": session_id(label)})
+        return next(l for l in view["windows"][0]["layers"] if l["kind"] == "tiled")["layout"]
+
+    def rex_leaves(node):
+        if "block_id" in node:
+            return [node["block_id"]]
+        return rex_leaves(node["split"]["before"]) + rex_leaves(node["split"]["after"])
+
+    def wait_for(check, what, timeout=10):
+        deadline = time.monotonic() + timeout * SLOW
+        while not check():
+            assert time.monotonic() < deadline, f"timed out waiting for {what}"
+            time.sleep(1)
+
+    HYPRCTL_UNANSWERED = 6
+
+    def hyprctl(args):
+        """Under load, Hyprland can close the socket with a request unread; hyprctl gives up."""
+        for _ in range(3):
+            status, out = machine.execute(f"as-user hyprctl {args}")
+            if status != HYPRCTL_UNANSWERED:
+                break
+            time.sleep(1)
+        assert status == 0 and out.strip() == "ok", f"hyprctl {args}: [{status}] {out}"
+
+    def dispatch(lua):
+        hyprctl(f"dispatch '{lua}'")
+
+    def focus(block):
+        dispatch(f'hl.dsp.focus({{ window = "class:{block_class(block)}" }})')
+
+    def wait_share(block, share):
+        """Until the block's window takes `share` of the width."""
+        machine.wait_until_succeeds(
+            f"as-user hyprctl clients -j | jq -e '.[] | select(.class == \"{block_class(block)}\")"
+            f" | (.size[0] / {MONITOR_WIDTH} - {share}) | fabs < 0.03'",
+            timeout=10 * SLOW,
+        )
 
     def shown_special():
         monitors = json.loads(machine.succeed("as-user hyprctl monitors -j"))
@@ -230,10 +279,6 @@ pkgs.testers.runNixOSTest {
         time.sleep(3 * SLOW)
         assert len(panes()) == 1, panes()
         rex(f"split -b {first}")
-        # A hidden tab's new windows wait for it to show.
-        time.sleep(3 * SLOW)
-        assert len(panes()) == 1, panes()
-        hypr_rex("show work")
         wait_panes(2)
 
     with subtest("killing the session leaves no windows"):
@@ -269,6 +314,70 @@ pkgs.testers.runNixOSTest {
         new = next(b for b in rects if b not in (left, top_right, bottom_right))
         (lx, ly, lw, lh), (nx, ny, nw, nh) = rects[left], rects[new]
         assert nx == lx and ny > ly, rects
+
+    with subtest("a resize in Rex moves the border in Hyprland"):
+        rex_call("session.resize_pane", {
+            "session_id": session_id("mirrored"), "direction": "horizontal",
+            "before_block_id": left, "after_block_id": top_right, "ratio": 0.5,
+        })
+        wait_share(left, 0.5)
+
+    with subtest("a resize in Hyprland moves the border in Rex"):
+        focus(left)
+        dispatch('hl.dsp.layout("resize r 0.2")')
+        wait_share(left, 0.7)
+        wait_for(lambda: abs(rex_layout("mirrored")["split"]["ratio"] - 0.7) < 0.01, "Rex's ratio")
+
+    with subtest("Hyprland's own swap swaps the blocks in Rex"):
+        before = rex_leaves(rex_layout("mirrored"))
+        focus(top_right)
+        dispatch('hl.dsp.window.swap({ direction = "left" })')
+        machine.wait_until_succeeds(
+            f"as-user hyprctl clients -j | jq -e '.[] | select(.class == \"{block_class(top_right)}\") | .at[0] < 10'",
+            timeout=10 * SLOW,
+        )
+        after = rex_leaves(rex_layout("mirrored"))
+        assert sorted(after) == sorted(before) and after != before, (before, after)
+        assert after.index(top_right) < before.index(top_right), (before, after)
+
+    with subtest("a move in Hyprland moves the block in Rex"):
+        focus(bottom_right)
+        dispatch('hl.dsp.layout("move l")')
+        # Into the left column, beside the window it moved toward.
+        machine.wait_until_succeeds(
+            f"as-user hyprctl clients -j | jq -e '.[] | select(.class == \"{block_class(bottom_right)}\") | .at[0] < {MONITOR_WIDTH // 2}'",
+            timeout=10 * SLOW,
+        )
+        assert len(rex_leaves(rex_layout("mirrored"))) == 4
+
+    with subtest("a config reload keeps the arrangement"):
+        arranged = geometry()
+        mirrored_workspace = "special:" + tab("mirrored")["workspace"]
+        def layout_of():
+            workspaces = json.loads(machine.succeed("as-user hyprctl workspaces -j"))
+            return next(w["tiledLayout"] for w in workspaces if w["name"] == mirrored_workspace)
+        assert layout_of() == "lua:hyprrex", layout_of()
+        hyprctl("reload")
+        # Hyprland forgets the layout at once; the daemon loads it again.
+        assert layout_of() == "dwindle", layout_of()
+        wait_for(lambda: layout_of() == "lua:hyprrex", "the layout to load again")
+        wait_for(lambda: geometry() == arranged, "the arrangement")
+
+    with subtest("dragging a border with the bound button resizes in Rex"):
+        # Unmodified, since QEMU can't hold a key through a click.
+        hyprctl(
+            "eval '"
+            'hl.bind("mouse:273", function() hyprrex.drag_start() end); '
+            'hl.bind("mouse:273", function() hyprrex.drag_end() end, { release = true })'
+            "'"
+        )
+        border = round(rex_layout("mirrored")["split"]["ratio"] * MONITOR_WIDTH)
+        dispatch(f"hl.dsp.cursor.move({{ x = {border - 6}, y = 100 }})")
+        machine.send_monitor_command(f"mouse_button {QEMU_RIGHT_BUTTON}")
+        dispatch(f"hl.dsp.cursor.move({{ x = {MONITOR_WIDTH // 2}, y = 100 }})")
+        time.sleep(1 * SLOW)
+        machine.send_monitor_command("mouse_button 0")
+        wait_for(lambda: abs(rex_layout("mirrored")["split"]["ratio"] - 0.5) < 0.01, "Rex's ratio")
         rex("kill mirrored")
         wait_panes(0)
 

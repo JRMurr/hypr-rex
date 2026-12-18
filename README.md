@@ -24,7 +24,26 @@ server = "unix:///run/user/1000/rex/server.sock"  # or --server, or REX_SERVER
 terminal = "ghostty"
 # dmenu-style picker run through sh -c; the prompt is in $HYPR_REX_PROMPT.
 menu = 'rofi -dmenu -i -p "$HYPR_REX_PROMPT"'
+layout = "lua"  # or "dwindle"
 ```
+
+## Layout
+
+With `layout = "lua"`, the daemon loads a Lua layout into Hyprland (0.57, Lua config) and gives
+it each tab's split tree; windows go where Rex puts their blocks. Changes made in Hyprland go to
+Rex, which sends the new tree back:
+
+| In Hyprland | In Rex |
+| --- | --- |
+| `hl.dsp.layout("resize <l\|r\|u\|d> [share]")` | grows the focused pane toward that side |
+| `hl.dsp.layout("swap <side>")`, or Hyprland's own swap | swaps it with the neighbour on that side |
+| `hl.dsp.layout("move <side>")` | moves it beside that neighbour |
+| `hyprrex.drag_start()` / `hyprrex.drag_end()` | drags the border nearest the cursor |
+
+Hyprland's own resize and move do nothing in a Rex tab: Lua layouts don't see them.
+
+With `layout = "dwindle"`, the daemon steers Hyprland's dwindle instead, one window at a time,
+and Rex doesn't hear of changes made in Hyprland.
 
 ## Hyprland bindings
 
@@ -33,6 +52,16 @@ Hyprland 0.57 Lua config:
 ```lua
 hl.bind("SUPER + R", hl.dsp.exec_cmd("hypr-rex menu"))
 hl.bind("SUPER + grave", hl.dsp.exec_cmd("hypr-rex toggle"))
+
+-- Rex tabs, with the Lua layout.
+for key, side in pairs({ left = "l", right = "r", up = "u", down = "d" }) do
+    hl.bind("SUPER + CTRL + " .. key, hl.dsp.layout("resize " .. side .. " 0.05"))
+    hl.bind("SUPER + SHIFT + " .. key, hl.dsp.layout("move " .. side))
+    hl.bind("SUPER + ALT + " .. key, hl.dsp.layout("swap " .. side))
+end
+hl.bind("SUPER + mouse:273", function() if hyprrex then hyprrex.drag_start() end end)
+hl.bind("SUPER + mouse:273", function() if hyprrex then hyprrex.drag_end() end end, { release = true })
 ```
 
-Keep `dwindle = { preserve_split = true }`, so splits keep the direction they open with.
+With `layout = "dwindle"`, keep `dwindle = { preserve_split = true }`, so splits keep the
+direction they open with.

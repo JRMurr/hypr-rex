@@ -109,6 +109,7 @@ async fn run(cli: Cli) -> Result<()> {
                 exe: std::env::current_exe()?,
                 server: endpoint.clone(),
                 spawn_timeout: Duration::from_secs(config.spawn_timeout_secs),
+                layout: config.layout,
             };
             return daemon::run(Server::parse(&endpoint), launcher).await;
         }
