@@ -13,18 +13,20 @@ use tokio::{
 
 use crate::{
     input::Utf8Chunks,
+    model::{Labels, View},
     rex::{
         Server,
         apc::{Piece, Splitter},
         control::{Block, Control},
         data::{Next, Resume, Stream},
     },
-    screen, tty,
+    screen, title, tty,
 };
 
 /// Full reset (RIS): the blank terminal a paint starts from.
 const RESET: &[u8] = b"\x1bc";
 const STDIN_BUFFER: usize = 4096;
+const TITLE_CHANGED: &str = "title_changed";
 
 /// How long Rex keeps a dropped stream for a resume.
 const RESUME_WINDOW: Duration = Duration::from_secs(60);
@@ -42,7 +44,7 @@ pub enum End {
 
 /// Show `block` here until it closes or the pane is told to stop.
 pub async fn run(server: Server, block: Block) -> Result<End> {
-    let control = Control::connect(&server).await?;
+    let (control, mut events) = Control::subscribe(&server).await?;
     control
         .call::<Value>("session.attach", json!({"session_id": block.session}))
         .await?;
@@ -58,6 +60,14 @@ pub async fn run(server: Server, block: Block) -> Result<End> {
     let mut out = tokio::io::stdout();
     let mut stream = Stream::open(&server, &control, &block).await?;
     let mut splitter = attach(&mut stream, &mut out).await?;
+    let mut filter = title::Filter::default();
+
+    let mut title = Title {
+        labels: labels(&control, &block).await?,
+        program: program_title(&control, &block).await?,
+        written: String::new(),
+    };
+    title.write(&mut out).await?;
 
     let mut input = spawn_input(control.clone(), block.clone());
     let mut winch = signal(SignalKind::window_change())?;
@@ -67,11 +77,13 @@ pub async fn run(server: Server, block: Block) -> Result<End> {
     loop {
         tokio::select! {
             next = stream.next() => match next {
-                Next::Bytes(bytes) => relay(&mut splitter, &bytes, &mut out).await?,
+                Next::Bytes(bytes) => relay(&mut splitter, &mut filter, &bytes, &mut out).await?,
                 Next::BlockClosed => return Ok(End::BlockClosed),
                 Next::Ended => {
                     stream = Stream::open(&server, &control, &block).await?;
                     splitter = attach(&mut stream, &mut out).await?;
+                    filter = title::Filter::default();
+                    title.rewrite(&mut out).await?;
                 }
                 Next::Lost => {
                     let resume = stream.resume_point();
@@ -80,6 +92,8 @@ pub async fn run(server: Server, block: Block) -> Result<End> {
                         None => {
                             let mut fresh = Stream::open(&server, &control, &block).await?;
                             splitter = attach(&mut fresh, &mut out).await?;
+                            filter = title::Filter::default();
+                            title.rewrite(&mut out).await?;
                             fresh
                         }
                     };
@@ -88,6 +102,19 @@ pub async fn run(server: Server, block: Block) -> Result<End> {
             ended = &mut input => {
                 ended.context("input task")??;
                 return Ok(End::StdinClosed);
+            }
+            Some(event) = events.recv() => {
+                match change(&event, &block) {
+                    // Keep the old labels if the view is gone, as when the session closes.
+                    Some(Change::Labels) => {
+                        if let Ok(labels) = labels(&control, &block).await {
+                            title.labels = labels;
+                        }
+                    }
+                    Some(Change::Program(program)) => title.program = program,
+                    None => continue,
+                }
+                title.write(&mut out).await?;
             }
             _ = winch.recv() => resize(&control, &block).await?,
             _ = hangup.recv() => return Ok(End::Hangup),
@@ -123,22 +150,105 @@ async fn attach(stream: &mut Stream, out: &mut Stdout) -> Result<Splitter> {
         out.write_all(&painted.vt).await?;
 
         let mut splitter = Splitter::new(stream.nonce);
-        relay(&mut splitter, &received[painted.len..], out).await?;
+        let mut filter = title::Filter::default();
+        relay(&mut splitter, &mut filter, &received[painted.len..], out).await?;
         return Ok(splitter);
     }
 }
 
 /// Write program output to the local terminal, keeping Rex's messages out of it.
-async fn relay(splitter: &mut Splitter, bytes: &[u8], out: &mut Stdout) -> Result<()> {
+async fn relay(
+    splitter: &mut Splitter,
+    filter: &mut title::Filter,
+    bytes: &[u8],
+    out: &mut Stdout,
+) -> Result<()> {
     for piece in splitter.split(bytes) {
         match piece {
-            Piece::Output(output) => out.write_all(&output).await?,
+            Piece::Output(output) => out.write_all(&filter.filter(&output)).await?,
             // None is needed: the pane sets the size itself, and the block closing ends the stream.
             Piece::Message(_) => {}
         }
     }
     out.flush().await?;
     Ok(())
+}
+
+/// The local window's title, kept to the block's labels and its program's title.
+struct Title {
+    labels: Option<Labels>,
+    program: String,
+    /// What the local terminal was last given.
+    written: String,
+}
+
+impl Title {
+    fn text(&self) -> String {
+        let Some(labels) = &self.labels else {
+            return title::compose("", "", "", &self.program);
+        };
+        title::compose(&labels.session, &labels.tab, &labels.block, &self.program)
+    }
+
+    /// Set the title, if it changed.
+    async fn write(&mut self, out: &mut Stdout) -> Result<()> {
+        let text = self.text();
+        if text == self.written {
+            return Ok(());
+        }
+        self.written = text;
+        self.rewrite(out).await
+    }
+
+    /// Set the title again, as after a reset.
+    async fn rewrite(&mut self, out: &mut Stdout) -> Result<()> {
+        out.write_all(&title::sequence(&self.written)).await?;
+        out.flush().await?;
+        Ok(())
+    }
+}
+
+/// What an event changes about the title.
+#[derive(Debug, PartialEq)]
+enum Change {
+    /// The session's view moved on; labels may have changed.
+    Labels,
+    /// The program set a title.
+    Program(String),
+}
+
+fn change(event: &Value, block: &Block) -> Option<Change> {
+    let payload = &event["payload"];
+    if event["type"] != "session_event" || payload["session_id"] != block.session.as_str() {
+        return None;
+    }
+
+    let inner = &payload["event"];
+    match inner["type"].as_str()? {
+        "session_view_changed" => Some(Change::Labels),
+        "block_event" => {
+            let event = &inner["payload"];
+            if event["block_id"] != block.id.as_str() || event["name"] != TITLE_CHANGED {
+                return None;
+            }
+            Some(Change::Program(
+                event["payload"]["title"].as_str()?.to_string(),
+            ))
+        }
+        _ => None,
+    }
+}
+
+async fn labels(control: &Control, block: &Block) -> Result<Option<Labels>> {
+    let view: View = control
+        .call("session.view", json!({"session_id": block.session}))
+        .await?;
+    Ok(Labels::of(&view, &block.id))
+}
+
+async fn program_title(control: &Control, block: &Block) -> Result<String> {
+    let answer: Value = control.terminal(block, "title", json!({})).await?;
+    Ok(answer["title"].as_str().unwrap_or_default().to_string())
 }
 
 /// Resume a dropped stream, retrying with backoff while Rex keeps it. `None` if Rex refused,
@@ -182,4 +292,52 @@ fn spawn_input(control: Control, block: Block) -> JoinHandle<Result<()>> {
                 .await?;
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn block() -> Block {
+        Block {
+            session: "session:a".into(),
+            id: "block:1".into(),
+        }
+    }
+
+    fn session_event(session: &str, inner: Value) -> Value {
+        json!({"type": "session_event", "payload": {"session_id": session, "event": inner}})
+    }
+
+    fn title_changed(block: &str, title: &str) -> Value {
+        json!({"type": "block_event", "payload": {
+            "block_id": block, "creator_name": "com.superlogical.terminal",
+            "name": "title_changed", "payload": {"title": title},
+        }})
+    }
+
+    #[test]
+    fn title_events_for_this_block_change_the_title() {
+        let event = session_event("session:a", title_changed("block:1", "vim"));
+        assert_eq!(
+            change(&event, &block()),
+            Some(Change::Program("vim".into()))
+        );
+
+        let other_block = session_event("session:a", title_changed("block:2", "vim"));
+        assert_eq!(change(&other_block, &block()), None);
+
+        let other_session = session_event("session:b", title_changed("block:1", "vim"));
+        assert_eq!(change(&other_session, &block()), None);
+    }
+
+    #[test]
+    fn view_changes_reread_labels() {
+        let event = session_event(
+            "session:a",
+            json!({"type": "session_view_changed", "payload": {"revision": 9}}),
+        );
+        assert_eq!(change(&event, &block()), Some(Change::Labels));
+        assert_eq!(change(&json!({"type": "server_shutdown"}), &block()), None);
+    }
 }

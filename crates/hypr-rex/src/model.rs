@@ -88,6 +88,35 @@ impl Node {
     }
 }
 
+/// What a block's window title names.
+#[derive(Debug, PartialEq)]
+pub struct Labels {
+    pub session: String,
+    pub tab: String,
+    pub block: String,
+}
+
+impl Labels {
+    /// The labels of `block`, its tab and its session; `None` if the view lacks the block.
+    pub fn of(view: &View, block: &str) -> Option<Self> {
+        for window in &view.windows {
+            let found = window
+                .layers
+                .iter()
+                .flat_map(|layer| &layer.blocks)
+                .find(|b| b.block_id == block);
+            if let Some(found) = found {
+                return Some(Labels {
+                    session: view.label.clone(),
+                    tab: window.label.clone(),
+                    block: found.label.clone(),
+                });
+            }
+        }
+        None
+    }
+}
+
 /// Hyprland's special workspace for a Rex window: `rex-<session>-<window>`, from the random tail
 /// of each ID, so it stays the same when either is renamed.
 pub fn workspace(session: &str, window: &str) -> String {
@@ -155,6 +184,8 @@ pub struct Split {
 #[derive(Debug, Deserialize)]
 pub struct BlockInfo {
     pub block_id: String,
+    #[serde(default)]
+    pub label: String,
     pub creator_name: String,
 }
 
@@ -216,6 +247,21 @@ mod tests {
         let session = Session::from_view(&view);
         assert!(!session.windows[0].blocks.contains(&skipped));
         assert_eq!(session.windows[0].blocks.len(), 1);
+    }
+
+    #[test]
+    fn labels_name_a_block_its_tab_and_session() {
+        let view = fixture("view-tabs");
+        let labels = Labels::of(&view, "block:01a28707-7b37-7046-8dee-39ee0beee149");
+        assert_eq!(
+            labels,
+            Some(Labels {
+                session: "fix-tabs".into(),
+                tab: "Window 6b7b30be".into(),
+                block: "shell".into(),
+            })
+        );
+        assert_eq!(Labels::of(&view, "block:nope"), None);
     }
 
     #[test]

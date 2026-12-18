@@ -25,7 +25,7 @@ in
       example = {
         server = "unix:///run/rex/server.sock";
       };
-      description = "config.toml settings: `server` (Rex endpoint) and `terminal`.";
+      description = "config.toml settings for the daemon: `server` (Rex endpoint) and `terminal`.";
     };
   };
 

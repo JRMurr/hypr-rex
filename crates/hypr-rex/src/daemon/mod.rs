@@ -22,9 +22,30 @@ use plan::{Action, Pane, World, adopted, plan};
 /// How long a spawned window may take to open before it is asked for again.
 const SPAWN_TIMEOUT: Duration = Duration::from_secs(10);
 const SESSION_NOT_FOUND: &str = "session_not_found";
+const SHELL_FLAVOR: &str = "com.superlogical.terminal.shell";
 const TICK: Duration = Duration::from_secs(1);
 /// How long a CLI client may take to send its request.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// What a show request does to a tab.
+#[derive(Clone, Copy)]
+enum Visibility {
+    Shown,
+    Hidden,
+    /// Shown if hidden, hidden if shown.
+    Flipped,
+}
+
+/// A window Rex created.
+#[derive(serde::Deserialize)]
+struct NewWindow {
+    window_id: Option<String>,
+}
+
+/// The layout of a new tab: one shell.
+fn shell() -> Value {
+    json!({"block": {"flavor": SHELL_FLAVOR}})
+}
 
 /// How the daemon starts a pane bridge window.
 pub struct Launcher {
@@ -44,6 +65,8 @@ struct Daemon {
     clients: Vec<Client>,
     opened: BTreeSet<String>,
     spawning: BTreeMap<String, Instant>,
+    /// The tab last shown, which a toggle without a target acts on.
+    last: Option<String>,
 }
 
 pub async fn run(server: Server, launcher: Launcher) -> Result<()> {
@@ -64,6 +87,7 @@ pub async fn run(server: Server, launcher: Launcher) -> Result<()> {
         clients: Vec::new(),
         opened: BTreeSet::new(),
         spawning: BTreeMap::new(),
+        last: None,
     };
     daemon.load().await?;
     daemon.sync().await?;
@@ -175,6 +199,7 @@ impl Daemon {
             }
             // A tab shown some other way, such as by hand, gets its windows too.
             Event::SpecialShown(Some(name)) if self.tab_of(&name).is_some() => {
+                self.last = Some(name.clone());
                 self.opened.insert(name);
             }
             _ => return Ok(()),
@@ -259,21 +284,37 @@ impl Daemon {
     }
 
     async fn handle(&mut self, request: Request) -> Result<Value> {
-        let shown = self.hypr.shown_special().await?;
-        let target = match &request {
-            Request::Ls => return Ok(self.list(shown.as_deref())),
-            Request::Show(target) | Request::Hide(target) | Request::Toggle(target) => {
-                self.target(target)?
+        match request {
+            Request::Ls => {
+                let shown = self.hypr.shown_special().await?;
+                Ok(self.list(shown.as_deref()))
             }
-        };
+            Request::Show(target) => self.set(Some(&target), Visibility::Shown).await,
+            Request::Hide(target) => self.set(Some(&target), Visibility::Hidden).await,
+            Request::Toggle(target) => self.set(target.as_deref(), Visibility::Flipped).await,
+            Request::New(label) => self.create(label).await,
+            Request::NewTab(target) => self.new_tab(&target).await,
+            Request::Kill(target) => self.kill(&target).await,
+        }
+    }
+
+    /// Show or hide a target's tab.
+    async fn set(&mut self, target: Option<&str>, visibility: Visibility) -> Result<Value> {
+        let target = self.target(target)?;
+        self.apply(target, visibility).await
+    }
+
+    async fn apply(&mut self, target: String, visibility: Visibility) -> Result<Value> {
+        let shown = self.hypr.shown_special().await?;
         let visible = shown.as_deref() == Some(target.as_str());
 
-        let show = match request {
-            Request::Show(_) => true,
-            Request::Hide(_) => false,
-            _ => !visible,
+        let show = match visibility {
+            Visibility::Shown => true,
+            Visibility::Hidden => false,
+            Visibility::Flipped => !visible,
         };
         if show {
+            self.last = Some(target.clone());
             self.opened.insert(target.clone());
             self.sync().await?;
         }
@@ -283,12 +324,69 @@ impl Daemon {
         Ok(json!({"workspace": target, "shown": show}))
     }
 
-    /// The workspace a target names: a session by ID or label (its active tab), or a tab by ID.
-    fn target(&self, target: &str) -> Result<String> {
+    /// Create a session with one shell, and show it.
+    async fn create(&mut self, label: Option<String>) -> Result<Value> {
+        #[derive(serde::Deserialize)]
+        struct Created {
+            session_id: String,
+            initial_windows: Vec<NewWindow>,
+        }
+
+        let mut params = json!({"initial_windows": [{"layout": shell()}]});
+        if let Some(label) = label {
+            params["label"] = json!(label);
+        }
+        let created: Created = self.control.call("session.create", params).await?;
+        let window = created
+            .initial_windows
+            .first()
+            .and_then(|w| w.window_id.clone())
+            .context("session.create returned no window")?;
+
+        self.refresh(&created.session_id).await?;
+        self.apply(workspace(&created.session_id, &window), Visibility::Shown)
+            .await
+    }
+
+    /// Open a tab with one shell in a session, and show it.
+    async fn new_tab(&mut self, target: &str) -> Result<Value> {
+        let session = self.session_of(target)?;
+        let created: NewWindow = self
+            .control
+            .call(
+                "session.new_window",
+                json!({"session_id": session, "layout": shell()}),
+            )
+            .await?;
+        let window = created
+            .window_id
+            .context("session.new_window returned no window")?;
+
+        self.refresh(&session).await?;
+        self.apply(workspace(&session, &window), Visibility::Shown)
+            .await
+    }
+
+    /// Destroy a session; its windows close when Rex reports it gone.
+    async fn kill(&mut self, target: &str) -> Result<Value> {
+        let session = self.session_of(target)?;
+        self.control
+            .call::<Value>("session.destroy", json!({"session_id": session}))
+            .await?;
+        Ok(json!({"session_id": session}))
+    }
+
+    /// The ID of the session a target names, or of the tab's session.
+    fn session_of(&self, target: &str) -> Result<String> {
         let sessions: Vec<&Session> = self.sessions.values().collect();
-        let (session, window) =
+        let (session, _) =
             find_tab(&sessions, target).ok_or_else(|| anyhow!("no session or tab {target}"))?;
-        Ok(workspace(&session.id, &window.id))
+        Ok(session.id.clone())
+    }
+
+    fn target(&self, target: Option<&str>) -> Result<String> {
+        let sessions: Vec<&Session> = self.sessions.values().collect();
+        resolve(&sessions, target, self.last.as_deref())
     }
 
     fn tab_of(&self, name: &str) -> Option<(&Session, &Window)> {
@@ -324,6 +422,23 @@ impl Daemon {
             .collect();
         json!({"sessions": sessions})
     }
+}
+
+/// The workspace a target names: a session by ID or label (its active tab), or a tab by ID.
+/// Without a target, the last shown tab, if it still exists.
+fn resolve(sessions: &[&Session], target: Option<&str>, last: Option<&str>) -> Result<String> {
+    let Some(target) = target else {
+        let last = last.context("no tab shown yet")?;
+        let exists = sessions
+            .iter()
+            .any(|s| s.windows.iter().any(|w| workspace(&s.id, &w.id) == last));
+        anyhow::ensure!(exists, "the last shown tab is gone");
+        return Ok(last.to_string());
+    };
+
+    let (session, window) =
+        find_tab(sessions, target).ok_or_else(|| anyhow!("no session or tab {target}"))?;
+    Ok(workspace(&session.id, &window.id))
 }
 
 /// A target's tab: a tab by ID, or a session by ID or label, through its active tab.
@@ -415,6 +530,23 @@ mod tests {
         );
         assert_eq!(tab("play"), Some(("session:b".into(), "window:3".into())));
         assert_eq!(tab("nope"), None);
+    }
+
+    #[test]
+    fn no_target_means_the_last_shown_tab_while_it_exists() {
+        let work = session("session:a", "work", &["window:1"], None);
+        let sessions = [&work];
+        let last = workspace("session:a", "window:1");
+
+        assert_eq!(
+            resolve(&sessions, None, Some(&last)).ok(),
+            Some(last.clone())
+        );
+        assert_eq!(resolve(&sessions, Some("work"), None).ok(), Some(last));
+        assert!(resolve(&sessions, None, None).is_err());
+
+        let gone = workspace("session:b", "window:9");
+        assert!(resolve(&sessions, None, Some(&gone)).is_err());
     }
 
     #[test]

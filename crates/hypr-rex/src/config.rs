@@ -6,6 +6,8 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 
 const DEFAULT_TERMINAL: &str = "ghostty";
+/// dmenu-style: entries on stdin, the pick on stdout. The prompt is in `$HYPR_REX_PROMPT`.
+const DEFAULT_MENU: &str = r#"rofi -dmenu -i -p "$HYPR_REX_PROMPT""#;
 
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -14,6 +16,8 @@ pub struct Config {
     pub server: Option<String>,
     /// The terminal command, given Ghostty's `--class` and `-e` after it.
     pub terminal: String,
+    /// The picker `hypr-rex menu` runs through `sh -c`.
+    pub menu: String,
 }
 
 impl Default for Config {
@@ -21,6 +25,7 @@ impl Default for Config {
         Self {
             server: None,
             terminal: DEFAULT_TERMINAL.into(),
+            menu: DEFAULT_MENU.into(),
         }
     }
 }
@@ -64,7 +69,8 @@ mod tests {
             config,
             Config {
                 server: Some("unix:///run/rex/server.sock".into()),
-                terminal: "ghostty".into()
+                terminal: "ghostty".into(),
+                menu: DEFAULT_MENU.into(),
             }
         );
     }

@@ -38,10 +38,6 @@ pub struct Control {
 }
 
 impl Control {
-    pub async fn connect(server: &Server) -> Result<Self> {
-        Self::open(server, None).await
-    }
-
     /// Connect, and also receive the events the connection's attachments start.
     pub async fn subscribe(server: &Server) -> Result<(Self, Events)> {
         let (sender, events) = mpsc::unbounded_channel();

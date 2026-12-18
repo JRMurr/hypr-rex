@@ -16,7 +16,14 @@ pub enum Request {
     Ls,
     Show(String),
     Hide(String),
-    Toggle(String),
+    /// Without a target, the last shown tab.
+    Toggle(Option<String>),
+    /// A new session with one shell, optionally labeled, shown.
+    New(Option<String>),
+    /// A new tab with one shell in a session, shown.
+    NewTab(String),
+    /// Destroy a session.
+    Kill(String),
 }
 
 #[derive(Debug, Deserialize, Serialize)]

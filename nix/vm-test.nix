@@ -29,6 +29,19 @@ let
     exec rex server run --listen "${rexSocket}" --state-dir /tmp/rex/state \
       --restore=false --config /tmp/rex/init.lua
   '';
+
+  # A stand-in for rofi: answers each prompt from the next line of /tmp/picks, picking the first
+  # entry that contains it, or typing it when none does. Logs the entries it was shown.
+  stubPicker = pkgs.writeShellScript "stub-picker" ''
+    want=$(head -1 /tmp/picks)
+    sed -i 1d /tmp/picks
+    entries=$(cat)
+    printf '%s\n' "$entries" >> /tmp/menu-entries
+    printf '%s\n' "$entries" | grep -F -m1 -- "$want" || printf '%s\n' "$want"
+  '';
+  menuConfig = pkgs.writeText "menu.toml" ''
+    menu = "${stubPicker}"
+  '';
 in
 pkgs.testers.runNixOSTest {
   name = "hypr-rex-vm";
@@ -103,6 +116,11 @@ pkgs.testers.runNixOSTest {
             timeout=timeout,
         )
 
+    def menu(*picks):
+        lines = " ".join(f"'{p}'" for p in picks)
+        machine.succeed(f"as-user sh -c \"printf '%s\\n' {lines} > /tmp/picks\"")
+        hypr_rex("--config ${menuConfig} menu")
+
     def shown_special():
         monitors = json.loads(machine.succeed("as-user hyprctl monitors -j"))
         return monitors[0]["specialWorkspace"]["name"]
@@ -144,6 +162,18 @@ pkgs.testers.runNixOSTest {
         machine.wait_until_succeeds("as-user hyprctl monitors -j | jq -e '.[0].specialWorkspace.name == \"\"'")
         assert len(panes()) == 2, panes()
 
+    with subtest("toggle without a target brings back the last tab"):
+        hypr_rex("toggle")
+        machine.wait_until_succeeds(f"as-user hyprctl monitors -j | jq -e '.[0].specialWorkspace.name == \"{workspace}\"'")
+        hypr_rex("toggle")
+        machine.wait_until_succeeds("as-user hyprctl monitors -j | jq -e '.[0].specialWorkspace.name == \"\"'")
+
+    with subtest("each window's title names its session, tab and block"):
+        machine.wait_until_succeeds(
+            "as-user hyprctl clients -j | jq -e '[.[] | select(.class | startswith(\"dev.hyprrex.b\")) | .title | startswith(\"work · \")] | (length > 0) and all'",
+            timeout=10,
+        )
+
     with subtest("exiting a pane's shell removes its window"):
         second = next(b for b in tab("work")["blocks"] if b != first)
         rex(f"send -b {second} --submit exit")
@@ -161,6 +191,27 @@ pkgs.testers.runNixOSTest {
         rex("kill work")
         wait_panes(0)
 
+    with subtest("the menu creates a session and shows it"):
+        menu("New session", "made-by-menu")
+        made = tab("made-by-menu")
+        wait_panes(1)
+        assert shown_special() == "special:" + made["workspace"], shown_special()
+
+    with subtest("the menu kills a session after asking"):
+        menu("Kill", "made-by-menu", "No")
+        assert "made-by-menu" in hypr_rex("ls")
+        menu("Kill", "made-by-menu", "Yes")
+        wait_panes(0)
+        assert "made-by-menu" not in hypr_rex("ls")
+
     machine.succeed("as-user systemctl --user is-active hypr-rex")
+
+    with subtest("without the daemon the menu says offline at once"):
+        machine.succeed("as-user systemctl --user stop hypr-rex")
+        started = time.monotonic()
+        menu("Rex offline")
+        elapsed = time.monotonic() - started
+        assert elapsed < 5, elapsed
+        assert "Rex offline" in machine.succeed("cat /tmp/menu-entries")
   '';
 }
