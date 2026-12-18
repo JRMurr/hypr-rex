@@ -2,16 +2,18 @@
 //! Rex's split tree, and reports moves made in Hyprland as `custom>>hyprrex>>...` events for the
 //! daemon to apply to Rex.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 
-use crate::hypr::lua_string;
+use super::Daemon;
+use crate::hypr::{self, lua_string};
 use crate::model::{Direction, Tree, block_class, class_block};
 
 /// The layout, loaded into Hyprland with `hyprctl eval`.
-pub const SCRIPT: &str = include_str!("arrange.lua");
+const SCRIPT: &str = include_str!("arrange.lua");
 const SCRIPT_FILE: &str = "hypr-rex-layout.lua";
 const EVENT_PREFIX: &str = "hyprrex>>";
 
@@ -136,19 +138,85 @@ fn direction_name(direction: Direction) -> &'static str {
     }
 }
 
+impl Daemon {
+    /// Load the layout into Hyprland, which forgets it on a config reload.
+    pub(super) async fn install(&mut self) -> Result<()> {
+        let path = path()?;
+        std::fs::write(&path, SCRIPT).with_context(|| format!("writing {}", path.display()))?;
+        self.hypr
+            .eval(&load(&path.to_string_lossy()))
+            .await
+            .context("loading the Lua layout; Hyprland 0.57 with a Lua config is needed")?;
+        self.pushed.clear();
+        eprintln!("hypr-rex: loaded the Lua layout");
+        Ok(())
+    }
+
+    /// Tell the layout each tab's tree, where it changed.
+    pub(super) async fn push(&mut self) {
+        let wanted: BTreeMap<String, String> = self
+            .trees()
+            .into_iter()
+            .map(|(name, tree)| {
+                let workspace = hypr::special(&name);
+                let code = set(&workspace, Some(&tree));
+                (workspace, code)
+            })
+            .collect();
+        let gone: Vec<String> = self
+            .pushed
+            .keys()
+            .filter(|w| !wanted.contains_key(*w))
+            .cloned()
+            .collect();
+
+        for workspace in gone {
+            match self.hypr.eval(&set(&workspace, None)).await {
+                Ok(()) => drop(self.pushed.remove(&workspace)),
+                Err(err) => eprintln!("hypr-rex: {err:#}"),
+            }
+        }
+        for (workspace, code) in wanted {
+            if self.pushed.get(&workspace) == Some(&code) {
+                continue;
+            }
+            match self.hypr.eval(&code).await {
+                Ok(()) => drop(self.pushed.insert(workspace, code)),
+                Err(err) => eprintln!("hypr-rex: {err:#}"),
+            }
+        }
+    }
+
+    /// Make a change from Hyprland in Rex, which then sends the new tree.
+    pub(super) async fn relay(&mut self, intent: Intent) {
+        let block = intent.blocks()[0];
+        let Some(session) = self.sessions.values().find(|s| {
+            s.windows
+                .iter()
+                .any(|w| w.blocks.iter().any(|b| b == block))
+        }) else {
+            return;
+        };
+        let (method, args) = intent.request(&session.id);
+        if let Err(err) = self.control.call::<Value>(method, args).await {
+            eprintln!("hypr-rex: {method}: {err:#}");
+        }
+    }
+}
+
 /// Where the daemon writes the script for Hyprland to load.
-pub fn path() -> Result<PathBuf> {
+fn path() -> Result<PathBuf> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is not set")?;
     Ok(PathBuf::from(runtime).join(SCRIPT_FILE))
 }
 
 /// Lua that loads the script from `path`.
-pub fn load(path: &str) -> String {
+fn load(path: &str) -> String {
     format!("dofile({})", lua_string(path))
 }
 
 /// Lua that gives `workspace` its tree, or forgets it.
-pub fn set(workspace: &str, tree: Option<&Tree>) -> String {
+fn set(workspace: &str, tree: Option<&Tree>) -> String {
     let tree = tree.map_or_else(|| "nil".to_string(), literal);
     format!("hyprrex.set({}, {tree})", lua_string(workspace))
 }

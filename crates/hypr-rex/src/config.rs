@@ -21,18 +21,6 @@ pub struct Config {
     pub menu: String,
     /// Seconds a pane window may take to open before the daemon spawns it again.
     pub spawn_timeout_secs: u64,
-    /// How the daemon places a tab's windows.
-    pub layout: Layout,
-}
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
-#[serde(rename_all = "snake_case")]
-pub enum Layout {
-    /// hypr-rex's Lua layout places windows by Rex's tree; moves made in Hyprland go to Rex.
-    #[default]
-    Lua,
-    /// Hyprland's dwindle, steered one window at a time.
-    Dwindle,
 }
 
 impl Default for Config {
@@ -42,7 +30,6 @@ impl Default for Config {
             terminal: DEFAULT_TERMINAL.into(),
             menu: DEFAULT_MENU.into(),
             spawn_timeout_secs: DEFAULT_SPAWN_TIMEOUT_SECS,
-            layout: Layout::default(),
         }
     }
 }
@@ -89,16 +76,8 @@ mod tests {
                 terminal: "ghostty".into(),
                 menu: DEFAULT_MENU.into(),
                 spawn_timeout_secs: DEFAULT_SPAWN_TIMEOUT_SECS,
-                layout: Layout::Lua,
             }
         );
-    }
-
-    #[test]
-    fn reads_the_layout() {
-        let config: Config = toml::from_str(r#"layout = "dwindle""#).unwrap();
-        assert_eq!(config.layout, Layout::Dwindle);
-        assert_eq!(Config::default().layout, Layout::Lua);
     }
 
     #[test]

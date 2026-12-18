@@ -59,15 +59,6 @@ pub enum Direction {
     Vertical,
 }
 
-/// Where a window goes beside another.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Side {
-    Left,
-    Right,
-    Up,
-    Down,
-}
-
 impl Tree {
     /// The leaves in layout order: each split's `before` side first.
     pub fn leaves(&self) -> Vec<&str> {
@@ -78,13 +69,6 @@ impl Tree {
                 leaves.extend(split.after.leaves());
                 leaves
             }
-        }
-    }
-
-    pub fn first(&self) -> &str {
-        match self {
-            Tree::Leaf(block) => block,
-            Tree::Split(split) => split.before.first(),
         }
     }
 

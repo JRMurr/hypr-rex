@@ -11,18 +11,14 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::net::UnixStream;
 use tokio::net::unix::OwnedReadHalf;
 
-use crate::model::Side;
-
 const COMMAND_SOCKET: &str = ".socket.sock";
 const EVENT_SOCKET: &str = ".socket2.sock";
 const OK: &str = "ok";
 const SPECIAL_PREFIX: &str = "special:";
 const EVENT_SEPARATOR: &str = ">>";
-const MIN_SPLIT_RATIO: f64 = 0.1;
 /// Tries per command-socket request.
 const ATTEMPTS: u32 = 3;
 const RETRY_DELAY: Duration = Duration::from_millis(100);
-const MAX_SPLIT_RATIO: f64 = 1.9;
 
 /// The running Hyprland instance's sockets.
 #[derive(Clone, Debug)]
@@ -225,29 +221,6 @@ pub fn toggle_special(name: &str) -> String {
     format!("hl.dsp.workspace.toggle_special({})", lua_string(name))
 }
 
-/// Focus a window, showing its workspace if hidden.
-pub fn focus(address: &str) -> String {
-    format!("hl.dsp.focus({{ window = {} }})", window(address))
-}
-
-/// Dwindle: open the next window on `side` of the focused one.
-pub fn preselect(side: Side) -> String {
-    let side = match side {
-        Side::Left => "l",
-        Side::Right => "r",
-        Side::Up => "u",
-        Side::Down => "d",
-    };
-    format!("hl.dsp.layout(\"preselect {side}\")")
-}
-
-/// Dwindle: give the focused window's split `share` to its left or top side. Dwindle's ratio
-/// runs 0.1 to 1.9 with 1.0 even, and the first side gets half of it.
-pub fn split_ratio(share: f64) -> String {
-    let ratio = (share * 2.0).clamp(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO);
-    format!("hl.dsp.layout(\"splitratio {ratio} exact\")")
-}
-
 pub fn close(address: &str) -> String {
     format!("hl.dsp.window.close({{ window = {} }})", window(address))
 }
@@ -353,13 +326,6 @@ mod tests {
             close("0x55e6"),
             r#"hl.dsp.window.close({ window = "address:0x55e6" })"#
         );
-        assert_eq!(
-            focus("0x55e6"),
-            r#"hl.dsp.focus({ window = "address:0x55e6" })"#
-        );
-        assert_eq!(preselect(Side::Up), r#"hl.dsp.layout("preselect u")"#);
-        assert_eq!(preselect(Side::Right), r#"hl.dsp.layout("preselect r")"#);
-        assert_eq!(split_ratio(0.3), r#"hl.dsp.layout("splitratio 0.6 exact")"#);
         assert_eq!(
             move_silent("0x55e6", "rex-a"),
             r#"hl.dsp.window.move({ workspace = "special:rex-a", follow = false, window = "address:0x55e6" })"#

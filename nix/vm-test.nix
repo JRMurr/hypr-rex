@@ -291,7 +291,6 @@ pkgs.testers.runNixOSTest {
         left, top_right, bottom_right = tab("mirrored")["blocks"]
         hypr_rex("show mirrored")
         wait_panes(3, timeout=60)
-        # The ratio is set once the last window opens.
         machine.wait_until_succeeds(
             f"as-user hyprctl clients -j | jq -e '.[] | select(.class == \"{block_class(left)}\") | .size[0] < 640'",
             timeout=10 * SLOW,
