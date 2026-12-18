@@ -84,6 +84,18 @@ in
       '';
     };
 
+  vm =
+    command "vm" { description = "VM test: Hyprland, Ghostty, Rex and the daemon in QEMU"; } ''
+      nix build .#checks.x86_64-linux.vm -L --no-link "$@"
+    ''
+    // {
+      shell =
+        command "vm-shell" { description = "start the VM test's Python driver, VM kept running"; }
+          ''
+            nix run .#checks.x86_64-linux.vm.driverInteractive -- "$@"
+          '';
+    };
+
   check = command "check" {
     description = "fmt, clippy, tests; sandboxed (nix flake check)";
   } ''nix flake check "$@"'';

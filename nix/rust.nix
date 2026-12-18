@@ -30,11 +30,10 @@ let
     ];
   };
 
-  commonArgs = ghostty.env // {
+  commonArgs = ghostty.inputs // {
     inherit src;
     pname = "hypr-rex";
     version = baseVersion;
-    preBuild = ghostty.zigCacheHook;
   };
 
   cargoArtifacts = craneLib.buildDepsOnly commonArgs;

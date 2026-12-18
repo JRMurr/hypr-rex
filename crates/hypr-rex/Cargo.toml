@@ -11,10 +11,13 @@ crossterm = "0.29.0"
 futures-util = "0.3.34"
 # Pinned: nix/ghostty.nix fetches the libghostty source this version was built from.
 ghostty-vt = "=0.8.0"
+# Only to turn on `pkg-config`: link nix/ghostty.nix's prebuilt libghostty-vt instead of running Zig.
+ghostty-vt-sys = { version = "=0.8.0", features = ["pkg-config"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 tokio = { version = "1.54.2", features = ["rt", "macros", "net", "io-std", "io-util", "signal", "time", "sync"] }
 tokio-tungstenite = "0.30.0"
+toml = "0.9"
 
 [[bin]]
 name = "hypr-rex"
@@ -22,3 +25,4 @@ path = "src/main.rs"
 
 [dev-dependencies]
 hegeltest = "0.54.7"
+mlua = { version = "0.11", features = ["lua54", "vendored"] }

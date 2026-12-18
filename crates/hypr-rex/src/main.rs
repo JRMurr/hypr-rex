@@ -1,13 +1,20 @@
+mod config;
+mod daemon;
+mod hypr;
 mod input;
+mod model;
 mod pane;
 mod rex;
 mod screen;
 mod tty;
 
-use std::process::ExitCode;
+use std::path::PathBuf;
 
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
+use config::Config;
+use daemon::ipc::{self, Request};
 use rex::{Server, control::Block};
 
 /// Rex blocks as Hyprland windows.
@@ -18,13 +25,30 @@ struct Cli {
     #[arg(long, env = "REX_SERVER", global = true)]
     server: Option<String>,
 
+    /// Settings file; default `~/.config/hypr-rex/config.toml`.
+    #[arg(long, global = true)]
+    config: Option<PathBuf>,
+
     #[command(subcommand)]
     command: Command,
 }
 
-// TODO: daemon, ls, show, hide, toggle and menu land with milestones 2 and 3.
+// TODO: menu lands with milestone 3.
 #[derive(Subcommand)]
 enum Command {
+    /// Keep a Ghostty window per Rex terminal block, one special workspace per tab.
+    Daemon,
+    /// List sessions and their tabs.
+    Ls {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show a session's active tab, or a tab by ID.
+    Show { target: String },
+    /// Hide a session's active tab, or a tab by ID.
+    Hide { target: String },
+    /// Show or hide a session's active tab, or a tab by ID.
+    Toggle { target: String },
     /// Show one terminal block in this terminal, taking ownership of it.
     Pane {
         /// Session ID, such as `session:<uuid>`.
@@ -35,24 +59,72 @@ enum Command {
 }
 
 #[tokio::main(flavor = "current_thread")]
-async fn main() -> ExitCode {
-    let cli = Cli::parse();
-    let Some(server) = cli.server else {
-        eprintln!("hypr-rex: no Rex server: pass --server or set REX_SERVER");
-        return ExitCode::FAILURE;
-    };
-    let server = Server::parse(&server);
-
-    let result = match cli.command {
-        Command::Pane { session, block } => pane::run(server, Block { session, id: block }).await,
-    };
-
+async fn main() {
     // Exit now: the runtime would otherwise wait on stdin's blocking read.
-    match result {
-        Ok(_) => std::process::exit(0),
+    match run(Cli::parse()).await {
+        Ok(()) => std::process::exit(0),
         Err(err) => {
             eprintln!("hypr-rex: {err:#}");
             std::process::exit(1)
         }
     }
+}
+
+async fn run(cli: Cli) -> Result<()> {
+    let request = match cli.command {
+        Command::Ls { json } => return print_list(ipc::send(&Request::Ls).await?, json),
+        Command::Show { target } => Request::Show(target),
+        Command::Hide { target } => Request::Hide(target),
+        Command::Toggle { target } => Request::Toggle(target),
+        Command::Pane { session, block } => {
+            let (endpoint, _) = settings(cli.server, cli.config)?;
+            return pane::run(Server::parse(&endpoint), Block { session, id: block })
+                .await
+                .map(drop);
+        }
+        Command::Daemon => {
+            let (endpoint, config) = settings(cli.server, cli.config)?;
+            let launcher = daemon::Launcher {
+                terminal: config.terminal,
+                exe: std::env::current_exe()?,
+                server: endpoint.clone(),
+            };
+            return daemon::run(Server::parse(&endpoint), launcher).await;
+        }
+    };
+    ipc::send(&request).await.map(drop)
+}
+
+/// The Rex endpoint and the config, for the commands that talk to Rex.
+fn settings(server: Option<String>, path: Option<PathBuf>) -> Result<(String, Config)> {
+    let config = Config::load(path.as_deref())?;
+    let endpoint = server
+        .or(config.server.clone())
+        .context("no Rex server: pass --server, set REX_SERVER or set server in the config")?;
+    Ok((endpoint, config))
+}
+
+fn print_list(list: serde_json::Value, json: bool) -> Result<()> {
+    if json {
+        println!("{}", serde_json::to_string_pretty(&list)?);
+        return Ok(());
+    }
+
+    for session in list["sessions"].as_array().into_iter().flatten() {
+        println!(
+            "{}  {}",
+            session["label"].as_str().unwrap_or(""),
+            session["session_id"].as_str().unwrap_or("")
+        );
+        for window in session["windows"].as_array().into_iter().flatten() {
+            let mark = if window["shown"] == true { "*" } else { " " };
+            let blocks = window["blocks"].as_array().map_or(0, Vec::len);
+            println!(
+                "  {mark} {}  {}  {blocks} panes",
+                window["label"].as_str().unwrap_or(""),
+                window["window_id"].as_str().unwrap_or("")
+            );
+        }
+    }
+    Ok(())
 }

@@ -1,0 +1,458 @@
+//! The daemon: keeps one Ghostty window per placed Rex terminal block, and serves the CLI.
+
+pub mod ipc;
+mod plan;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, anyhow};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{UnixListener, UnixStream};
+
+use crate::hypr::{self, Client, Event, Hypr};
+use crate::model::{Session, View, Window, block_class, workspace};
+use crate::rex::Server;
+use crate::rex::control::{Control, refused};
+use ipc::{Reply, Request};
+use plan::{Action, Pane, World, adopted, plan};
+
+/// How long a spawned window may take to open before it is asked for again.
+const SPAWN_TIMEOUT: Duration = Duration::from_secs(10);
+const SESSION_NOT_FOUND: &str = "session_not_found";
+const TICK: Duration = Duration::from_secs(1);
+/// How long a CLI client may take to send its request.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How the daemon starts a pane bridge window.
+pub struct Launcher {
+    /// The terminal command, such as `ghostty`.
+    pub terminal: String,
+    /// This executable.
+    pub exe: PathBuf,
+    /// The Rex endpoint, as the panes should be given it.
+    pub server: String,
+}
+
+struct Daemon {
+    control: Control,
+    hypr: Hypr,
+    launcher: Launcher,
+    sessions: BTreeMap<String, Session>,
+    clients: Vec<Client>,
+    opened: BTreeSet<String>,
+    spawning: BTreeMap<String, Instant>,
+}
+
+pub async fn run(server: Server, launcher: Launcher) -> Result<()> {
+    let hypr = Hypr::from_env()?;
+    let mut hypr_events = hypr.events().await?;
+    let (control, mut rex_events) = Control::subscribe(&server).await?;
+
+    let path = ipc::socket()?;
+    let _ = std::fs::remove_file(&path);
+    let listener =
+        UnixListener::bind(&path).with_context(|| format!("binding {}", path.display()))?;
+
+    let mut daemon = Daemon {
+        control,
+        hypr,
+        launcher,
+        sessions: BTreeMap::new(),
+        clients: Vec::new(),
+        opened: BTreeSet::new(),
+        spawning: BTreeMap::new(),
+    };
+    daemon.load().await?;
+    daemon.sync().await?;
+    eprintln!("hypr-rex: daemon ready, {} sessions", daemon.sessions.len());
+
+    let mut tick = tokio::time::interval(TICK);
+    loop {
+        tokio::select! {
+            event = rex_events.recv() => {
+                let event = event.context("lost the Rex server")?;
+                daemon.rex_event(event).await?;
+            }
+            event = hypr_events.next() => {
+                let event = event?.context("lost Hyprland")?;
+                daemon.hypr_event(event).await?;
+            }
+            accepted = listener.accept() => {
+                let (stream, _) = accepted?;
+                if let Err(err) = daemon.serve(stream).await {
+                    eprintln!("hypr-rex: CLI request: {err:#}");
+                }
+            }
+            _ = tick.tick() => {
+                if daemon.expire() {
+                    daemon.sync().await?;
+                }
+            }
+        }
+    }
+}
+
+impl Daemon {
+    /// Start receiving every session's events, then read each session.
+    async fn load(&mut self) -> Result<()> {
+        #[derive(serde::Deserialize)]
+        struct Listed {
+            sessions: Option<Vec<Value>>,
+        }
+        let listed: Listed = self
+            .control
+            .call("session.attach_all", json!({"event_scope": "session"}))
+            .await?;
+
+        for session in listed.sessions.unwrap_or_default() {
+            let Some(id) = session["session_id"].as_str() else {
+                continue;
+            };
+            self.refresh(id).await?;
+        }
+        Ok(())
+    }
+
+    async fn refresh(&mut self, session: &str) -> Result<()> {
+        let view = self
+            .control
+            .call::<View>("session.view", json!({"session_id": session}));
+        let view = match view.await {
+            Ok(view) => view,
+            // Destroyed since the event that sent us here; its own event follows.
+            Err(err) if refused(&err, SESSION_NOT_FOUND) => {
+                self.sessions.remove(session);
+                return Ok(());
+            }
+            Err(err) => return Err(err),
+        };
+        self.sessions
+            .insert(view.session_id.clone(), Session::from_view(&view));
+        Ok(())
+    }
+
+    async fn rex_event(&mut self, event: Value) -> Result<()> {
+        let payload = &event["payload"];
+        match event["type"].as_str() {
+            Some("session_created") => {
+                let Some(id) = payload["session"]["session_id"].as_str() else {
+                    return Ok(());
+                };
+                self.refresh(id).await?;
+            }
+            Some("session_destroyed") => {
+                let Some(id) = payload["session_id"].as_str() else {
+                    return Ok(());
+                };
+                self.sessions.remove(id);
+            }
+            Some("session_event") => {
+                let Some(id) = payload["session_id"].as_str() else {
+                    return Ok(());
+                };
+                let inner = &payload["event"];
+                if inner["type"] != "session_view_changed" {
+                    return Ok(());
+                }
+                let revision = inner["payload"]["revision"].as_u64().unwrap_or(u64::MAX);
+                let held = self.sessions.get(id).map(|s| s.revision);
+                if held.is_some_and(|held| revision <= held) {
+                    return Ok(());
+                }
+                self.refresh(id).await?;
+            }
+            _ => return Ok(()),
+        }
+        self.sync().await
+    }
+
+    async fn hypr_event(&mut self, event: Event) -> Result<()> {
+        match event {
+            Event::WindowOpened { .. } | Event::WindowClosed { .. } | Event::WindowMoved { .. } => {
+            }
+            // A tab shown some other way, such as by hand, gets its windows too.
+            Event::SpecialShown(Some(name)) if self.tab_of(&name).is_some() => {
+                self.opened.insert(name);
+            }
+            _ => return Ok(()),
+        }
+        self.sync().await
+    }
+
+    /// Read Hyprland's windows and bring them in line with Rex.
+    async fn sync(&mut self) -> Result<()> {
+        self.clients = self.hypr.clients().await?;
+        self.opened.extend(adopted(&self.clients));
+
+        let open: BTreeSet<_> = self
+            .clients
+            .iter()
+            .filter_map(|c| crate::model::class_block(&c.class))
+            .collect();
+        self.spawning.retain(|block, _| !open.contains(block));
+
+        let sessions: Vec<Session> = self.sessions.values().cloned().collect();
+        let spawning: BTreeSet<String> = self.spawning.keys().cloned().collect();
+        let actions = plan(&World {
+            sessions: &sessions,
+            clients: &self.clients,
+            opened: &self.opened,
+            spawning: &spawning,
+        });
+
+        for action in actions {
+            if let Err(err) = self.act(action).await {
+                eprintln!("hypr-rex: {err:#}");
+            }
+        }
+        Ok(())
+    }
+
+    async fn act(&mut self, action: Action) -> Result<()> {
+        match action {
+            Action::Spawn(pane) => {
+                let command = self.launcher.command(&pane);
+                self.hypr
+                    .dispatch(&hypr::exec_silent(&command, &pane.workspace))
+                    .await?;
+                self.spawning.insert(pane.block, Instant::now());
+            }
+            Action::Close { address } => self.hypr.dispatch(&hypr::close(&address)).await?,
+            Action::Move { address, workspace } => {
+                self.hypr
+                    .dispatch(&hypr::move_silent(&address, &workspace))
+                    .await?
+            }
+        }
+        Ok(())
+    }
+
+    /// Forget spawns that never opened, so they are tried again. True if any were.
+    fn expire(&mut self) -> bool {
+        let before = self.spawning.len();
+        self.spawning.retain(|_, at| at.elapsed() < SPAWN_TIMEOUT);
+        self.spawning.len() != before
+    }
+
+    async fn serve(&mut self, stream: UnixStream) -> Result<()> {
+        let (read, mut write) = stream.into_split();
+        let line = tokio::time::timeout(REQUEST_TIMEOUT, BufReader::new(read).lines().next_line())
+            .await
+            .context("timed out")??
+            .context("no request")?;
+
+        let reply = match serde_json::from_str::<Request>(&line) {
+            Ok(request) => match self.handle(request).await {
+                Ok(value) => Reply::Ok(value),
+                Err(err) => Reply::Error(format!("{err:#}")),
+            },
+            Err(err) => Reply::Error(format!("bad request: {err}")),
+        };
+
+        let mut answer = serde_json::to_string(&reply)?;
+        answer.push('\n');
+        write.write_all(answer.as_bytes()).await?;
+        Ok(())
+    }
+
+    async fn handle(&mut self, request: Request) -> Result<Value> {
+        let shown = self.hypr.shown_special().await?;
+        let target = match &request {
+            Request::Ls => return Ok(self.list(shown.as_deref())),
+            Request::Show(target) | Request::Hide(target) | Request::Toggle(target) => {
+                self.target(target)?
+            }
+        };
+        let visible = shown.as_deref() == Some(target.as_str());
+
+        let show = match request {
+            Request::Show(_) => true,
+            Request::Hide(_) => false,
+            _ => !visible,
+        };
+        if show {
+            self.opened.insert(target.clone());
+            self.sync().await?;
+        }
+        if show != visible {
+            self.hypr.dispatch(&hypr::toggle_special(&target)).await?;
+        }
+        Ok(json!({"workspace": target, "shown": show}))
+    }
+
+    /// The workspace a target names: a session by ID or label (its active tab), or a tab by ID.
+    fn target(&self, target: &str) -> Result<String> {
+        let sessions: Vec<&Session> = self.sessions.values().collect();
+        let (session, window) =
+            find_tab(&sessions, target).ok_or_else(|| anyhow!("no session or tab {target}"))?;
+        Ok(workspace(&session.id, &window.id))
+    }
+
+    fn tab_of(&self, name: &str) -> Option<(&Session, &Window)> {
+        self.sessions
+            .values()
+            .flat_map(|s| s.windows.iter().map(move |w| (s, w)))
+            .find(|(s, w)| workspace(&s.id, &w.id) == name)
+    }
+
+    fn list(&self, shown: Option<&str>) -> Value {
+        let sessions: Vec<Value> = self
+            .sessions
+            .values()
+            .map(|session| {
+                let windows: Vec<Value> = session
+                    .windows
+                    .iter()
+                    .map(|window| {
+                        let name = workspace(&session.id, &window.id);
+                        json!({
+                            "window_id": window.id,
+                            "label": window.label,
+                            "workspace": name,
+                            "blocks": window.blocks,
+                            "active": session.active_window.as_ref() == Some(&window.id),
+                            "opened": self.opened.contains(&name),
+                            "shown": shown == Some(name.as_str()),
+                        })
+                    })
+                    .collect();
+                json!({"session_id": session.id, "label": session.label, "windows": windows})
+            })
+            .collect();
+        json!({"sessions": sessions})
+    }
+}
+
+/// A target's tab: a tab by ID, or a session by ID or label, through its active tab.
+fn find_tab<'a>(sessions: &[&'a Session], target: &str) -> Option<(&'a Session, &'a Window)> {
+    for session in sessions {
+        if let Some(window) = session.windows.iter().find(|w| w.id == target) {
+            return Some((session, window));
+        }
+    }
+
+    let session = sessions
+        .iter()
+        .find(|s| s.id == target)
+        .or_else(|| sessions.iter().find(|s| s.label == target))?;
+    let active = session
+        .windows
+        .iter()
+        .find(|w| Some(&w.id) == session.active_window.as_ref());
+    Some((session, active.or(session.windows.first())?))
+}
+
+impl Launcher {
+    /// The shell command for a pane's window.
+    fn command(&self, pane: &Pane) -> String {
+        let bridge = [
+            self.exe.to_string_lossy().as_ref(),
+            "--server",
+            &self.server,
+            "pane",
+            &pane.session,
+            &pane.block,
+        ]
+        .map(quote)
+        .join(" ");
+        format!(
+            "{} --class={} -e {bridge}",
+            self.terminal,
+            quote(&block_class(&pane.block))
+        )
+    }
+}
+
+/// One shell word.
+fn quote(word: &str) -> String {
+    format!("'{}'", word.replace('\'', r"'\''"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(id: &str, label: &str, tabs: &[&str], active: Option<&str>) -> Session {
+        Session {
+            id: id.into(),
+            label: label.into(),
+            revision: 1,
+            active_window: active.map(str::to_string),
+            windows: tabs
+                .iter()
+                .map(|t| Window {
+                    id: t.to_string(),
+                    label: String::new(),
+                    blocks: vec![],
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn finds_tabs_by_session_label_or_id() {
+        let work = session(
+            "session:a",
+            "work",
+            &["window:1", "window:2"],
+            Some("window:2"),
+        );
+        let play = session("session:b", "play", &["window:3"], None);
+        let sessions = [&work, &play];
+        let tab = |target| find_tab(&sessions, target).map(|(s, w)| (s.id.clone(), w.id.clone()));
+
+        assert_eq!(tab("work"), Some(("session:a".into(), "window:2".into())));
+        assert_eq!(
+            tab("session:a"),
+            Some(("session:a".into(), "window:2".into()))
+        );
+        assert_eq!(
+            tab("window:1"),
+            Some(("session:a".into(), "window:1".into()))
+        );
+        assert_eq!(tab("play"), Some(("session:b".into(), "window:3".into())));
+        assert_eq!(tab("nope"), None);
+    }
+
+    #[test]
+    fn launches_the_pane_bridge_in_a_tagged_terminal() {
+        let launcher = Launcher {
+            terminal: "ghostty".into(),
+            exe: "/nix/store/x-hypr-rex/bin/hypr-rex".into(),
+            server: "unix:///run/user/1000/it's/server.sock".into(),
+        };
+        let pane = Pane {
+            session: "session:a".into(),
+            block: "block:01a2-b".into(),
+            workspace: "rex-a-b".into(),
+        };
+
+        let command = launcher.command(&pane);
+        let words = std::process::Command::new("sh")
+            .args(["-c", &format!("printf '%s\\n' {command}")])
+            .output()
+            .unwrap();
+        let words: Vec<_> = String::from_utf8(words.stdout)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(
+            words,
+            [
+                "ghostty",
+                "--class=dev.hyprrex.b01a2-b",
+                "-e",
+                "/nix/store/x-hypr-rex/bin/hypr-rex",
+                "--server",
+                "unix:///run/user/1000/it's/server.sock",
+                "pane",
+                "session:a",
+                "block:01a2-b",
+            ]
+        );
+    }
+}

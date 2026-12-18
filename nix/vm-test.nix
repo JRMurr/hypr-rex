@@ -1,0 +1,166 @@
+# NixOS VM test: Hyprland, Ghostty, a Rex server and the hypr-rex daemon in QEMU, checking
+# milestone 2's behavior. Run with `nix build .#checks.x86_64-linux.vm -L`;
+# `.driverInteractive` gives a Python shell into the running VM.
+{
+  pkgs,
+  rex,
+  module,
+}:
+let
+  user = "alice";
+  uid = 1000;
+  runtimeDir = "/run/user/${toString uid}";
+  rexSocket = "unix://${runtimeDir}/rex.sock";
+
+  # Run a command as the test user, inside the running Hyprland session.
+  asUser = pkgs.writeShellScriptBin "as-user" ''
+    export HOME=/home/${user}
+    export XDG_RUNTIME_DIR=${runtimeDir}
+    export DBUS_SESSION_BUS_ADDRESS=unix:path=${runtimeDir}/bus
+    export WAYLAND_DISPLAY=wayland-1
+    export HYPRLAND_INSTANCE_SIGNATURE=$(ls ${runtimeDir}/hypr | head -1)
+    exec ${pkgs.util-linux}/bin/runuser -u ${user} --preserve-environment -- "$@"
+  '';
+
+  # The throwaway Rex server, like `dev rex`.
+  rexServer = pkgs.writeShellScriptBin "rex-server" ''
+    mkdir -p /tmp/rex/state
+    : > /tmp/rex/init.lua
+    exec rex server run --listen "${rexSocket}" --state-dir /tmp/rex/state \
+      --restore=false --config /tmp/rex/init.lua
+  '';
+in
+pkgs.testers.runNixOSTest {
+  name = "hypr-rex-vm";
+
+  nodes.machine =
+    { ... }:
+    {
+      imports = [ module ];
+
+      virtualisation = {
+        memorySize = 4096;
+        cores = 4;
+        qemu.options = [
+          "-vga none"
+          "-device virtio-gpu-pci"
+        ];
+      };
+
+      hardware.graphics.enable = true;
+      programs.hyprland.enable = true;
+
+      users.users.${user} = {
+        isNormalUser = true;
+        inherit uid;
+      };
+      services.getty.autologinUser = user;
+      environment.loginShellInit = ''
+        if [ "$(tty)" = /dev/tty1 ]; then
+          exec Hyprland -c ${./vm/hyprland.lua} > /tmp/hyprland.log 2>&1
+        fi
+      '';
+
+      services.hypr-rex = {
+        enable = true;
+        settings.server = rexSocket;
+      };
+
+      environment.systemPackages = [
+        pkgs.ghostty
+        pkgs.jq
+        rex
+        rexServer
+        asUser
+      ];
+    };
+
+  testScript = ''
+    import json
+    import time
+
+    def rex(args):
+        return machine.succeed(f"as-user rex -S ${rexSocket} --autostart=false {args}")
+
+    def hypr_rex(args):
+        return machine.succeed(f"as-user hypr-rex {args}")
+
+    def tab(label):
+        listed = json.loads(hypr_rex("ls --json"))
+        session = next(s for s in listed["sessions"] if s["label"] == label)
+        return session["windows"][0]
+
+    def panes():
+        """Our windows, as (block class, workspace)."""
+        clients = json.loads(machine.succeed("as-user hyprctl clients -j"))
+        return sorted(
+            (c["class"], c["workspace"]["name"]) for c in clients if c["class"].startswith("dev.hyprrex.b")
+        )
+
+    def wait_panes(count, timeout=30):
+        machine.wait_until_succeeds(
+            f"as-user hyprctl clients -j | jq -e '[.[] | select(.class | startswith(\"dev.hyprrex.b\"))] | length == {count}'",
+            timeout=timeout,
+        )
+
+    def shown_special():
+        monitors = json.loads(machine.succeed("as-user hyprctl monitors -j"))
+        return monitors[0]["specialWorkspace"]["name"]
+
+    machine.wait_for_unit("multi-user.target")
+    machine.wait_until_succeeds("ls ${runtimeDir}/hypr/*/.socket.sock", timeout=120)
+
+    machine.succeed("as-user systemd-run --user --unit=rex-server rex-server")
+    machine.wait_until_succeeds("test -S ${runtimeDir}/rex.sock", timeout=30)
+
+    # What Hyprland's systemd integration does in a real session.
+    machine.succeed("as-user systemctl --user import-environment WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE")
+    machine.succeed("as-user systemctl --user start hypr-rex")
+    machine.wait_until_succeeds("as-user hypr-rex ls --json", timeout=30)
+
+    rex("new work")
+    machine.wait_until_succeeds("as-user hypr-rex ls | grep -q work", timeout=10)
+    work = tab("work")
+    first = work["blocks"][0]
+    workspace = "special:" + work["workspace"]
+
+    with subtest("a session's panes open only once it is shown"):
+        assert panes() == [], panes()
+        hypr_rex("toggle work")
+        wait_panes(1)
+        assert shown_special() == workspace, shown_special()
+        assert panes()[0][1] == workspace, panes()
+
+    with subtest("a split opens a window in the same workspace"):
+        started = time.monotonic()
+        rex(f"split -b {first}")
+        wait_panes(2)
+        print(f"split to window: {time.monotonic() - started:.2f}s")
+        assert all(ws == workspace for _, ws in panes()), panes()
+        machine.screenshot("shown")
+
+    with subtest("toggle hides the workspace and keeps its windows"):
+        hypr_rex("toggle work")
+        machine.wait_until_succeeds("as-user hyprctl monitors -j | jq -e '.[0].specialWorkspace.name == \"\"'")
+        assert len(panes()) == 2, panes()
+
+    with subtest("exiting a pane's shell removes its window"):
+        second = next(b for b in tab("work")["blocks"] if b != first)
+        rex(f"send -b {second} --submit exit")
+        wait_panes(1)
+
+    with subtest("a restarted daemon adopts windows instead of spawning more"):
+        machine.succeed("as-user systemctl --user restart hypr-rex")
+        machine.wait_until_succeeds("as-user hypr-rex ls --json", timeout=30)
+        time.sleep(3)
+        assert len(panes()) == 1, panes()
+        rex(f"split -b {first}")
+        wait_panes(2)
+
+    with subtest("killing the session leaves no windows"):
+        rex("kill work")
+        wait_panes(0)
+
+    machine.succeed("as-user systemctl --user is-active hypr-rex")
+  '';
+}

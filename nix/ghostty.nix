@@ -33,20 +33,36 @@ let
       tar -xzf "$archive" -C "$out"
     done
   '';
+
+  # libghostty-vt built once, the way ghostty-vt-sys's build script would build it.
+  lib = pkgs.stdenvNoCC.mkDerivation {
+    pname = "libghostty-vt";
+    version = builtins.readFile "${source}/VERSION";
+    src = source;
+    nativeBuildInputs = [ zig ];
+    dontConfigure = true;
+    dontInstall = true;
+    buildPhase = ''
+      export ZIG_GLOBAL_CACHE_DIR="$TMPDIR/zig-global"
+      zig build -Demit-lib-vt -Doptimize=ReleaseFast -Dsimd=true \
+        -Dtarget=${pkgs.stdenv.hostPlatform.parsed.cpu.name}-linux-gnu -Dcpu=baseline \
+        -Dversion-string="$(cat VERSION)" -Demit-xcframework=false -Demit-themes=false \
+        --prefix "$out" --cache-dir "$TMPDIR/zig-cache" --system ${deps}
+
+      # ghostty-vt-sys adds link paths only from `-L`; Zig's file names the archive by path.
+      substituteInPlace "$out/share/pkgconfig/libghostty-vt-static.pc" \
+        --replace-fail 'Libs: ''${libdir}/libghostty-vt.a' 'Libs: -L''${libdir} -lghostty-vt'
+    '';
+  };
 in
 {
-  inherit zig;
+  inherit lib;
 
-  # Environment for any cargo build that compiles ghostty-vt-sys.
-  env = {
-    GHOSTTY_SOURCE_DIR = "${source}";
-    GHOSTTY_ZIG_SYSTEM_DIR = "${deps}";
-    ZIG = "${zig}/bin/zig";
+  # For any cargo build that compiles ghostty-vt-sys: with its `pkg-config` feature it links
+  # `lib`, found by pkg-config's setup hook, instead of running Zig.
+  inputs = {
+    nativeBuildInputs = [ pkgs.pkg-config ];
+    buildInputs = [ lib ];
   };
 
-  # Zig needs a writable global cache even when offline.
-  zigCacheHook = ''
-    export ZIG_GLOBAL_CACHE_DIR="''${TMPDIR:-/tmp}/zig-cache"
-    mkdir -p "$ZIG_GLOBAL_CACHE_DIR"
-  '';
 }

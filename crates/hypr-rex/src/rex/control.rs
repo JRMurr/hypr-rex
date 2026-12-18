@@ -21,6 +21,9 @@ const TERMINAL_METHODS: &str = "com.superlogical.terminal";
 
 type Reply = oneshot::Sender<Result<Value>>;
 
+/// Server events, each `{type, payload}`. Ends when the connection closes.
+pub type Events = mpsc::UnboundedReceiver<Value>;
+
 /// A block, by its session.
 #[derive(Clone, Debug)]
 pub struct Block {
@@ -36,6 +39,17 @@ pub struct Control {
 
 impl Control {
     pub async fn connect(server: &Server) -> Result<Self> {
+        Self::open(server, None).await
+    }
+
+    /// Connect, and also receive the events the connection's attachments start.
+    pub async fn subscribe(server: &Server) -> Result<(Self, Events)> {
+        let (sender, events) = mpsc::unbounded_channel();
+        let control = Self::open(server, Some(sender)).await?;
+        Ok((control, events))
+    }
+
+    async fn open(server: &Server, events: Option<mpsc::UnboundedSender<Value>>) -> Result<Self> {
         let mut websocket = server.websocket(PATH, PROTOCOL).await?;
 
         let hello = json!({
@@ -76,7 +90,13 @@ impl Control {
                     message = websocket.next() => {
                         let Some(Ok(message)) = message else { break };
                         let Message::Text(text) = message else { continue };
-                        let Ok(response) = serde_json::from_str::<Value>(&text) else { continue };
+                        let Ok(mut response) = serde_json::from_str::<Value>(&text) else { continue };
+                        if response["type"] == "event" {
+                            if let Some(events) = &events {
+                                let _ = events.send(response["payload"].take());
+                            }
+                            continue;
+                        }
                         if response["type"] != "response" {
                             continue;
                         }
@@ -126,13 +146,34 @@ impl Control {
     }
 }
 
+/// An error the server answered a request with.
+#[derive(Debug)]
+pub struct Refusal {
+    pub code: String,
+    pub message: String,
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{}: {}", self.code, self.message)
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+/// Whether `err` is the server refusing with `code`, such as `session_not_found`.
+pub fn refused(err: &anyhow::Error, code: &str) -> bool {
+    err.downcast_ref::<Refusal>()
+        .is_some_and(|r| r.code == code)
+}
+
 fn result(response: Value) -> Result<Value> {
     if let Some(error) = response.get("error") {
-        bail!(
-            "{}: {}",
-            error["code"].as_str().unwrap_or("error"),
-            error["message"].as_str().unwrap_or("")
-        );
+        return Err(Refusal {
+            code: error["code"].as_str().unwrap_or("error").to_string(),
+            message: error["message"].as_str().unwrap_or("").to_string(),
+        }
+        .into());
     }
     Ok(response.get("payload").cloned().unwrap_or(Value::Null))
 }

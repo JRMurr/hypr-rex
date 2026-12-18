@@ -37,13 +37,17 @@
       crane,
       zig,
       nargs,
+      rex,
       ...
     }:
     let
       # `dirtyShortRev` covers builds from an uncommitted tree.
       rev = self.shortRev or self.dirtyShortRev or null;
     in
-    flake-utils.lib.eachDefaultSystem (
+    {
+      nixosModules.default = import ./nix/module.nix { inherit self; };
+    }
+    // flake-utils.lib.eachDefaultSystem (
       system:
       let
         overlays = [ (import rust-overlay) ];
@@ -67,36 +71,41 @@
       {
         formatter = pkgs.nixfmt;
 
-        devShells.default = pkgs.mkShell (
-          ghostty.env
-          // {
-            # `packages` (nativeBuildInputs) puts dev's share/ on XDG_DATA_DIRS,
-            # which is how shells find its completions under direnv.
-            packages = [
-              (nargs.lib.mkCli pkgs {
-                name = "dev";
-                file = "commands.nix";
-              })
-            ];
-            buildInputs = [
-              rustAttrs.rust-shell
-              pkgs.cargo-nextest
-              pkgs.nixfmt
-              ghostty.zig
-            ];
+        devShells.default = pkgs.mkShell ({
+          # `packages` (nativeBuildInputs) puts dev's share/ on XDG_DATA_DIRS,
+          # which is how shells find its completions under direnv.
+          packages = [
+            (nargs.lib.mkCli pkgs {
+              name = "dev";
+              file = "commands.nix";
+            })
+          ];
+          buildInputs = [
+            rustAttrs.rust-shell
+            pkgs.cargo-nextest
+            pkgs.nixfmt
+          ]
+          ++ ghostty.inputs.nativeBuildInputs
+          ++ ghostty.inputs.buildInputs;
 
-            # tix stubs for commands.nix, pinned to the locked nargs (see tix.toml).
-            shellHook = ''
-              mkdir -p .nargs
-              ln -sfn ${nargs}/nargs.tix .nargs/nargs.tix
-            ''
-            + ghostty.zigCacheHook;
-          }
-        );
+          # tix stubs for commands.nix, pinned to the locked nargs (see tix.toml).
+          shellHook = ''
+            mkdir -p .nargs
+            ln -sfn ${nargs}/nargs.tix .nargs/nargs.tix
+          '';
+        });
 
         packages.default = rustAttrs.binary;
 
-        checks = rustAttrs.checks;
+        checks =
+          rustAttrs.checks
+          // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
+            vm = import ./nix/vm-test.nix {
+              inherit pkgs;
+              rex = rex.packages.${system}.rex;
+              module = self.nixosModules.default;
+            };
+          };
       }
     );
 }
