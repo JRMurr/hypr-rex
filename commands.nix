@@ -146,7 +146,19 @@ in
         description = "build, then run a nested Hyprland with the daemon, isolated from this session";
       }
       ''
-        host_display=''${WAYLAND_DISPLAY:?dev nest needs a Wayland session}
+        # Shells Rex starts don't inherit the compositor's WAYLAND_DISPLAY: find its socket.
+        host_display=''${WAYLAND_DISPLAY:-}
+        if [[ -z $host_display ]]; then
+          sockets=()
+          for socket in "$XDG_RUNTIME_DIR"/wayland-*; do
+            [[ -S $socket ]] && sockets+=("$socket")
+          done
+          [[ ''${#sockets[@]} == 1 ]] || {
+            echo "set WAYLAND_DISPLAY: found ''${#sockets[@]} Wayland sockets in $XDG_RUNTIME_DIR" >&2
+            exit 1
+          }
+          host_display=''${sockets[0]}
+        fi
         [[ $host_display == /* ]] || host_display=$XDG_RUNTIME_DIR/$host_display
         nest=${nestRuntime}
 
