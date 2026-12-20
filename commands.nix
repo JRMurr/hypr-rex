@@ -14,13 +14,42 @@ let
   # Throwaway Rex server, isolated from the user's own: own socket, state and empty config.
   devRexDir = "target/dev-rex";
   devRexSocket = "unix://$PWD/${devRexDir}/server.sock";
+  rexSetup = ''
+    mkdir -p ${devRexDir}/state
+    : > ${devRexDir}/init.lua
+  '';
+  rexServer = "${rex} server run --listen \"${devRexSocket}\" --state-dir ${devRexDir}/state --restore=false --config ${devRexDir}/init.lua";
 
   # Nested Hyprland, isolated from the host session. Its own XDG_RUNTIME_DIR keeps its sockets
   # and the daemon's apart from the host's, and puts the host's systemd user manager out of
   # reach. The name is short: Hyprland's socket paths under it must fit in 108 bytes.
   hyprland = "${pkgs.hyprland}/bin/Hyprland";
   nestRuntime = "\${XDG_RUNTIME_DIR:?}/hrx";
-  nestConfig = "target/dev-nest.lua";
+  nestDir = "target/dev-nest";
+
+  # Runs inside the nest: Rex if asked, Hyprland, then the daemon in the foreground. The nest
+  # ends when the daemon does, and the daemon ends when Hyprland does.
+  insideNest = pkgs.writeShellScript "inside-nest" ''
+    set -euo pipefail
+    if [[ $NEST_REX == start ]]; then
+      ${rexSetup}
+      # Nothing answered on it: left by a server that died. The wait below must not see it.
+      rm -f ${devRexDir}/server.sock
+      ${rexServer} > ${nestDir}/rex.log 2>&1 &
+    fi
+    ${hyprland} -c ${nestDir}/hyprland.lua > ${nestDir}/hyprland.log 2>&1 &
+    hyprland=$!
+
+    until sig=$(ls "$XDG_RUNTIME_DIR/hypr" 2>/dev/null) && [[ -S $XDG_RUNTIME_DIR/hypr/$sig/.socket.sock ]]
+    do
+      kill -0 $hyprland 2>/dev/null || { echo "Hyprland exited; see ${nestDir}/hyprland.log" >&2; exit 1; }
+      sleep 0.1
+    done
+    until [[ -S ${devRexDir}/server.sock ]]; do sleep 0.1; done
+
+    export HYPRLAND_INSTANCE_SIGNATURE=$sig
+    exec target/debug/hypr-rex --server "${devRexSocket}" daemon
+  '';
 
   # Points the environment at the running nest.
   enterNest = ''
@@ -90,10 +119,8 @@ in
 
   rex =
     command "rex" { description = "run a throwaway Rex server in the foreground"; } ''
-      mkdir -p ${devRexDir}/state
-      : > ${devRexDir}/init.lua
-      exec ${rex} server run --listen "${devRexSocket}" --state-dir ${devRexDir}/state \
-        --restore=false --config ${devRexDir}/init.lua "$@"
+      ${rexSetup}
+      exec ${rexServer} "$@"
     ''
     // {
       cli = command "rex-cli" { description = "run rex against the throwaway server"; } ''
@@ -114,38 +141,45 @@ in
     };
 
   nest =
-    command "nest" { description = "run a nested Hyprland, isolated from this session"; } ''
-      host_display=''${WAYLAND_DISPLAY:?dev nest needs a Wayland session}
-      [[ $host_display == /* ]] || host_display=$XDG_RUNTIME_DIR/$host_display
-      nest=${nestRuntime}
+    command "nest"
+      {
+        description = "build, then run a nested Hyprland with the daemon, isolated from this session";
+      }
+      ''
+        host_display=''${WAYLAND_DISPLAY:?dev nest needs a Wayland session}
+        [[ $host_display == /* ]] || host_display=$XDG_RUNTIME_DIR/$host_display
+        nest=${nestRuntime}
 
-      # The config's binds run this build.
-      cargo build --bin hypr-rex
-      { printf 'local hypr_rex = "%s"\n' "$PWD/target/debug/hypr-rex"
-        cat nix/nested/hyprland.lua; } > ${nestConfig}
+        # Held until everything in the nest is gone, which makes clearing its runtime dir safe.
+        exec 9> "$nest.lock"
+        ${pkgs.util-linux}/bin/flock -n 9 || { echo "a nest is already running" >&2; exit 1; }
+        rm -rf "$nest"
+        mkdir -m 700 "$nest"
 
-      mkdir -p -m 700 "$nest"
-      # A clean environment and a private D-Bus: nothing reaches the host's session services.
-      # Its own PID namespace: whatever the nest starts dies with it.
-      exec ${pkgs.util-linux}/bin/unshare --user --map-current-user --pid --fork --kill-child \
-        --mount --mount-proc \
-        env -i HOME="$HOME" USER="$USER" PATH="${pkgs.ghostty}/bin:$PATH" LANG="''${LANG:-}" \
-        XDG_DATA_DIRS="''${XDG_DATA_DIRS:-}" XDG_RUNTIME_DIR="$nest" WAYLAND_DISPLAY="$host_display" \
-        ${pkgs.dbus}/bin/dbus-run-session --config-file=nix/nested/dbus.conf -- \
-        ${hyprland} -c ${nestConfig} "$@"
-    ''
+        cargo build --bin hypr-rex
+        mkdir -p ${nestDir}
+        { printf 'local hypr_rex = "%s"\n' "$PWD/target/debug/hypr-rex"
+          cat nix/nested/hyprland.lua; } > ${nestDir}/hyprland.lua
+
+        # A `dev rex` already running is used; otherwise the nest runs its own.
+        rex=start
+        ${rex} -S "${devRexSocket}" --autostart=false ls > /dev/null 2>&1 && rex=reuse
+        echo "logs: ${nestDir}/hyprland.log, ${nestDir}/rex.log; Ctrl-C ends the nest"
+
+        # A clean environment and a private D-Bus: nothing reaches the host's session services.
+        # Its own PID namespace: whatever the nest starts dies with it.
+        exec ${pkgs.util-linux}/bin/unshare --user --map-current-user --pid --fork --kill-child \
+          --mount --mount-proc \
+          env -i HOME="$HOME" USER="$USER" PATH="${pkgs.ghostty}/bin:$PATH" LANG="''${LANG:-}" \
+          XDG_DATA_DIRS="''${XDG_DATA_DIRS:-}" XDG_RUNTIME_DIR="$nest" WAYLAND_DISPLAY="$host_display" \
+          NEST_REX="$rex" \
+          ${pkgs.dbus}/bin/dbus-run-session --config-file=nix/nested/dbus.conf -- ${insideNest}
+      ''
     // {
       run = command "nest-run" { description = "run a command inside the nested Hyprland"; } ''
         ${enterNest}
         exec "$@"
       '';
-
-      daemon =
-        command "nest-daemon" { description = "run the daemon from source in the nested Hyprland"; }
-          ''
-            ${enterNest}
-            exec cargo run --bin hypr-rex -- --server "${devRexSocket}" daemon "$@"
-          '';
     };
 
   check = command "check" {
