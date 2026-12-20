@@ -38,13 +38,31 @@ function name(tab) {
     return block?.title ?? tab.label;
 }
 
-// Each session's row, followed by its tabs'.
+const DISCONNECTED = { word: "Disconnected", color: "dim" };
+
+// Whether the server holding a session is connected; a host by its label, else Rex itself.
+function reachable(state, session) {
+    if (!session.host)
+        return state.connected !== false;
+    const host = (state.hosts ?? []).find(host => host.label === session.host);
+    return host?.connected !== false;
+}
+
+// Each session's row, followed by its tabs'. A disconnected server's rows are away.
 function of(state) {
     const rows = [];
     for (const session of state.sessions) {
+        const away = !reachable(state, session);
         // A session on another host is named with it.
         const named = session.host ? `${session.label} @ ${session.host}` : session.label;
-        rows.push({ kind: "session", name: named, target: session.session_id, shown: false });
+        rows.push({
+            kind: "session",
+            name: named,
+            target: session.session_id,
+            shown: false,
+            away,
+            status: away ? DISCONNECTED : null,
+        });
 
         for (const tab of session.windows) {
             rows.push({
@@ -52,6 +70,7 @@ function of(state) {
                 name: name(tab),
                 target: tab.window_id,
                 shown: tab.shown,
+                away,
                 status: status(tab),
             });
         }

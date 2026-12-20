@@ -14,6 +14,7 @@ QtObject {
 
     readonly property int fontSize: 13
     readonly property int statusFontSize: 11
+    readonly property real awayOpacity: 0.5
 
     // How long the pointer rests on the edge before the hidden sidebar peeks out, and how long
     // it may stray before the sidebar hides again.

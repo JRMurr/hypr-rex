@@ -708,17 +708,26 @@ pkgs.testers.runNixOSTest {
           machine.succeed("as-user systemctl --user stop bare-pane proxy")
           rex("kill counted")
 
+      def sidebar_rows():
+          return json.loads(machine.succeed(TOGGLE_SIDEBAR.removesuffix(" toggle") + " rows"))
+
+      def sidebar_row(name):
+          return next((r for r in sidebar_rows() if r["name"] == name), None)
+
       with subtest("a Rex restart keeps the daemon and its windows, and the panes come back"):
           rex("new survivor")
           machine.wait_until_succeeds("as-user rextile ls | grep -q survivor", timeout=10 * SLOW)
           rextile("show survivor")
           block = tab("survivor")["blocks"][0]
           wait_for(lambda: block in our_clients("address"), "the pane", 30)
+          machine.succeed("as-user systemctl --user start rextile-sidebar")
+          wait_for(lambda: sidebar_row("survivor") is not None, "the sidebar", 30)
           windows, daemon = our_clients("address"), daemon_pid()
 
           machine.succeed("as-user systemctl --user stop rex-server")
           wait_for(lambda: our_clients("title")[block].startswith(DISCONNECTED), "the pane to show it's disconnected")
           wait_for(lambda: not connected(), "the daemon to notice")
+          wait_for(lambda: sidebar_row("survivor")["away"], "the sidebar to show Rex away")
           assert "survivor" in rextile("ls")
           assert our_clients("address") == windows, (our_clients("address"), windows)
           # Typed while away: dropped, not held for whatever runs once Rex is back.
@@ -730,6 +739,8 @@ pkgs.testers.runNixOSTest {
           wait_for(lambda: not our_clients("title")[block].startswith(DISCONNECTED), "the pane to reconnect", 30)
           assert our_clients("address") == windows, (our_clients("address"), windows)
           assert daemon_pid() == daemon, (daemon_pid(), daemon)
+          wait_for(lambda: not sidebar_row("survivor")["away"], "the sidebar to show Rex back")
+          machine.succeed("as-user systemctl --user stop rextile-sidebar")
           # It claimed its block again, so its size applies.
           size = rex_call("com.superlogical.terminal.size", {
               "session_id": session_id("survivor"), "block_id": block, "args": {},
@@ -791,9 +802,17 @@ pkgs.testers.runNixOSTest {
           size = json.loads(attic(f"api call com.superlogical.terminal.size '{json.dumps({'session_id': listed('upstairs')['session_id'], 'block_id': block, 'args': {}})}'"))
           assert size.get("owner"), size
 
+          rex("new nearby")
+          machine.succeed("as-user systemctl --user start rextile-sidebar")
+          wait_for(lambda: sidebar_row("upstairs @ attic") is not None, "the sidebar", 30)
+          assert not sidebar_row("upstairs @ attic")["away"], sidebar_rows()
+
           machine.succeed("as-user systemctl --user stop attic")
           wait_for(lambda: our_clients("title")[block].startswith(DISCONNECTED), "the host's pane to show it's disconnected")
           wait_for(lambda: hosts() == {"attic": False}, "the daemon to notice")
+          wait_for(lambda: sidebar_row("upstairs @ attic")["away"], "the sidebar to show the host away")
+          assert not sidebar_row("nearby")["away"], sidebar_rows()
+          machine.screenshot("sidebar-host-away")
           assert connected(), "the local server is still there"
           machine.wait_until_succeeds("as-user journalctl --user -u rextile -o cat | grep -q \"can't reach attic\"", timeout=10 * SLOW)
 
@@ -807,6 +826,9 @@ pkgs.testers.runNixOSTest {
           wait_for(lambda: hosts() == {"attic": True}, "the host to reconnect", 30)
           wait_for(lambda: not our_clients("title")[block].startswith(DISCONNECTED), "the host's pane to reconnect", 30)
           assert our_clients("address").get(block) == window, our_clients("address")
+          wait_for(lambda: not sidebar_row("upstairs @ attic")["away"], "the sidebar to show the host back")
+          machine.succeed("as-user systemctl --user stop rextile-sidebar")
+          rex("kill nearby")
 
           rex_call("hosts.remove", {"id": host["id"]})
           wait_for(lambda: block not in our_clients("address"), "the removed host's pane to close")

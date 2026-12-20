@@ -32,6 +32,11 @@ ShellRoot {
             root.docked = !root.docked;
             root.peeking = false;
         }
+
+        // The rows as shown, for tests.
+        function rows(): string {
+            return JSON.stringify(root.rows);
+        }
     }
 
     // The daemon's state, a line at each change. It ends with the daemon.

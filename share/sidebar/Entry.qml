@@ -13,6 +13,8 @@ Rectangle {
     height: isTab ? theme.tabHeight : theme.sessionHeight
     radius: theme.radius
     color: entry.shown ? theme.shown : mouse.containsMouse ? theme.hovered : "transparent"
+    // Rows of a disconnected server fade.
+    opacity: entry.away ? theme.awayOpacity : 1
 
     Text {
         anchors {
