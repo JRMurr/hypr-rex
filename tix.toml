@@ -9,5 +9,5 @@ includes = ["commands.nix"]
 stubs = ["./.nargs/nargs.tix"]
 
 [project]
-includes = ["nix/*.nix", "flake.nix", "default.nix", "commands.nix"]
+includes = ["nix/*.nix", "nix/vm/*.nix", "flake.nix", "default.nix", "commands.nix"]
 excludes = ["result", ".direnv", ".claude"]
