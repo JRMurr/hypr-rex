@@ -112,6 +112,7 @@ pkgs.testers.runNixOSTest {
         rex
         rexServer
         asUser
+        (pkgs.python3.withPackages (ps: [ ps.websockets ]))
       ];
     };
 
@@ -300,6 +301,33 @@ pkgs.testers.runNixOSTest {
                 "session_id": session_id("work"), "block_id": block, "args": {},
             })["owner"]
         assert owner(first) != owner(new), (owner(first), owner(new))
+
+    def hold_blocks():
+        """Another client takes every block in `work`; its client ID."""
+        machine.succeed("rm -f /tmp/holder-id; as-user systemctl --user stop holder || true")
+        machine.succeed(
+            "as-user systemd-run --user --unit=holder python3 ${./vm/hold-blocks.py} "
+            f"${runtimeDir}/rex.sock {session_id('work')} /tmp/holder-id"
+        )
+        machine.wait_until_succeeds("test -s /tmp/holder-id", timeout=10 * SLOW)
+        holder = machine.succeed("cat /tmp/holder-id")
+        assert owner(first) == holder and owner(new) == holder, (owner(first), owner(new))
+        return holder
+
+    with subtest("a pane takes its block back when its window resizes"):
+        holder = hold_blocks()
+        rex_call("session.resize_pane", {
+            "session_id": session_id("work"), "direction": "vertical",
+            "before_block_id": first, "after_block_id": new, "ratio": 0.3,
+        })
+        wait_for(lambda: holder not in (owner(first), owner(new)), "both panes to take their blocks")
+
+    with subtest("a pane takes its block back when its window gains focus"):
+        holder = hold_blocks()
+        focus(first)
+        wait_for(lambda: owner(first) != holder, "the focused pane to take its block")
+        assert owner(new) == holder, owner(new)
+        machine.succeed("as-user systemctl --user stop holder")
 
     with subtest("killing the session leaves no windows"):
         rex("kill work")

@@ -12,8 +12,9 @@ use tokio::{
 };
 
 use crate::{
+    hypr::{self, Event},
     input::Utf8Chunks,
-    model::{Labels, View},
+    model::{Labels, View, block_class},
     rex::{
         Server,
         apc::{Piece, Splitter},
@@ -48,13 +49,7 @@ pub async fn run(server: Server, block: Block) -> Result<End> {
     control
         .call::<Value>("session.attach", json!({"session_id": block.session}))
         .await?;
-    control
-        .call::<Value>(
-            "session.own_block",
-            json!({"session_id": block.session, "block_ids": [block.id]}),
-        )
-        .await?;
-    resize(&control, &block).await?;
+    claim(&control, &block).await?;
 
     let _raw = tty::RawMode::enable()?;
     let mut out = tokio::io::stdout();
@@ -68,6 +63,9 @@ pub async fn run(server: Server, block: Block) -> Result<End> {
         written: String::new(),
     };
     title.write(&mut out).await?;
+
+    // Outside Hyprland there is no focus to follow.
+    let mut focus = Focus::follow(&block).await;
 
     let mut input = spawn_input(control.clone(), block.clone());
     let mut winch = signal(SignalKind::window_change())?;
@@ -116,20 +114,60 @@ pub async fn run(server: Server, block: Block) -> Result<End> {
                 }
                 title.write(&mut out).await?;
             }
-            _ = winch.recv() => resize(&control, &block).await?,
+            _ = winch.recv() => claim(&control, &block).await?,
+            _ = focus.gained() => claim(&control, &block).await?,
             _ = hangup.recv() => return Ok(End::Hangup),
             _ = terminate.recv() => return Ok(End::Hangup),
         }
     }
 }
 
-/// Size the block to the local terminal. The pane owns the block, so this applies at once.
-async fn resize(control: &Control, block: &Block) -> Result<()> {
+/// Own the block, taking it from any other client, and size it to the local terminal. Another
+/// client, such as Rex's own app, may have taken it; Rex applies only its owner's size.
+async fn claim(control: &Control, block: &Block) -> Result<()> {
+    control
+        .call::<Value>(
+            "session.own_block",
+            json!({"session_id": block.session, "block_ids": [block.id]}),
+        )
+        .await?;
+
     let (columns, rows) = tty::size()?;
     control
         .terminal::<Value>(block, "resize", json!({"columns": columns, "rows": rows}))
         .await?;
     Ok(())
+}
+
+/// Hyprland's focus changes, watched for this block's window.
+struct Focus {
+    events: Option<hypr::Events>,
+    class: String,
+}
+
+impl Focus {
+    async fn follow(block: &Block) -> Self {
+        let events = match hypr::Hypr::from_env() {
+            Ok(hypr) => hypr.events().await.ok(),
+            Err(_) => None,
+        };
+        Self {
+            events,
+            class: block_class(&block.id),
+        }
+    }
+
+    /// When this block's window next gains focus; never, without Hyprland's events.
+    async fn gained(&mut self) {
+        while let Some(events) = &mut self.events {
+            match events.next().await {
+                Ok(Some(Event::WindowFocused { class })) if class == self.class => return,
+                Ok(Some(_)) => {}
+                Ok(None) | Err(_) => self.events = None,
+            }
+        }
+        std::future::pending().await
+    }
 }
 
 /// Read the stream until its snapshot is whole, paint it over a reset terminal, and relay what

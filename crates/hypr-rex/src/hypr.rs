@@ -59,6 +59,10 @@ pub enum Event {
     WindowMoved {
         address: String,
     },
+    /// A window gained focus.
+    WindowFocused {
+        class: String,
+    },
     /// A special workspace was shown, by name without `special:`; `None` when one was hidden.
     SpecialShown(Option<String>),
     /// `hl.dsp.event`'s data, as sent.
@@ -189,6 +193,7 @@ impl Event {
             "movewindowv2" => Event::WindowMoved {
                 address: address(&field()),
             },
+            "activewindow" => Event::WindowFocused { class: field() },
             "activespecial" => Event::SpecialShown(special_name(&field())),
             "custom" => Event::Custom(args.to_string()),
             "configreloaded" => Event::ConfigReloaded,
@@ -291,6 +296,16 @@ mod tests {
             Event::parse("movewindowv2>>55e6de562440,-98,special:rexA"),
             Event::WindowMoved {
                 address: "0x55e6de562440".into()
+            }
+        );
+    }
+
+    #[test]
+    fn parses_focus_by_class() {
+        assert_eq!(
+            Event::parse("activewindow>>dev.hyprrex.b1,fish, in ~"),
+            Event::WindowFocused {
+                class: "dev.hyprrex.b1".into()
             }
         );
     }
