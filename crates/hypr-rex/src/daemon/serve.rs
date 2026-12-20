@@ -8,9 +8,10 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 
 use super::Daemon;
-use super::ipc::{Reply, Request};
+use super::arrange::{AFTER, BEFORE, direction_name};
+use super::ipc::{Reply, Request, Side};
 use crate::hypr;
-use crate::model::{Session, Window, workspace};
+use crate::model::{Direction, Session, Window, class_block, workspace};
 
 const SHELL_FLAVOR: &str = "com.superlogical.terminal.shell";
 /// How long a CLI client may take to send its request.
@@ -70,6 +71,7 @@ impl Daemon {
             Request::New(label) => self.create(label).await,
             Request::NewTab(target) => self.new_tab(&target).await,
             Request::Kill(target) => self.kill(&target).await,
+            Request::Split(side) => self.split(side).await,
         }
     }
 
@@ -149,6 +151,30 @@ impl Daemon {
             .call::<Value>("session.destroy", json!({"session_id": session}))
             .await?;
         Ok(json!({"session_id": session}))
+    }
+
+    /// Open a shell beside the focused window's block.
+    async fn split(&mut self, side: Side) -> Result<Value> {
+        let class = self
+            .hypr
+            .active_class()
+            .await?
+            .context("no focused window")?;
+        let block = class_block(&class).context("the focused window isn't a Rex pane")?;
+        let sessions: Vec<&Session> = self.sessions.values().collect();
+        let session = block_session(&sessions, &block)
+            .with_context(|| format!("no tab holds {block}"))?
+            .id
+            .clone();
+
+        let split: Value = self
+            .control
+            .call("session.new_split", split_args(&session, &block, side))
+            .await?;
+        // Now, not on Rex's event: that names the revision refresh just took, so it's skipped.
+        self.refresh(&session).await?;
+        self.sync().await?;
+        Ok(split)
     }
 
     /// The ID of the session a target names, or of the tab's session.
@@ -236,6 +262,36 @@ fn find_tab<'a>(sessions: &[&'a Session], target: &str) -> Option<(&'a Session, 
     Some((session, active.or(session.windows.first())?))
 }
 
+/// `session.new_split`'s arguments: a shell on `side` of `block`, focused.
+fn split_args(session: &str, block: &str, side: Side) -> Value {
+    let (direction, half) = match side {
+        Side::Left => (Direction::Horizontal, BEFORE),
+        Side::Right => (Direction::Horizontal, AFTER),
+        Side::Up => (Direction::Vertical, BEFORE),
+        Side::Down => (Direction::Vertical, AFTER),
+    };
+    json!({
+        "session_id": session,
+        "anchor_id": block,
+        "direction": direction_name(direction),
+        "side": half,
+        "layout": shell(),
+        "focus": true,
+    })
+}
+
+/// The session whose tabs hold `block`.
+fn block_session<'a>(sessions: &[&'a Session], block: &str) -> Option<&'a Session> {
+    sessions
+        .iter()
+        .find(|s| {
+            s.windows
+                .iter()
+                .any(|w| w.blocks.iter().any(|b| b == block))
+        })
+        .copied()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,5 +354,48 @@ mod tests {
 
         let gone = workspace("session:b", "window:9");
         assert!(resolve(&sessions, None, Some(&gone)).is_err());
+    }
+
+    #[test]
+    fn splits_put_the_shell_on_the_side_asked() {
+        let cases = [
+            (Side::Left, "horizontal", "before"),
+            (Side::Right, "horizontal", "after"),
+            (Side::Up, "vertical", "before"),
+            (Side::Down, "vertical", "after"),
+        ];
+        for (side, direction, half) in cases {
+            assert_eq!(
+                split_args("session:a", "block:1", side),
+                json!({
+                    "session_id": "session:a",
+                    "anchor_id": "block:1",
+                    "direction": direction,
+                    "side": half,
+                    "layout": shell(),
+                    "focus": true,
+                }),
+                "{side:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn finds_the_session_holding_a_block() {
+        let mut work = session("session:a", "work", &["window:1"], None);
+        work.windows[0].blocks = vec!["block:1".into()];
+        let mut play = session("session:b", "play", &["window:2", "window:3"], None);
+        play.windows[1].blocks = vec!["block:2".into(), "block:3".into()];
+        let sessions = [&work, &play];
+
+        assert_eq!(
+            block_session(&sessions, "block:3").map(|s| &s.id),
+            Some(&play.id)
+        );
+        assert_eq!(
+            block_session(&sessions, "block:1").map(|s| &s.id),
+            Some(&work.id)
+        );
+        assert!(block_session(&sessions, "block:9").is_none());
     }
 }

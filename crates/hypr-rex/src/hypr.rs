@@ -127,6 +127,18 @@ impl Hypr {
         serde_json::from_str(&answer).context("reading clients")
     }
 
+    /// The focused window's class; `None` without a focused window.
+    pub async fn active_class(&self) -> Result<Option<String>> {
+        #[derive(Deserialize)]
+        struct Active {
+            class: Option<String>,
+        }
+
+        let answer = self.request("j/activewindow").await?;
+        let active: Active = serde_json::from_str(&answer).context("reading the active window")?;
+        Ok(active.class)
+    }
+
     /// The special workspace shown on the focused monitor, by name without `special:`.
     pub async fn shown_special(&self) -> Result<Option<String>> {
         let answer = self.request("j/monitors").await?;

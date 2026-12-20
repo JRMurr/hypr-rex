@@ -120,8 +120,8 @@ impl Intent {
 
 const HORIZONTAL: &str = "horizontal";
 const VERTICAL: &str = "vertical";
-const BEFORE: &str = "before";
-const AFTER: &str = "after";
+pub(super) const BEFORE: &str = "before";
+pub(super) const AFTER: &str = "after";
 
 fn parse_direction(word: &str) -> Option<Direction> {
     match word {
@@ -131,7 +131,7 @@ fn parse_direction(word: &str) -> Option<Direction> {
     }
 }
 
-fn direction_name(direction: Direction) -> &'static str {
+pub(super) fn direction_name(direction: Direction) -> &'static str {
     match direction {
         Direction::Horizontal => HORIZONTAL,
         Direction::Vertical => VERTICAL,

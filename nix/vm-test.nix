@@ -281,6 +281,18 @@ pkgs.testers.runNixOSTest {
         rex(f"split -b {first}")
         wait_panes(2)
 
+    with subtest("split opens a shell below the focused window, focused"):
+        before = set(geometry())
+        focus(first)
+        hypr_rex("split down")
+        wait_panes(3)
+        rects = geometry()
+        new = next(b for b in rects if b not in before)
+        (fx, fy, _, _), (nx, ny, _, _) = rects[first], rects[new]
+        assert nx == fx and ny > fy, rects
+        active = json.loads(machine.succeed("as-user hyprctl activewindow -j"))
+        assert active["class"] == block_class(new), active
+
     with subtest("killing the session leaves no windows"):
         rex("kill work")
         wait_panes(0)

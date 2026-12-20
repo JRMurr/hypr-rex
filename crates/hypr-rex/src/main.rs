@@ -17,7 +17,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
 use config::Config;
-use daemon::ipc::{self, Request};
+use daemon::ipc::{self, Request, Side};
 use rex::{Server, control::Block};
 
 /// Rex blocks as Hyprland windows.
@@ -57,6 +57,11 @@ enum Command {
     NewTab { session: String },
     /// Destroy a session and every block in it.
     Kill { session: String },
+    /// Open a shell beside the focused pane, and focus it.
+    Split {
+        #[arg(value_enum, default_value_t)]
+        side: Side,
+    },
     /// Pick a session or an action in rofi, or the configured picker.
     Menu,
     /// Show one terminal block in this terminal, taking ownership of it.
@@ -89,6 +94,7 @@ async fn run(cli: Cli) -> Result<()> {
         Command::New { label } => Request::New(label),
         Command::NewTab { session } => Request::NewTab(session),
         Command::Kill { session } => Request::Kill(session),
+        Command::Split { side } => Request::Split(side),
         Command::Menu => {
             let config = Config::load(cli.config.as_deref())?;
             return menu::run(&mut menu::Picker {

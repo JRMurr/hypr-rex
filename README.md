@@ -13,6 +13,7 @@ Rex terminal blocks as Ghostty windows tiled by Hyprland, one special workspace 
 | `hypr-rex new [label]` | Creates a session with one shell, and shows it |
 | `hypr-rex new-tab <session>` | Opens a tab with one shell, and shows it |
 | `hypr-rex kill <session>` | Destroys a session |
+| `hypr-rex split [left\|right\|up\|down]` | Opens a shell beside the focused pane, right by default |
 | `hypr-rex menu` | Picks a session, tab or action in rofi |
 
 ## Config
@@ -48,6 +49,8 @@ Hyprland 0.57 Lua config:
 ```lua
 hl.bind("SUPER + R", hl.dsp.exec_cmd("hypr-rex menu"))
 hl.bind("SUPER + grave", hl.dsp.exec_cmd("hypr-rex toggle"))
+hl.bind("SUPER + backslash", hl.dsp.exec_cmd("hypr-rex split right"))
+hl.bind("SUPER + minus", hl.dsp.exec_cmd("hypr-rex split down"))
 
 -- Rex tabs.
 for key, side in pairs({ left = "l", right = "r", up = "u", down = "d" }) do

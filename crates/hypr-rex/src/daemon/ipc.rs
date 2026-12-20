@@ -24,6 +24,19 @@ pub enum Request {
     NewTab(String),
     /// Destroy a session.
     Kill(String),
+    /// A new shell beside the focused window's block, focused.
+    Split(Side),
+}
+
+/// Where a split puts the new block, beside its anchor.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum Side {
+    Left,
+    #[default]
+    Right,
+    Up,
+    Down,
 }
 
 #[derive(Debug, Deserialize, Serialize)]

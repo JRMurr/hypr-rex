@@ -11,6 +11,8 @@ hl.bind("ALT + RETURN", hl.dsp.exec_cmd("ghostty"))
 hl.bind("ALT + SHIFT + Q", hl.dsp.window.close())
 hl.bind("ALT + R", hl.dsp.exec_cmd(hypr_rex .. " menu"))
 hl.bind("ALT + grave", hl.dsp.exec_cmd(hypr_rex .. " toggle"))
+hl.bind("ALT + backslash", hl.dsp.exec_cmd(hypr_rex .. " split right"))
+hl.bind("ALT + minus", hl.dsp.exec_cmd(hypr_rex .. " split down"))
 
 for key, side in pairs({ left = "l", right = "r", up = "u", down = "d" }) do
     hl.bind("ALT + " .. key, hl.dsp.focus({ direction = side }))
