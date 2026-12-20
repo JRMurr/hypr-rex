@@ -27,6 +27,19 @@ terminal = "ghostty"
 menu = 'rofi -dmenu -i -p "$HYPR_REX_PROMPT"'
 ```
 
+## Home-manager
+
+`homeManagerModules.default` runs the daemon from `hyprland-session.target` and writes the config
+file:
+
+```nix
+services.hypr-rex = {
+  enable = true;
+  terminal = pkgs.ghostty; # the default; any Ghostty build
+  settings.server = "unix:///run/rex/server.sock";
+};
+```
+
 ## Layout
 
 The daemon loads a Lua layout into Hyprland (0.57, Lua config) and gives it each tab's split

@@ -1,0 +1,46 @@
+# Home-manager module check: builds a home with the daemon enabled and asserts its unit
+# and config file.
+{
+  pkgs,
+  home-manager,
+  module,
+}:
+let
+  # Stands in for a custom Ghostty build.
+  terminal = pkgs.writeShellScriptBin "my-ghostty" "exec true";
+  server = "unix:///run/rex/server.sock";
+
+  home = home-manager.lib.homeManagerConfiguration {
+    inherit pkgs;
+    modules = [
+      module
+      {
+        home = {
+          username = "alice";
+          homeDirectory = "/home/alice";
+          stateVersion = "25.11";
+        };
+        services.hypr-rex = {
+          enable = true;
+          inherit terminal;
+          settings.server = server;
+        };
+      }
+    ];
+  };
+  files = home.config.home-files;
+in
+pkgs.runCommand "hypr-rex-hm-module" { } ''
+  unit=${files}/.config/systemd/user/hypr-rex.service
+  config=${files}/.config/hypr-rex/config.toml
+
+  grep -qx 'WantedBy=hyprland-session.target' $unit
+  grep -qx 'After=hyprland-session.target' $unit
+  grep -q 'ExecStart=.*/bin/hypr-rex daemon$' $unit
+
+  grep -qx 'terminal = "${terminal}/bin/my-ghostty"' $config
+  grep -qx 'server = "${server}"' $config
+
+  test -x ${home.config.home.path}/bin/hypr-rex
+  touch $out
+''

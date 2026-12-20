@@ -21,6 +21,11 @@
       url = "https://pkgs.superlogical.com/rex/nix/snapshot.tar.gz";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # Only for checks.hm-module.
+    home-manager = {
+      url = "github:nix-community/home-manager";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     nargs = {
       url = "github:JRMurr/nargs";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -38,6 +43,7 @@
       zig,
       nargs,
       rex,
+      home-manager,
       ...
     }:
     let
@@ -46,6 +52,7 @@
     in
     {
       nixosModules.default = import ./nix/module.nix { inherit self; };
+      homeManagerModules.default = import ./nix/hm-module.nix { inherit self; };
     }
     // flake-utils.lib.eachDefaultSystem (
       system:
@@ -104,6 +111,10 @@
               inherit pkgs;
               rex = rex.packages.${system}.rex;
               module = self.nixosModules.default;
+            };
+            hm-module = import ./nix/hm-test.nix {
+              inherit pkgs home-manager;
+              module = self.homeManagerModules.default;
             };
           };
       }
