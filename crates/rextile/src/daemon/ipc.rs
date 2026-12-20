@@ -1,12 +1,15 @@
-//! The daemon's Unix socket: one JSON request line, one JSON reply line.
+//! The daemon's Unix socket: one JSON request line, then one JSON reply line or a stream of
+//! states.
 
+use std::io::Write;
 use std::path::PathBuf;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::net::UnixStream;
+use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 
 const SOCKET: &str = "rextile.sock";
 
@@ -14,6 +17,8 @@ const SOCKET: &str = "rextile.sock";
 #[serde(tag = "command", content = "target", rename_all = "snake_case")]
 pub enum Request {
     Ls,
+    /// What `ls` gives, now and at each change, as bare lines instead of a reply.
+    Subscribe,
     Show(String),
     Hide(String),
     /// Without a target, the last shown tab.
@@ -53,8 +58,8 @@ pub fn socket() -> Result<PathBuf> {
     Ok(PathBuf::from(runtime).join(SOCKET))
 }
 
-/// Send one request to the running daemon.
-pub async fn send(request: &Request) -> Result<Value> {
+/// Connect to the running daemon and send one request. Dropping the write half hangs up.
+async fn open(request: &Request) -> Result<(Lines<BufReader<OwnedReadHalf>>, OwnedWriteHalf)> {
     let path = socket()?;
     let stream = UnixStream::connect(&path).await.with_context(|| {
         format!(
@@ -67,9 +72,22 @@ pub async fn send(request: &Request) -> Result<Value> {
     let mut line = serde_json::to_string(request)?;
     line.push('\n');
     write.write_all(line.as_bytes()).await?;
+    Ok((BufReader::new(read).lines(), write))
+}
 
-    let answer = BufReader::new(read)
-        .lines()
+/// Print the daemon's state now and at each change, a JSON line each, until it stops.
+pub async fn watch() -> Result<()> {
+    let (mut states, _write) = open(&Request::Subscribe).await?;
+    while let Some(state) = states.next_line().await? {
+        writeln!(std::io::stdout(), "{state}")?;
+    }
+    bail!("the daemon stopped")
+}
+
+/// Send one request to the running daemon.
+pub async fn send(request: &Request) -> Result<Value> {
+    let (mut answers, _write) = open(request).await?;
+    let answer = answers
         .next_line()
         .await?
         .context("the daemon closed the connection")?;

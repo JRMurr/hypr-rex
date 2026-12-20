@@ -4,8 +4,10 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::net::UnixStream;
+use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::sync::watch;
 
 use super::Daemon;
 use super::arrange::{AFTER, BEFORE, direction_name};
@@ -38,15 +40,40 @@ fn shell() -> Value {
     json!({"block": {"flavor": SHELL_FLAVOR}})
 }
 
+/// Write the state now and at each change, until the client leaves. A slow one skips to the
+/// newest.
+async fn stream_state(
+    mut state: watch::Receiver<String>,
+    mut requests: Lines<BufReader<OwnedReadHalf>>,
+    mut client: OwnedWriteHalf,
+) {
+    loop {
+        let line = state.borrow_and_update().clone() + "\n";
+        if client.write_all(line.as_bytes()).await.is_err() {
+            return;
+        }
+        tokio::select! {
+            changed = state.changed() => if changed.is_err() { return },
+            // It has nothing more to ask: this is it hanging up.
+            _ = requests.next_line() => return,
+        }
+    }
+}
+
 impl Daemon {
     pub(super) async fn serve(&mut self, stream: UnixStream) -> Result<()> {
         let (read, mut write) = stream.into_split();
-        let line = tokio::time::timeout(REQUEST_TIMEOUT, BufReader::new(read).lines().next_line())
+        let mut lines = BufReader::new(read).lines();
+        let line = tokio::time::timeout(REQUEST_TIMEOUT, lines.next_line())
             .await
             .context("timed out")??
             .context("no request")?;
 
         let reply = match serde_json::from_str::<Request>(&line) {
+            Ok(Request::Subscribe) => {
+                tokio::spawn(stream_state(self.state.subscribe(), lines, write));
+                return Ok(());
+            }
             Ok(request) => match self.handle(request).await {
                 Ok(value) => Reply::Ok(value),
                 Err(err) => Reply::Error(format!("{err:#}")),
@@ -63,9 +90,10 @@ impl Daemon {
     async fn handle(&mut self, request: Request) -> Result<Value> {
         match request {
             Request::Ls => {
-                let shown = self.hypr.shown_special().await?;
-                Ok(self.list(shown.as_deref()))
+                self.look().await?;
+                Ok(self.list())
             }
+            Request::Subscribe => unreachable!("serve streams the state"),
             Request::Show(target) => self.set(Some(&target), Visibility::Shown).await,
             Request::Hide(target) => self.set(Some(&target), Visibility::Hidden).await,
             Request::Toggle(target) => self.set(target.as_deref(), Visibility::Flipped).await,
@@ -221,7 +249,8 @@ impl Daemon {
             .find(|(s, w)| workspace(&s.id, &w.id) == name)
     }
 
-    fn list(&self, shown: Option<&str>) -> Value {
+    /// Every session, its tabs and their blocks: what `ls` and `watch` give.
+    pub(super) fn list(&self) -> Value {
         let sessions: Vec<Value> = self
             .sessions
             .values()
@@ -233,11 +262,12 @@ impl Daemon {
                         let name = workspace(&session.id, &window.id);
                         let blocks: Vec<Value> =
                             window.blocks.iter().map(|id| self.list_block(id)).collect();
-                        let records = window
+                        let reports: Vec<_> = window
                             .blocks
                             .iter()
                             .filter_map(|id| self.reports.get(id))
-                            .flat_map(|reports| reports.records.values());
+                            .collect();
+                        let records = reports.iter().flat_map(|r| r.records.values());
                         json!({
                             "window_id": window.id,
                             "label": window.label,
@@ -246,7 +276,8 @@ impl Daemon {
                             "status": Status::of(records),
                             "active": session.active_window.as_ref() == Some(&window.id),
                             "opened": self.opened.contains(&name),
-                            "shown": shown == Some(name.as_str()),
+                            "shown": self.shown.contains(&name),
+                            "unseen_done": reports.iter().any(|r| r.unseen_done),
                         })
                     })
                     .collect();

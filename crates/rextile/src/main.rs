@@ -46,6 +46,8 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Print what `ls --json` gives, now and at each change, a line each.
+    Watch,
     /// Show a session's active tab, or a tab by ID.
     Show { target: String },
     /// Hide a session's active tab, or a tab by ID.
@@ -91,6 +93,7 @@ async fn main() {
 async fn run(cli: Cli) -> Result<()> {
     let request = match cli.command {
         Command::Ls { json } => return print_list(ipc::send(&Request::Ls).await?, json),
+        Command::Watch => return ipc::watch().await,
         Command::Show { target } => Request::Show(target),
         Command::Hide { target } => Request::Hide(target),
         Command::Toggle { target } => Request::Toggle(target),

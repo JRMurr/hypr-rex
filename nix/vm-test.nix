@@ -503,6 +503,43 @@ pkgs.testers.runNixOSTest {
           wait_for(lambda: tab("quiet")["status"]["state"] == "idle", "the report to clear")
           rex("kill quiet")
 
+      with subtest("watch streams each change, and what finished unseen"):
+          machine.succeed(
+              "as-user systemd-run --user --unit=watch sh -c 'exec rextile watch > /tmp/watch.log'"
+          )
+
+          def streamed(label):
+              """The tab in the newest whole line, once there is one."""
+              lines = machine.succeed("cat /tmp/watch.log").split("\n")[:-1]
+              listed = json.loads(lines[-1])["sessions"] if lines else []
+              return next((s["windows"][0] for s in listed if s["label"] == label), None)
+
+          machine.wait_until_succeeds("test -s /tmp/watch.log", timeout=10 * SLOW)
+          assert streamed("streamed") is None
+          rex("new streamed")
+          wait_for(lambda: streamed("streamed"), "the session")
+          assert not streamed("streamed")["shown"], streamed("streamed")
+
+          agent = streamed("streamed")["blocks"][0]["block_id"]
+          rex(f"send -b {agent} --submit 'sh ${./vm/report-done.sh}'")
+          wait_for(lambda: streamed("streamed")["status"]["state"] == "working", "the agent to work")
+          assert not streamed("streamed")["unseen_done"], streamed("streamed")
+          wait_for(lambda: streamed("streamed")["unseen_done"], "the agent to finish unseen")
+          assert streamed("streamed")["status"]["state"] == "done", streamed("streamed")
+
+          rextile("show streamed")
+          wait_for(
+              lambda: streamed("streamed")["shown"] and not streamed("streamed")["unseen_done"],
+              "the tab to be seen",
+          )
+          rextile("hide streamed")
+          wait_for(lambda: not streamed("streamed")["shown"], "the tab to hide")
+          assert not streamed("streamed")["unseen_done"], streamed("streamed")
+
+          rex("kill streamed")
+          wait_for(lambda: streamed("streamed") is None, "the session to go")
+          wait_panes(0)
+
       with subtest("the menu creates a session and shows it"):
           menu("New session", "made-by-menu")
           made = tab("made-by-menu")
@@ -525,6 +562,8 @@ pkgs.testers.runNixOSTest {
           elapsed = time.monotonic() - started
           assert elapsed < 5 * SLOW, elapsed
           assert "Rex offline" in machine.succeed("cat /tmp/menu-entries")
+          # Its reader learns that the daemon is gone, and can start it again.
+          machine.wait_until_fails("as-user systemctl --user is-active watch", timeout=10 * SLOW)
 
       with subtest("a pane window that never opens is logged with its command"):
           machine.succeed(

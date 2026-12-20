@@ -13,12 +13,13 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use tokio::net::UnixListener;
+use tokio::sync::watch;
 
 use crate::hypr::{self, Client, Event, Hypr};
 use crate::model::{Session, Tree, View, class_block, workspace};
 use crate::rex::Server;
 use crate::rex::control::{Block, Control, refused};
-use crate::status::{Report, Reports};
+use crate::status::{Report, Reports, Sight};
 use arrange::Intent;
 pub use launch::Launcher;
 use plan::{Action, Pane, World, adopted, plan};
@@ -42,6 +43,10 @@ struct Daemon {
     clients: Vec<Client>,
     opened: BTreeSet<String>,
     spawning: BTreeMap<String, Spawn>,
+    /// Tabs on screen now, by workspace.
+    shown: BTreeSet<String>,
+    /// The state as a JSON line, for the clients that follow it.
+    state: watch::Sender<String>,
     /// The tab last shown, which a toggle without a target acts on.
     last: Option<String>,
     /// What the Lua layout was last told for each workspace, by Hyprland name.
@@ -67,12 +72,16 @@ pub async fn run(server: Server, launcher: Launcher) -> Result<()> {
         clients: Vec::new(),
         opened: BTreeSet::new(),
         spawning: BTreeMap::new(),
+        shown: BTreeSet::new(),
+        state: watch::Sender::default(),
         last: None,
         pushed: BTreeMap::new(),
     };
     daemon.install().await?;
     daemon.load().await?;
     daemon.sync().await?;
+    daemon.look().await?;
+    daemon.publish();
     eprintln!("rextile: daemon ready, {} sessions", daemon.sessions.len());
 
     let mut tick = tokio::time::interval(TICK);
@@ -98,6 +107,7 @@ pub async fn run(server: Server, launcher: Launcher) -> Result<()> {
                 }
             }
         }
+        daemon.publish();
     }
 }
 
@@ -177,9 +187,44 @@ impl Daemon {
         let Some((block, report)) = Report::parse(event) else {
             return;
         };
+        let sight = if self.shown_blocks().contains(block) {
+            Sight::Shown
+        } else {
+            Sight::Hidden
+        };
         if let Some(reports) = self.reports.get_mut(block) {
-            reports.apply(report);
+            reports.apply(report, sight);
         }
+    }
+
+    /// Read which tabs are on screen; what finished in them has been seen.
+    async fn look(&mut self) -> Result<()> {
+        self.shown = self.hypr.shown_specials().await?;
+        for block in self.shown_blocks() {
+            if let Some(reports) = self.reports.get_mut(&block) {
+                reports.unseen_done = false;
+            }
+        }
+        Ok(())
+    }
+
+    fn shown_blocks(&self) -> BTreeSet<String> {
+        self.sessions
+            .values()
+            .flat_map(|s| s.windows.iter().map(move |w| (s, w)))
+            .filter(|(s, w)| self.shown.contains(&workspace(&s.id, &w.id)))
+            .flat_map(|(_, w)| w.blocks.iter().cloned())
+            .collect()
+    }
+
+    /// Send the state to the clients that follow it, if it changed.
+    fn publish(&self) {
+        let state = self.list().to_string();
+        self.state.send_if_modified(|held| {
+            let changed = *held != state;
+            *held = state;
+            changed
+        });
     }
 
     async fn rex_event(&mut self, event: Value) -> Result<()> {
@@ -233,6 +278,7 @@ impl Daemon {
             }
             Event::ConfigReloaded => self.install().await?,
             Event::SpecialShown(name) => {
+                self.look().await?;
                 // A tab shown some other way, such as by hand, gets its windows too.
                 if let Some(name) = name.filter(|n| self.tab_of(n).is_some()) {
                     self.last = Some(name.clone());

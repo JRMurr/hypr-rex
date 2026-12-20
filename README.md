@@ -8,6 +8,7 @@ Rex terminal blocks as Ghostty windows tiled by Hyprland, one special workspace 
 | --- | --- |
 | `rextile daemon` | Keeps the windows in step with Rex; the other commands talk to it |
 | `rextile ls [--json]` | Lists sessions and tabs |
+| `rextile watch` | Prints what `ls --json` gives, now and at each change, a line each |
 | `rextile show/hide/toggle <target>` | A session by label or ID (its active tab), or a tab by ID |
 | `rextile toggle` | Toggles the tab shown last |
 | `rextile new [label]` | Creates a session with one shell, and shows it |

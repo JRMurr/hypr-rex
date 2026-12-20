@@ -81,12 +81,36 @@ impl Status {
     }
 }
 
+/// Whether a tab being shown has the user's attention.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Sight {
+    Shown,
+    Hidden,
+}
+
+/// Whether a block holds a finish the user hasn't seen, after its state went from `before` to
+/// `after`; `held` is the answer until now.
+pub fn unseen_done(held: bool, before: State, after: State, sight: Sight) -> bool {
+    if sight == Sight::Shown {
+        return false;
+    }
+    match after {
+        State::Working | State::Error | State::Blocked => false,
+        State::Done if before != State::Done => true,
+        // Left without a word, such as an agent that went idle or exited.
+        State::Idle if matches!(before, State::Working | State::Blocked) => true,
+        State::Done | State::Idle => held,
+    }
+}
+
 /// What a block's programs last reported.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Reports {
     pub title: String,
     /// By record ID.
     pub records: BTreeMap<String, Record>,
+    /// It finished while its tab was hidden, which hasn't been shown since.
+    pub unseen_done: bool,
 }
 
 impl Reports {
@@ -102,10 +126,13 @@ impl Reports {
         Reports {
             title: title["title"].as_str().unwrap_or_default().to_string(),
             records,
+            // Finished before this client came: no news.
+            unseen_done: false,
         }
     }
 
-    pub fn apply(&mut self, report: Report) {
+    pub fn apply(&mut self, report: Report, sight: Sight) {
+        let before = self.state();
         match report {
             Report::Title(title) => self.title = title,
             Report::Changed(record) => {
@@ -113,6 +140,11 @@ impl Reports {
             }
             Report::Removed(ids) => self.records.retain(|id, _| !ids.contains(id)),
         }
+        self.unseen_done = unseen_done(self.unseen_done, before, self.state(), sight);
+    }
+
+    fn state(&self) -> State {
+        Status::of(self.records.values()).state
     }
 }
 
@@ -205,6 +237,40 @@ mod tests {
         assert!(status.kind.is_none() || status.state == State::Blocked);
     }
 
+    /// Whether a finish is unseen after a hidden or shown tab's block goes through `states`.
+    fn unseen_after(sight: Sight, states: &[State]) -> bool {
+        let mut held = false;
+        for pair in states.windows(2) {
+            held = unseen_done(held, pair[0], pair[1], sight);
+        }
+        held
+    }
+
+    #[test]
+    fn a_hidden_finish_is_unseen_until_work_resumes() {
+        use State::*;
+        for (states, unseen) in [
+            (&[Working, Done][..], true),
+            (&[Working, Done, Idle], true),
+            (&[Working, Idle], true),
+            (&[Blocked, Idle], true),
+            (&[Idle, Done], true),
+            (&[Working, Done, Working], false),
+            (&[Working, Done, Blocked], false),
+            (&[Error, Idle], false),
+            (&[Idle, Idle], false),
+            (&[Done, Done], false),
+        ] {
+            assert_eq!(unseen_after(Sight::Hidden, states), unseen, "{states:?}");
+        }
+    }
+
+    #[hegel::test]
+    fn a_shown_finish_is_seen(tc: hegel::TestCase) {
+        let states: Vec<State> = tc.draw(vecs(sampled_from(STATES.to_vec())));
+        assert!(!unseen_after(Sight::Shown, &states));
+    }
+
     /// A `block_event` payload, shaped as Rex sends it.
     fn event(name: &str, payload: Value) -> Value {
         json!({"block_id": "block:1", "creator_name": TERMINAL_CREATOR, "name": name, "payload": payload})
@@ -213,7 +279,7 @@ mod tests {
     fn apply(reports: &mut Reports, event: &Value) {
         let (block, report) = Report::parse(event).unwrap();
         assert_eq!(block, "block:1");
-        reports.apply(report);
+        reports.apply(report, Sight::Hidden);
     }
 
     #[test]

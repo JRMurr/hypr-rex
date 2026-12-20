@@ -2,6 +2,7 @@
 //!
 //! Targets Hyprland 0.57, where `dispatch` takes Lua dispatcher expressions only.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -149,10 +150,22 @@ impl Hypr {
 
     /// The special workspace shown on the focused monitor, by name without `special:`.
     pub async fn shown_special(&self) -> Result<Option<String>> {
-        let answer = self.request("j/monitors").await?;
-        let monitors: Vec<Monitor> = serde_json::from_str(&answer).context("reading monitors")?;
-        let focused = monitors.into_iter().find(|m| m.focused);
+        let focused = self.monitors().await?.into_iter().find(|m| m.focused);
         Ok(focused.and_then(|m| special_name(&m.special.name)))
+    }
+
+    /// The special workspaces shown on any monitor, by name without `special:`.
+    pub async fn shown_specials(&self) -> Result<BTreeSet<String>> {
+        let monitors = self.monitors().await?;
+        Ok(monitors
+            .iter()
+            .filter_map(|m| special_name(&m.special.name))
+            .collect())
+    }
+
+    async fn monitors(&self) -> Result<Vec<Monitor>> {
+        let answer = self.request("j/monitors").await?;
+        serde_json::from_str(&answer).context("reading monitors")
     }
 
     pub async fn events(&self) -> Result<Events> {
