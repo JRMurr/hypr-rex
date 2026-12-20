@@ -25,8 +25,17 @@ let
     ];
   };
   pluginSettings = (pkgs.formats.json { }).generate "plugin_settings.json" {
-    rextile.enabled = true;
+    rextile = {
+      enabled = true;
+      inherit icons;
+    };
   };
+  # An icon for the reporting program, in a colour nothing else has.
+  iconColor = "#ff00ff";
+  icons = pkgs.runCommand "icons" { nativeBuildInputs = [ pkgs.imagemagick ]; } ''
+    mkdir $out
+    magick -size 64x64 "xc:${iconColor}" $out/agent.png
+  '';
 in
 pkgs.testers.runNixOSTest {
   name = "rextile-vm-dms";
@@ -50,6 +59,8 @@ pkgs.testers.runNixOSTest {
   testScript =
     { nodes, ... }:
     ''
+      import subprocess
+
       ${base.prelude}
       start_session()
       machine.wait_until_succeeds("as-user rextile ls --json", timeout=30 * SLOW)
@@ -66,6 +77,7 @@ pkgs.testers.runNixOSTest {
 
       # SessionRow.qml's.
       ROW_HEIGHT = 32
+      APP_ROW_HEIGHT = 44
       PILL = (30, 23)
       AWAY = (900, 600)
 
@@ -93,12 +105,22 @@ pkgs.testers.runNixOSTest {
 
       def click_row(name):
           """Clicks a row of the open popout, whose rows are centered in it."""
-          names = [row["name"] for row in overview()["rows"]]
+          rows = overview()["rows"]
+          heights = [APP_ROW_HEIGHT if row["app"] else ROW_HEIGHT for row in rows]
+          index = [row["name"] for row in rows].index(name)
           x, y, width, height = popout()
-          top = y + (height - ROW_HEIGHT * len(names)) // 2
-          point(x + width // 2, top + ROW_HEIGHT * names.index(name) + ROW_HEIGHT // 2)
+          top = y + (height - sum(heights)) // 2
+          point(x + width // 2, top + sum(heights[:index]) + heights[index] // 2)
           time.sleep(1)
           click()
+
+      def icon_pixels(screenshot):
+          """How much of a screenshot is in the icon's colour."""
+          share = subprocess.check_output([
+              "${pkgs.imagemagick}/bin/magick", f"{machine.out_dir}/{screenshot}.png",
+              "-fill", "black", "-fuzz", "5%", "+opaque", "${iconColor}", "-format", "%[fx:mean]", "info:",
+          ])
+          return float(share)
 
       def open_popout():
           point(*PILL)
@@ -132,7 +154,9 @@ pkgs.testers.runNixOSTest {
 
       with subtest("resting on the pill opens the popout, and leaving closes it"):
           open_popout()
+          assert overview()["rows"][0]["message"] == "Run the tests?", overview()
           machine.screenshot("popout")
+          assert icon_pixels("popout") > 0, "no icon"
           point(*AWAY)
           wait_for(lambda: popout() is None, "the popout to close")
 

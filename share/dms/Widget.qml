@@ -199,6 +199,7 @@ PluginComponent {
                             width: list.width
                             entry: root.overview?.rows[index] ?? ({})
                             levelColor: root.levelColor
+                            icons: root.pluginData.icons ?? ""
                             onPicked: root.show(entry.target)
                         }
                     }

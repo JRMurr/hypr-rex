@@ -86,6 +86,8 @@ click one to show it. With its home-manager module:
 programs.dank-material-shell = {
   plugins.rextile.src = "${config.services.rextile.package}/share/rextile/dms";
   managePluginSettings = true; # enables it
+  # Optional: a folder of <app>.png, such as claude-code.png. Without one, a generic icon.
+  plugins.rextile.settings.icons = "/path/to/icons";
   # And in a bar of settings.barConfigs:
   #   leftWidgets = [ { id = "rextile"; } ];
   #   hoverPopouts = true; # open the popout on hover, not only on a click
@@ -103,10 +105,11 @@ when the last one is gone, bind `rextile toggle || dms ipc call widget toggle re
 | --- | --- |
 | `current` | The shown tab: `session`, `tab`, `target`; or null |
 | `counts` | Tabs per level: `needs_user`, `error`, `working`, `done` |
-| `rows` | The list: `kind` (`host`, `session`, `tab`), `name`, `detail`, `host`, `target`, `shown`, `away`, `notice` |
+| `rows` | The list: `kind` (`host`, `session`, `tab`), `name`, `detail`, `host`, `target`, `shown`, `away`, `notice`, `app`, `message` |
 
 A `notice` has a `text` and a `level` to colour it by: one of the above, or `quiet`. Clicking a row
-runs `rextile show <target>`; headers have none. `away` rows are on a disconnected server.
+runs `rextile show <target>`; headers have none. `away` rows are on a disconnected server. `app` is
+the program reporting, such as `claude-code`, and `message` what it says it is doing.
 
 ## Layout
 

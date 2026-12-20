@@ -1,6 +1,8 @@
 //! What `ls --json` and `watch` give: every session and tab, and an overview ready to draw, so
 //! that a bar or shell needs no logic of its own.
 
+use std::cmp::Reverse;
+
 use serde::Serialize;
 
 use crate::status::{Kind, Record, State, Status};
@@ -130,6 +132,10 @@ pub struct Row {
     /// Its server is unreachable.
     pub away: bool,
     pub notice: Option<Notice>,
+    /// The tab's most urgent program, as it names itself, such as `claude-code`.
+    pub app: Option<String>,
+    /// What that program says it is doing or asking, on one line.
+    pub message: Option<String>,
 }
 
 impl Listing {
@@ -276,6 +282,9 @@ fn rows_of(session: &SessionEntry, away: bool) -> Vec<Row> {
     };
     for row in &mut rows {
         row.away = away;
+        if away {
+            row.message = None;
+        }
     }
     rows
 }
@@ -292,6 +301,8 @@ impl Row {
             shown: false,
             away,
             notice: away.then(Notice::disconnected),
+            app: None,
+            message: None,
         }
     }
 
@@ -305,16 +316,21 @@ impl Row {
             shown: false,
             away: false,
             notice: None,
+            app: None,
+            message: None,
         }
     }
 
     fn tab(session: &SessionEntry, tab: &TabEntry) -> Self {
+        let report = tab.report();
         Row {
             kind: RowKind::Tab,
             name: tab.name.clone(),
             target: Some(tab.window_id.clone()),
             shown: tab.shown,
             notice: tab.notice.clone(),
+            app: report.and_then(|r| r.app.clone()),
+            message: report.and_then(|r| one_line(r.msg.as_deref()?)),
             ..Row::session(session)
         }
     }
@@ -350,10 +366,22 @@ impl TabEntry {
             .is_some_and(|n| n.level == Level::NeedsUser)
     }
 
+    /// The record its status comes from; of equals, the first.
+    fn report(&self) -> Option<&Record> {
+        let records = self.blocks.iter().flat_map(|b| &b.records);
+        records.min_by_key(|r| Reverse(Status::of([*r])))
+    }
+
     /// Its name, unless that is only Rex's for an unnamed tab.
     fn own_name(&self) -> Option<String> {
         (!unnamed(&self.name)).then(|| self.name.clone())
     }
+}
+
+/// `None` for a blank text.
+fn one_line(text: &str) -> Option<String> {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!line.is_empty()).then_some(line)
 }
 
 /// Whether a tab's label is Rex's, for one nobody named.
@@ -565,6 +593,55 @@ mod tests {
             Notice::of(Status::default(), false, &[block("fish", None)]),
             None
         );
+    }
+
+    #[test]
+    fn a_row_shows_the_most_urgent_program_and_its_message() {
+        let record = |state, app: &str, msg: Option<&str>| Record {
+            state,
+            app: Some(app.into()),
+            msg: msg.map(str::to_string),
+            ..Record::default()
+        };
+        let running = |records| BlockEntry {
+            records,
+            ..block("", None)
+        };
+        let blocks = vec![
+            running(vec![record(State::Idle, "codex", Some("Ready"))]),
+            running(vec![record(
+                State::Working,
+                "claude-code",
+                Some("Reading\n  the tests "),
+            )]),
+        ];
+        let sessions = || {
+            vec![session(
+                "work",
+                Some(ATTIC),
+                vec![tab("window:1", "Shell", blocks.clone())],
+            )]
+        };
+        let shown = |connected| {
+            let overview = overview(true, attic(connected), sessions());
+            let row = overview
+                .rows
+                .into_iter()
+                .find(|r| r.name == "work")
+                .unwrap();
+            (row.app, row.message)
+        };
+
+        let app = Some("claude-code".to_string());
+        assert_eq!(shown(true), (app.clone(), Some("Reading the tests".into())));
+        // What it was doing when last heard from says nothing about now.
+        assert_eq!(shown(false), (app, None));
+
+        let silent = Row::tab(
+            &sessions()[0],
+            &tab("window:2", "Shell", vec![block("fish", None)]),
+        );
+        assert_eq!((silent.app, silent.message), (None, None));
     }
 
     #[test]
