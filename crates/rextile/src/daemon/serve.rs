@@ -45,6 +45,16 @@ fn shell(host: Option<&str>) -> Value {
     json!({"block": block})
 }
 
+async fn answer(client: &mut OwnedWriteHalf, result: Result<Value>) -> Result<()> {
+    let reply = match result {
+        Ok(value) => Reply::Ok(value),
+        Err(err) => Reply::Error(format!("{err:#}")),
+    };
+    let line = serde_json::to_string(&reply)? + "\n";
+    client.write_all(line.as_bytes()).await?;
+    Ok(())
+}
+
 /// Write the state now and at each change, until the client leaves. A slow one skips to the
 /// newest.
 async fn stream_state(
@@ -79,17 +89,19 @@ impl Daemon {
                 tokio::spawn(stream_state(self.state.subscribe(), lines, write));
                 return Ok(());
             }
-            Ok(request) => match self.handle(request).await {
-                Ok(value) => Reply::Ok(value),
-                Err(err) => Reply::Error(format!("{err:#}")),
-            },
-            Err(err) => Reply::Error(format!("bad request: {err}")),
+            // Forwarding and copying take a while: the daemon goes on meanwhile.
+            Ok(Request::Open(open)) => {
+                let opening = self.opening(open);
+                tokio::spawn(async move {
+                    let opened = async { opening?.run().await }.await;
+                    answer(&mut write, opened.map(|()| Value::Null)).await
+                });
+                return Ok(());
+            }
+            Ok(request) => self.handle(request).await,
+            Err(err) => Err(anyhow!("bad request: {err}")),
         };
-
-        let mut answer = serde_json::to_string(&reply)?;
-        answer.push('\n');
-        write.write_all(answer.as_bytes()).await?;
-        Ok(())
+        answer(&mut write, reply).await
     }
 
     async fn handle(&mut self, request: Request) -> Result<Value> {
@@ -109,6 +121,7 @@ impl Daemon {
             Request::Rename(rename) => self.rename(rename).await,
             Request::Split(side) => self.split(side).await,
             Request::Close => self.close().await,
+            Request::Open(_) => unreachable!("serve opens it apart"),
         }
     }
 

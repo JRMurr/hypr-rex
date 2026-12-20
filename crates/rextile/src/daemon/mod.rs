@@ -2,10 +2,12 @@
 //! layout, and serves the CLI.
 
 mod arrange;
+mod forwards;
 mod hosts;
 pub mod ipc;
 mod last;
 mod launch;
+mod open;
 mod plan;
 mod serve;
 
@@ -23,6 +25,7 @@ use crate::rex::control::{Block, Control, Lost, refused, unless_lost};
 use crate::rex::link::Signal;
 use crate::status::{Report, Reports, Sight};
 use arrange::Intent;
+use forwards::Forwards;
 use hosts::{Hosts, Listed};
 use last::Last;
 pub use launch::Launcher;
@@ -42,6 +45,7 @@ struct Daemon {
     /// until it is back.
     hosts: Hosts,
     hypr: Hypr,
+    forwards: Forwards,
     launcher: Launcher,
     sessions: BTreeMap<String, Session>,
     /// What programs report, by block.
@@ -73,6 +77,7 @@ pub async fn run(endpoint: String, launcher: Launcher) -> Result<()> {
     let mut daemon = Daemon {
         hosts,
         hypr,
+        forwards: Forwards::new(launcher.rex.clone()),
         launcher,
         sessions: BTreeMap::new(),
         reports: BTreeMap::new(),
@@ -165,6 +170,7 @@ impl Daemon {
                 let Some(followed) = self.hosts.hosts.get_mut(host) else {
                     return Ok(());
                 };
+                followed.machine = machine(&control).await?;
                 followed.control = Some(control);
                 self.load(host).await?;
                 if host == LOCAL {
@@ -505,6 +511,16 @@ impl Daemon {
         });
         self.spawning.len() != before
     }
+}
+
+/// What identifies the machine a server runs on, if it says.
+async fn machine(control: &Control) -> Result<Option<String>> {
+    #[derive(serde::Deserialize)]
+    struct Status {
+        host_id: Option<String>,
+    }
+    let status: Status = control.call("server.status", json!({})).await?;
+    Ok(status.host_id)
 }
 
 async fn read_reports(control: &Control, block: &Block) -> Result<Reports> {

@@ -9,6 +9,8 @@ use crate::model::block_class;
 pub struct Launcher {
     /// The terminal command, such as `ghostty`.
     pub terminal: String,
+    /// The `rex` command.
+    pub rex: String,
     /// This executable.
     pub exe: PathBuf,
     /// How long a spawned window may take to open before it is asked for again.
@@ -35,7 +37,7 @@ impl Launcher {
 }
 
 /// One shell word.
-fn quote(word: &str) -> String {
+pub(super) fn quote(word: &str) -> String {
     format!("'{}'", word.replace('\'', r"'\''"))
 }
 
@@ -47,6 +49,7 @@ mod tests {
     fn launches_the_pane_bridge_in_a_tagged_terminal() {
         let launcher = Launcher {
             terminal: "ghostty".into(),
+            rex: "rex".into(),
             exe: "/nix/store/x-rextile/bin/rextile".into(),
             spawn_timeout: Duration::from_secs(1),
         };

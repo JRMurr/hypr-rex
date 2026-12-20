@@ -242,6 +242,11 @@ pub fn special(name: &str) -> String {
     format!("{SPECIAL_PREFIX}{name}")
 }
 
+/// Run `command` through the shell, as a key binding would.
+pub fn exec(command: &str) -> String {
+    format!("hl.dsp.exec_cmd({})", lua_string(command))
+}
+
 /// Run `command` through the shell in a hidden special workspace, without moving focus.
 pub fn exec_silent(command: &str, workspace: &str) -> String {
     let rule = lua_string(&format!("{} silent", special(workspace)));

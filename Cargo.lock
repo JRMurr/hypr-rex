@@ -1126,6 +1126,8 @@ dependencies = [
  "ghostty-vt-sys",
  "hegeltest",
  "mlua",
+ "percent-encoding",
+ "rustix",
  "rustls",
  "rustls-native-certs",
  "serde",

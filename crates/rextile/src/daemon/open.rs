@@ -1,0 +1,394 @@
+//! What to do for a `rex open` in a pane, so that the link or file works on this machine.
+
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+
+use anyhow::{Context, Result, bail, ensure};
+use percent_encoding::percent_decode_str;
+use tokio::process::Command;
+use tokio_tungstenite::tungstenite::http::Uri;
+
+use super::Daemon;
+use super::forwards::{Forwards, Route, Until};
+use super::ipc::{self, Listener};
+use super::launch::quote;
+use crate::hypr::{self, Hypr};
+use crate::model::LOCAL;
+use crate::rex::control::{Block, Control};
+
+const FILE: &str = "file://";
+const HTTP_PORT: u16 = 80;
+const HTTPS_PORT: u16 = 443;
+/// What a pane on another machine may open here: anything else could start any program.
+const FOREIGN_SCHEMES: [&str; 3] = ["http", "https", "mailto"];
+
+/// Where a pane's programs run.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Place {
+    Here,
+    Elsewhere,
+}
+
+/// The port a forward takes on this machine.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Bind {
+    /// This one or none: a sign-in comes back to it.
+    Exactly(u16),
+    /// This one if it's free, or else any.
+    Preferably(u16),
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Step {
+    /// Open the URL.
+    Show(String),
+    /// Forward a port of the pane's machine, then open the URL.
+    Forward {
+        listener: Listener,
+        bind: Bind,
+        url: String,
+    },
+    /// Copy the file from the pane's machine, then open the copy.
+    Fetch(String),
+}
+
+/// Everything needed to open a link or file, apart from the daemon.
+pub struct Opening {
+    step: Step,
+    hypr: Hypr,
+    rex: String,
+    forwards: Forwards,
+    control: Control,
+    block: Block,
+    host: String,
+    endpoints: Vec<String>,
+    /// A session on `host`, if it has one.
+    session: Option<String>,
+}
+
+impl Daemon {
+    pub(super) fn opening(&self, open: ipc::Open) -> Result<Opening> {
+        let (session, _) = self
+            .sessions
+            .values()
+            .flat_map(|s| s.windows.iter().map(move |w| (s, w)))
+            .find(|(_, w)| w.blocks.contains(&open.block))
+            .with_context(|| format!("no tab holds {}", open.block))?;
+
+        // Where its programs run: a server forwards from its own machine only.
+        let relayed = session.relayed.get(&open.block);
+        let host = relayed.unwrap_or(&session.host);
+        let on_host = match relayed {
+            None => Some(session),
+            Some(host) => self.sessions.values().find(|s| s.host == *host),
+        };
+        let endpoints = self.hosts.hosts.get(host).map(|h| h.endpoints.clone());
+
+        Ok(Opening {
+            step: step(&open.url, open.back, self.place(host))?,
+            hypr: self.hypr.clone(),
+            rex: self.launcher.rex.clone(),
+            forwards: self.forwards.clone(),
+            control: self.rex_for(&session.id)?.clone(),
+            block: Block {
+                session: session.id.clone(),
+                id: open.block,
+            },
+            host: host.clone(),
+            endpoints: endpoints.unwrap_or_default(),
+            session: on_host.map(|s| s.id.clone()),
+        })
+    }
+
+    /// Whether a host is this machine: the configured server behind a socket, or one that says
+    /// it runs on the same machine as that.
+    fn place(&self, host: &str) -> Place {
+        let Some(local) = self.hosts.hosts.get(LOCAL) else {
+            return Place::Elsewhere;
+        };
+        if !local.endpoints.iter().all(|e| is_socket(e)) {
+            return Place::Elsewhere;
+        }
+
+        let machine = self.hosts.hosts.get(host).and_then(|h| h.machine.as_ref());
+        if host == LOCAL || machine.is_some() && machine == local.machine.as_ref() {
+            return Place::Here;
+        }
+        Place::Elsewhere
+    }
+}
+
+fn is_socket(endpoint: &str) -> bool {
+    endpoint.starts_with("unix:") || endpoint.starts_with('/')
+}
+
+impl Opening {
+    pub async fn run(mut self) -> Result<()> {
+        match std::mem::replace(&mut self.step, Step::Show(String::new())) {
+            Step::Show(url) => self.show(&url).await,
+            Step::Forward {
+                listener,
+                bind,
+                url,
+            } => {
+                let local = self.forward(listener, bind).await?;
+                let url = match bind {
+                    Bind::Exactly(_) => url,
+                    Bind::Preferably(_) => at_port(&url, local),
+                };
+                self.show(&url).await
+            }
+            Step::Fetch(path) => {
+                // Answered first: Rex doesn't wait as long as a big file takes.
+                tokio::spawn(async move {
+                    if let Err(err) = self.fetch(&path).await {
+                        eprintln!("rextile: opening {path} from another machine: {err:#}");
+                    }
+                });
+                Ok(())
+            }
+        }
+    }
+
+    async fn forward(&self, listener: Listener, bind: Bind) -> Result<u16> {
+        let session = self.session.clone();
+        let until = match bind {
+            Bind::Exactly(_) => Until::Unused(self.control.clone(), self.block.clone()),
+            Bind::Preferably(_) => Until::Stopped,
+        };
+        let route = Route {
+            host: self.host.clone(),
+            endpoints: self.endpoints.clone(),
+            session: session.context("no session on the pane's host to forward through")?,
+            listener,
+        };
+        self.forwards.open(route, bind, until).await
+    }
+
+    /// Copy a file here and open the copy.
+    async fn fetch(&self, path: &str) -> Result<()> {
+        let name = Path::new(path).file_name().context("no file name")?;
+        let folder = download_folder()?;
+        let mut failure = String::new();
+        for endpoint in &self.endpoints {
+            let copied = Command::new(&self.rex)
+                .args(["-S", endpoint, "--autostart=false", "cp"])
+                .arg(format!(":{}", literal(path)))
+                .arg(&folder)
+                .stdin(Stdio::null())
+                .output()
+                .await?;
+            if copied.status.success() {
+                return self.show(&folder.join(name).to_string_lossy()).await;
+            }
+            failure = String::from_utf8_lossy(&copied.stderr).trim().to_string();
+        }
+        bail!("{failure}")
+    }
+
+    /// Open with this machine's app for it, from Hyprland so that the app outlives the daemon.
+    async fn show(&self, target: &str) -> Result<()> {
+        ensure!(!target.starts_with('-'), "not a link: {target}");
+        let command = format!("xdg-open {}", quote(target));
+        self.hypr.dispatch(&hypr::exec(&command)).await
+    }
+}
+
+/// A new folder that only this user can read.
+fn download_folder() -> Result<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+    let folder = std::env::temp_dir().join(format!("rextile-open-{}", now.as_nanos()));
+    std::fs::DirBuilder::new().mode(0o700).create(&folder)?;
+    Ok(folder)
+}
+
+/// A path as `rex cp` takes it, without its patterns.
+fn literal(path: &str) -> String {
+    let mut escaped = String::new();
+    for c in path.chars() {
+        if matches!(c, '*' | '?' | '[' | ']' | '\\') {
+            escaped.push('\\');
+        }
+        escaped.push(c);
+    }
+    escaped
+}
+
+/// `back` is where a sign-in page returns to, on the pane's machine.
+pub fn step(url: &str, back: Option<Listener>, place: Place) -> Result<Step> {
+    if place == Place::Here {
+        return Ok(Step::Show(url.into()));
+    }
+    if let Some(path) = url.strip_prefix(FILE) {
+        let path = percent_decode_str(path).decode_utf8()?;
+        return Ok(Step::Fetch(path.into_owned()));
+    }
+
+    let scheme = url.split(':').next().unwrap_or_default();
+    if !FOREIGN_SCHEMES
+        .iter()
+        .any(|s| s.eq_ignore_ascii_case(scheme))
+    {
+        bail!("rextile opens no {scheme}: links from another machine");
+    }
+    if let Some(listener) = back {
+        return Ok(Step::Forward {
+            bind: Bind::Exactly(listener.port),
+            listener,
+            url: url.into(),
+        });
+    }
+    if let Some(listener) = loopback(url) {
+        return Ok(Step::Forward {
+            bind: Bind::Preferably(listener.port),
+            listener,
+            url: url.into(),
+        });
+    }
+    Ok(Step::Show(url.into()))
+}
+
+/// Where a URL to the pane's own machine leads.
+fn loopback(url: &str) -> Option<Listener> {
+    let uri: Uri = url.parse().ok()?;
+    let host = uri.host()?;
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    let named = bare.eq_ignore_ascii_case("localhost") || bare.ends_with(".localhost");
+    let address = bare.parse::<std::net::IpAddr>().ok();
+    if !named && !address.is_some_and(|a| a.is_loopback() || a.is_unspecified()) {
+        return None;
+    }
+
+    let usual = match uri.scheme_str()? {
+        "https" => HTTPS_PORT,
+        _ => HTTP_PORT,
+    };
+    Some(Listener {
+        port: uri.port_u16().unwrap_or(usual),
+        address: if named { "localhost" } else { bare }.into(),
+    })
+}
+
+/// `url` with its port changed to `port`.
+pub fn at_port(url: &str, port: u16) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.into();
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    let user = authority.rfind('@').map_or(0, |at| at + 1);
+    let host = authority[user..].rfind(':').map(|colon| user + colon);
+    // A colon inside brackets is an IPv6 address's.
+    let host = host.filter(|&colon| !authority[colon..].contains(']'));
+    let host = &authority[..host.unwrap_or(authority.len())];
+    format!("{scheme}://{host}:{port}{tail}")
+}
+
+#[cfg(test)]
+mod tests {
+    use hegel::generators::{from_regex, integers};
+
+    use super::*;
+
+    fn listener(address: &str, port: u16) -> Listener {
+        Listener {
+            port,
+            address: address.into(),
+        }
+    }
+
+    fn away(url: &str) -> Step {
+        step(url, None, Place::Elsewhere).unwrap()
+    }
+
+    #[test]
+    fn everything_opens_as_it_is_on_the_panes_own_machine() {
+        for url in [
+            "https://example.com",
+            "http://localhost:3000",
+            "file:///tmp/a.pdf",
+            "slack://channel",
+        ] {
+            let back = Some(listener("127.0.0.1", 8123));
+            assert_eq!(
+                step(url, back, Place::Here).unwrap(),
+                Step::Show(url.into())
+            );
+        }
+    }
+
+    #[test]
+    fn links_to_another_machines_localhost_go_through_a_forward() {
+        for (url, address, port) in [
+            ("http://localhost:3000/app?x=1#top", "localhost", 3000),
+            ("http://127.0.0.1:8080", "127.0.0.1", 8080),
+            ("http://[::1]:8080/", "::1", 8080),
+            ("http://0.0.0.0:5173/", "0.0.0.0", 5173),
+            ("https://localhost/", "localhost", 443),
+            ("http://app.localhost/", "localhost", 80),
+        ] {
+            let expected = Step::Forward {
+                listener: listener(address, port),
+                bind: Bind::Preferably(port),
+                url: url.into(),
+            };
+            assert_eq!(away(url), expected, "{url}");
+        }
+        for url in [
+            "https://example.com/localhost:3000",
+            "http://localhost.example.com",
+            "mailto:ada@example.com",
+        ] {
+            assert_eq!(away(url), Step::Show(url.into()));
+        }
+    }
+
+    #[test]
+    fn a_sign_in_comes_back_through_the_port_it_names() {
+        let url = "https://id.example.com/auth?redirect_uri=http%3A%2F%2Flocalhost%3A8123%2F";
+        let back = listener("127.0.0.1", 8123);
+        assert_eq!(
+            step(url, Some(back.clone()), Place::Elsewhere).unwrap(),
+            Step::Forward {
+                listener: back,
+                bind: Bind::Exactly(8123),
+                url: url.into()
+            }
+        );
+    }
+
+    #[test]
+    fn another_machines_files_are_fetched() {
+        assert_eq!(
+            away("file:///home/ada/my%20report%20%C3%A9.pdf"),
+            Step::Fetch("/home/ada/my report é.pdf".into())
+        );
+    }
+
+    #[test]
+    fn another_machine_cant_start_programs_here() {
+        for url in [
+            "slack://channel",
+            "vscode://file/etc",
+            "javascript:alert(1)",
+            "--help",
+        ] {
+            assert!(step(url, None, Place::Elsewhere).is_err(), "{url}");
+        }
+    }
+
+    #[hegel::test]
+    fn only_the_port_of_a_url_changes(tc: hegel::TestCase) {
+        let pattern = |p: &str| from_regex(p).fullmatch(true);
+        let host = tc.draw(pattern(r"(ada(:pw)?@)?(localhost|127\.0\.0\.1|\[::1\])"));
+        let old = tc.draw(pattern(r"(:[1-9][0-9]{0,3})?"));
+        let tail = tc.draw(pattern(r"([/?#][a-z0-9:/@?#=]{0,12})?"));
+        let port = tc.draw(integers::<u16>().min_value(1));
+        assert_eq!(
+            at_port(&format!("http://{host}{old}{tail}"), port),
+            format!("http://{host}:{port}{tail}")
+        );
+    }
+}

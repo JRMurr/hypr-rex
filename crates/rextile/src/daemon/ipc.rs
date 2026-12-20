@@ -32,6 +32,8 @@ pub enum Request {
     /// Close a tab and every block in it.
     CloseTab(String),
     Rename(Rename),
+    /// Open what a program in a pane asked to, with `rex open`.
+    Open(Open),
     /// A new shell beside the focused window's block, focused.
     Split(Side),
     /// Close the focused window's block.
@@ -52,6 +54,23 @@ pub struct Rename {
     pub target: String,
     /// Empty for Rex's own.
     pub label: String,
+}
+
+/// A link or file to open on this machine.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct Open {
+    /// The block of the program that asked.
+    pub block: String,
+    pub url: String,
+    /// Where the page the link leads to will come back to, as a sign-in does.
+    pub back: Option<Listener>,
+}
+
+/// A port that a program listens on.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Listener {
+    pub port: u16,
+    pub address: String,
 }
 
 /// Where a split puts the new block, beside its anchor.

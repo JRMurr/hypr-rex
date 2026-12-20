@@ -146,6 +146,7 @@ async fn run(cli: Cli) -> Result<()> {
             let (endpoint, config) = settings(cli.server, cli.config)?;
             let launcher = daemon::Launcher {
                 terminal: config.terminal,
+                rex: config.rex,
                 exe: std::env::current_exe()?,
                 spawn_timeout: Duration::from_secs(config.spawn_timeout_secs),
             };

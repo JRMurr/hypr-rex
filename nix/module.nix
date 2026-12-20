@@ -28,6 +28,8 @@ in
       partOf = [ "graphical-session.target" ];
       after = [ "graphical-session.target" ];
       wantedBy = [ "graphical-session.target" ];
+      # The session's PATH, which has `rex` and the apps `rex open` opens with.
+      enableDefaultPath = false;
       serviceConfig = {
         ExecStart = "${cfg.package}/bin/rextile daemon --config ${shared.configFile}";
         Restart = "on-failure";

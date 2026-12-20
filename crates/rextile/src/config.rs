@@ -6,6 +6,7 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 
 const DEFAULT_TERMINAL: &str = "ghostty";
+const DEFAULT_REX: &str = "rex";
 const DEFAULT_SPAWN_TIMEOUT_SECS: u64 = 10;
 /// dmenu-style: entries on stdin, the pick on stdout. The prompt is in `$REXTILE_PROMPT`.
 const DEFAULT_MENU: &str = r#"rofi -dmenu -i -p "$REXTILE_PROMPT""#;
@@ -17,6 +18,8 @@ pub struct Config {
     pub server: Option<String>,
     /// The terminal command, given Ghostty's `--class` and `-e` after it.
     pub terminal: String,
+    /// The `rex` command, which forwards ports and copies files from other machines.
+    pub rex: String,
     /// The picker `rextile menu` runs through `sh -c`.
     pub menu: String,
     /// Seconds a pane window may take to open before the daemon spawns it again.
@@ -28,6 +31,7 @@ impl Default for Config {
         Self {
             server: None,
             terminal: DEFAULT_TERMINAL.into(),
+            rex: DEFAULT_REX.into(),
             menu: DEFAULT_MENU.into(),
             spawn_timeout_secs: DEFAULT_SPAWN_TIMEOUT_SECS,
         }
@@ -74,6 +78,7 @@ mod tests {
             Config {
                 server: Some("unix:///run/rex/server.sock".into()),
                 terminal: "ghostty".into(),
+                rex: DEFAULT_REX.into(),
                 menu: DEFAULT_MENU.into(),
                 spawn_timeout_secs: DEFAULT_SPAWN_TIMEOUT_SECS,
             }

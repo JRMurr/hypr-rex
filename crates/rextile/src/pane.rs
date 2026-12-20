@@ -15,6 +15,7 @@ use tokio::{
 };
 
 use crate::{
+    daemon::ipc::{self, Open, Request},
     hypr::{self, Event},
     input::Utf8Chunks,
     model::{Labels, View, block_class},
@@ -32,6 +33,8 @@ use crate::{
 const RESET: &[u8] = b"\x1bc";
 const STDIN_BUFFER: usize = 4096;
 const TITLE_CHANGED: &str = "title_changed";
+/// What `rex open` asks of a client.
+const OPEN_URL: &str = "client.url.open";
 
 const FIRST_RETRY: Duration = Duration::from_millis(100);
 const LONGEST_RETRY: Duration = Duration::from_secs(5);
@@ -169,6 +172,10 @@ impl Pane {
         let Ok(control) = self.rex() else {
             return;
         };
+        if let Some(call) = Call::of(event) {
+            tokio::spawn(call.answer(control, self.block.id.clone()));
+            return;
+        }
         match change(event, &self.block) {
             // Keep the old labels if the view is gone, as when the session closes.
             Some(Change::Labels) => {
@@ -459,6 +466,49 @@ fn spawn_input(control: watch::Receiver<Option<Control>>, block: Block) -> JoinH
     })
 }
 
+/// Something a program asks the client that owns its block to do, such as `rex open`.
+#[derive(Debug, PartialEq)]
+struct Call {
+    id: String,
+    action: String,
+    args: Value,
+}
+
+impl Call {
+    fn of(event: &Value) -> Option<Self> {
+        if event["type"] != "client_perform_requested" {
+            return None;
+        }
+        let payload = &event["payload"];
+        Some(Call {
+            id: payload["call_id"].as_str()?.into(),
+            action: payload["action"].as_str()?.into(),
+            args: payload["args"].clone(),
+        })
+    }
+
+    /// Do it, and tell Rex how it went: the program waits for that.
+    async fn answer(self, control: Control, block: String) {
+        let reply = match self.perform(block).await {
+            Ok(()) => json!({"call_id": self.id, "result": null}),
+            Err(err) => json!({
+                "call_id": self.id,
+                "error": {"code": "refused", "message": format!("{err:#}")},
+            }),
+        };
+        // Without a connection, nobody waits for it anymore.
+        let _ = control.call::<Value>("client.reply", reply).await;
+    }
+
+    async fn perform(&self, block: String) -> Result<()> {
+        anyhow::ensure!(self.action == OPEN_URL, "rextile has no {}", self.action);
+        let url = self.args["url"].as_str().context("no url")?.to_string();
+        let back = serde_json::from_value(self.args["forward"].clone())?;
+        ipc::send(&Request::Open(Open { block, url, back })).await?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -504,5 +554,20 @@ mod tests {
         );
         assert_eq!(change(&event, &block()), Some(Change::Labels));
         assert_eq!(change(&json!({"type": "server_shutdown"}), &block()), None);
+    }
+
+    #[test]
+    fn a_program_can_ask_the_pane_to_open_a_link() {
+        let args = json!({"url": "https://example.com"});
+        let event = json!({"type": "client_perform_requested", "payload": {
+            "call_id": "7", "action": "client.url.open", "args": args, "origin": "cli",
+        }});
+        let expected = Call {
+            id: "7".into(),
+            action: OPEN_URL.into(),
+            args,
+        };
+        assert_eq!(Call::of(&event), Some(expected));
+        assert_eq!(Call::of(&json!({"type": "server_shutdown"})), None);
     }
 }

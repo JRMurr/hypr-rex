@@ -20,6 +20,8 @@ pub struct Host {
     pub label: Option<String>,
     /// Where to reach it, in order; panes are given the same.
     pub endpoints: Vec<String>,
+    /// What identifies its machine, once it said.
+    pub machine: Option<String>,
     /// `None` while it is away.
     pub control: Option<Control>,
     /// Its sessions were read at least once since the daemon started.
@@ -86,6 +88,7 @@ impl Hosts {
         let host = Host {
             label,
             endpoints,
+            machine: None,
             control: None,
             loaded: false,
             forward,
