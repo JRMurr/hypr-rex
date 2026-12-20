@@ -1,5 +1,7 @@
 //! Rex sessions as the daemon sees them, and the names that tie them to Hyprland.
 
+use std::collections::BTreeMap;
+
 use serde::Deserialize;
 
 pub const TERMINAL_CREATOR: &str = "com.superlogical.terminal";
@@ -24,6 +26,8 @@ pub struct Session {
     pub revision: u64,
     pub active_window: Option<String>,
     pub windows: Vec<Window>,
+    /// Its terminal blocks that run on another of its server's hosts, with that host's ID.
+    pub relayed: BTreeMap<String, String>,
 }
 
 /// One Rex window, a tab: one special workspace.
@@ -117,6 +121,16 @@ impl Session {
                     tree,
                 }
             })
+            .collect::<Vec<Window>>();
+
+        let terminals: Vec<&String> = windows.iter().flat_map(|w| &w.blocks).collect();
+        let relayed = view
+            .windows
+            .iter()
+            .flat_map(|w| &w.layers)
+            .flat_map(|l| &l.blocks)
+            .filter(|b| terminals.contains(&&b.block_id))
+            .filter_map(|b| Some((b.block_id.clone(), b.host.clone()?)))
             .collect();
 
         Session {
@@ -126,7 +140,17 @@ impl Session {
             revision: view.revision,
             active_window: view.active_window_id.clone(),
             windows,
+            relayed,
         }
+    }
+
+    /// The host every terminal block runs on, when that is one other host.
+    pub fn runs_on(&self) -> Option<&str> {
+        let mut blocks = self.windows.iter().flat_map(|w| &w.blocks);
+        let host = self.relayed.get(blocks.next()?)?;
+        blocks
+            .all(|b| self.relayed.get(b) == Some(host))
+            .then_some(host.as_str())
     }
 }
 
@@ -248,6 +272,9 @@ pub struct BlockInfo {
     #[serde(default)]
     pub label: String,
     pub creator_name: String,
+    /// The host it runs on, when not its server.
+    #[serde(default)]
+    pub host: Option<String>,
 }
 
 #[cfg(test)]
@@ -345,6 +372,38 @@ mod tests {
         let session = Session::from_view(&view);
         assert!(!session.windows[0].blocks.contains(&skipped));
         assert_eq!(session.windows[0].blocks.len(), 1);
+    }
+
+    /// A session runs on a host when every terminal block of it does; each block on another
+    /// host is kept with that host.
+    #[hegel::test]
+    fn a_session_runs_on_the_host_all_its_blocks_run_on(tc: hegel::TestCase) {
+        use hegel::generators::sampled_from;
+        const ATTIC: &str = "host:01a293f3-4180-7fe9-b3b1-44ebb34e044f";
+        const STUDIO: &str = "host:01a293f3-4180-7fe9-b3b1-44ebb34e0450";
+
+        let mut view = fixture("view-tabs");
+        let blocks = view
+            .windows
+            .iter_mut()
+            .flat_map(|w| &mut w.layers)
+            .flat_map(|l| &mut l.blocks);
+        let mut hosts = Vec::new();
+        for block in blocks {
+            block.host = tc
+                .draw(sampled_from(vec![None, Some(ATTIC), Some(STUDIO)]))
+                .map(Into::into);
+            hosts.push((block.block_id.clone(), block.host.clone()));
+        }
+
+        let session = Session::from_view(&view);
+        let first = hosts[0].1.clone();
+        let one = hosts.iter().all(|(_, host)| *host == first);
+        let expected = if one { first.as_deref() } else { None };
+        assert_eq!(session.runs_on(), expected, "{hosts:?}");
+        for (block, host) in &hosts {
+            assert_eq!(session.relayed.get(block), host.as_ref(), "{hosts:?}");
+        }
     }
 
     #[test]

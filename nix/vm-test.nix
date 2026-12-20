@@ -711,8 +711,18 @@ pkgs.testers.runNixOSTest {
       def sidebar_rows():
           return json.loads(machine.succeed(TOGGLE_SIDEBAR.removesuffix(" toggle") + " rows"))
 
-      def sidebar_row(name):
-          return next((r for r in sidebar_rows() if r["name"] == name), None)
+      def sidebar_row(name, kind="session"):
+          return next((r for r in sidebar_rows() if r["name"] == name and r["kind"] == kind), None)
+
+      def sidebar_groups():
+          """The host header each session row is under."""
+          groups, header = {}, None
+          for row in sidebar_rows():
+              if row["kind"] == "host":
+                  header = row["name"]
+              elif row["kind"] == "session":
+                  groups[row["name"]] = header
+          return groups
 
       with subtest("a Rex restart keeps the daemon and its windows, and the panes come back"):
           rex("new survivor")
@@ -787,11 +797,22 @@ pkgs.testers.runNixOSTest {
           # A block the local server runs on the host comes through the local server.
           rex("new relayed --host attic")
           wait_for(lambda: listed("relayed") is not None, "the relayed session", 30)
-          assert listed("relayed")["host"] is None, listed("relayed")
+          assert listed("relayed")["host"] == "attic" and listed("relayed")["relayed"], listed("relayed")
+          assert "relayed @ attic" in rextile("ls"), rextile("ls")
           rextile("show relayed")
           relayed = listed("relayed")["windows"][0]["blocks"][0]["block_id"]
           wait_for(lambda: relayed in our_clients("address"), "the relayed pane", 30)
           wait_for(lambda: not our_clients("title")[relayed].startswith(DISCONNECTED), "the relayed pane to connect", 30)
+
+          # Its new tabs and splits run on the host too.
+          rextile("new-tab relayed")
+          tabbed = listed("relayed")["windows"][1]["blocks"][0]["block_id"]
+          wait_for(lambda: tabbed in our_clients("address"), "the new tab's pane", 30)
+          focus(tabbed)
+          rextile("split")
+          view = rex_call("session.view", {"session_id": session_id("relayed")})
+          placed = [b.get("host") for w in view["windows"] for l in w["layers"] for b in l["blocks"]]
+          assert len(placed) == 3 and len(set(placed)) == 1 and placed[0], placed
           rex("kill relayed")
           wait_for(lambda: relayed not in our_clients("address"), "the relayed pane to close")
 
@@ -804,14 +825,20 @@ pkgs.testers.runNixOSTest {
 
           rex("new nearby")
           machine.succeed("as-user systemctl --user start rextile-sidebar")
-          wait_for(lambda: sidebar_row("upstairs @ attic") is not None, "the sidebar", 30)
-          assert not sidebar_row("upstairs @ attic")["away"], sidebar_rows()
+          wait_for(lambda: sidebar_row("upstairs") is not None, "the sidebar", 30)
+          groups = sidebar_groups()
+          assert groups["upstairs"] == "attic" and groups["nearby"] == "local", sidebar_rows()
+          assert not sidebar_row("attic", "host")["away"], sidebar_rows()
+          assert not sidebar_row("upstairs")["away"], sidebar_rows()
 
           machine.succeed("as-user systemctl --user stop attic")
           wait_for(lambda: our_clients("title")[block].startswith(DISCONNECTED), "the host's pane to show it's disconnected")
           wait_for(lambda: hosts() == {"attic": False}, "the daemon to notice")
-          wait_for(lambda: sidebar_row("upstairs @ attic")["away"], "the sidebar to show the host away")
+          wait_for(lambda: sidebar_row("attic", "host")["away"], "the sidebar to show the host away")
+          assert sidebar_row("attic", "host")["status"]["word"] == "Disconnected", sidebar_rows()
+          assert sidebar_row("upstairs")["away"], sidebar_rows()
           assert not sidebar_row("nearby")["away"], sidebar_rows()
+          assert not sidebar_row("local", "host")["away"], sidebar_rows()
           machine.screenshot("sidebar-host-away")
           assert connected(), "the local server is still there"
           machine.wait_until_succeeds("as-user journalctl --user -u rextile -o cat | grep -q \"can't reach attic\"", timeout=10 * SLOW)
@@ -826,7 +853,7 @@ pkgs.testers.runNixOSTest {
           wait_for(lambda: hosts() == {"attic": True}, "the host to reconnect", 30)
           wait_for(lambda: not our_clients("title")[block].startswith(DISCONNECTED), "the host's pane to reconnect", 30)
           assert our_clients("address").get(block) == window, our_clients("address")
-          wait_for(lambda: not sidebar_row("upstairs @ attic")["away"], "the sidebar to show the host back")
+          wait_for(lambda: not sidebar_row("upstairs")["away"], "the sidebar to show the host back")
           machine.succeed("as-user systemctl --user stop rextile-sidebar")
           rex("kill nearby")
 

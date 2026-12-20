@@ -122,7 +122,11 @@ ShellRoot {
                         width: list.width
                         theme: look
                         entry: root.rows[index] ?? ({})
-                        onPicked: Quickshell.execDetached([root.bin, "show", entry.target])
+                        onPicked: {
+                            // A host's header shows nothing.
+                            if (entry.target)
+                                Quickshell.execDetached([root.bin, "show", entry.target]);
+                        }
                     }
                 }
             }

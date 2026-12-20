@@ -32,7 +32,8 @@ menu = 'rofi -dmenu -i -p "$REXTILE_PROMPT"'
 
 The daemon also shows the sessions of every host in the server's `hosts.list` (`rex hosts add`),
 named `label @ host`. `rextile new --host` and the menu create sessions on a host; new tabs go
-to their session's host. Endpoints take `rex -S` forms: a socket path, `https://`, `wss://` or a bare
+to their session's host. A session whose blocks the server runs on one host (`rex new --host`)
+is named with that host too, and its new tabs and splits run there. Endpoints take `rex -S` forms: a socket path, `https://`, `wss://` or a bare
 `host[:port]` for TLS (a tailnet address), `http://` or `ws://` for plain TCP. When Rex or a host
 goes away, its windows stay, titled `[disconnected]`, and come back with it; what is typed
 meanwhile is dropped.
@@ -54,7 +55,8 @@ services.rextile = {
 
 `share/rextile/sidebar` in the package is a [Quickshell](https://quickshell.org) bar, docked on the
 left edge: every session, its tabs, and what their programs report (OSC 7501, which agents such as
-Claude Code send). Click a session or a tab to show it. Toggled off, it gives its space
+Claude Code send). With other hosts, sessions go under a header per server, and a disconnected
+server's rows fade. Click a session or a tab to show it. Toggled off, it gives its space
 back, and resting the pointer on the edge peeks at it.
 
 Both Nix modules run it:

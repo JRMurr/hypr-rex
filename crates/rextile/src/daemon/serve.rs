@@ -35,9 +35,13 @@ struct NewWindow {
     window_id: Option<String>,
 }
 
-/// The layout of a new tab: one shell.
-fn shell() -> Value {
-    json!({"block": {"flavor": SHELL_FLAVOR}})
+/// The layout of a new tab: one shell, on `host` if given, else on the server.
+fn shell(host: Option<&str>) -> Value {
+    let mut block = json!({"flavor": SHELL_FLAVOR});
+    if let Some(host) = host {
+        block["host"] = json!(host);
+    }
+    json!({"block": block})
 }
 
 /// Write the state now and at each change, until the client leaves. A slow one skips to the
@@ -139,7 +143,7 @@ impl Daemon {
             initial_windows: Vec<NewWindow>,
         }
 
-        let mut params = json!({"initial_windows": [{"layout": shell()}]});
+        let mut params = json!({"initial_windows": [{"layout": shell(None)}]});
         if let Some(label) = new.label {
             params["label"] = json!(label);
         }
@@ -166,14 +170,16 @@ impl Daemon {
             .await
     }
 
-    /// Open a tab with one shell in a session, and show it.
+    /// Open a tab with one shell in a session, on the host its blocks run on, and show it.
     async fn new_tab(&mut self, target: &str) -> Result<Value> {
         let session = self.session_of(target)?;
+        let host = self.sessions[&session].runs_on();
+        let layout = shell(host);
         let created: NewWindow = self
             .rex_for(&session)?
             .call(
                 "session.new_window",
-                json!({"session_id": session, "layout": shell()}),
+                json!({"session_id": session, "layout": layout}),
             )
             .await?;
         let window = created
@@ -194,12 +200,17 @@ impl Daemon {
         Ok(json!({"session_id": session}))
     }
 
-    /// Open a shell beside the focused window's block.
+    /// Open a shell beside the focused window's block, on the host it runs on.
     async fn split(&mut self, side: Side) -> Result<Value> {
         let (session, block) = self.focused_block().await?;
+        let host = self.sessions[&session]
+            .relayed
+            .get(&block)
+            .map(String::as_str);
+        let args = split_args(&session, &block, host, side);
         let split: Value = self
             .rex_for(&session)?
-            .call("session.new_split", split_args(&session, &block, side))
+            .call("session.new_split", args)
             .await?;
         // Now, not on Rex's event: that names the revision refresh just took, so it's skipped.
         self.refresh(&self.host_of(&session), &session).await?;
@@ -292,15 +303,15 @@ impl Daemon {
                         })
                     })
                     .collect();
-                let host = self
-                    .hosts
-                    .hosts
-                    .get(&session.host)
-                    .and_then(|h| h.label.clone());
+                // Where its programs run: the server holding it, or the one host it relays to.
+                let relayed = session.runs_on().filter(|_| session.host == LOCAL);
+                let host = relayed.unwrap_or(&session.host);
+                let host = self.hosts.hosts.get(host).and_then(|h| h.label.clone());
                 json!({
                     "session_id": session.id,
                     "label": session.label,
                     "host": host,
+                    "relayed": relayed.is_some(),
                     "windows": windows,
                 })
             })
@@ -362,7 +373,7 @@ fn find_tab<'a>(sessions: &[&'a Session], target: &str) -> Option<(&'a Session, 
 }
 
 /// `session.new_split`'s arguments: a shell on `side` of `block`, focused.
-fn split_args(session: &str, block: &str, side: Side) -> Value {
+fn split_args(session: &str, block: &str, host: Option<&str>, side: Side) -> Value {
     let (direction, half) = match side {
         Side::Left => (Direction::Horizontal, BEFORE),
         Side::Right => (Direction::Horizontal, AFTER),
@@ -374,7 +385,7 @@ fn split_args(session: &str, block: &str, side: Side) -> Value {
         "anchor_id": block,
         "direction": direction_name(direction),
         "side": half,
-        "layout": shell(),
+        "layout": shell(host),
         "focus": true,
     })
 }
@@ -411,6 +422,7 @@ mod tests {
                     tree: None,
                 })
                 .collect(),
+            relayed: Default::default(),
         }
     }
 
@@ -456,6 +468,16 @@ mod tests {
         assert!(resolve(&sessions, None, Some(&gone)).is_err());
     }
 
+    const ATTIC: &str = "host:01a293f3-4180-7fe9-b3b1-44ebb34e044f";
+
+    #[test]
+    fn a_shell_runs_on_the_host_asked() {
+        let flavor = json!({"flavor": SHELL_FLAVOR});
+        assert_eq!(shell(None), json!({"block": flavor}));
+        let flavor = json!({"flavor": SHELL_FLAVOR, "host": ATTIC});
+        assert_eq!(shell(Some(ATTIC)), json!({"block": flavor}));
+    }
+
     #[test]
     fn splits_put_the_shell_on_the_side_asked() {
         let cases = [
@@ -466,13 +488,13 @@ mod tests {
         ];
         for (side, direction, half) in cases {
             assert_eq!(
-                split_args("session:a", "block:1", side),
+                split_args("session:a", "block:1", Some(ATTIC), side),
                 json!({
                     "session_id": "session:a",
                     "anchor_id": "block:1",
                     "direction": direction,
                     "side": half,
-                    "layout": shell(),
+                    "layout": shell(Some(ATTIC)),
                     "focus": true,
                 }),
                 "{side:?}"

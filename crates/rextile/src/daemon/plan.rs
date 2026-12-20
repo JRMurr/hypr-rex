@@ -152,6 +152,7 @@ mod tests {
             revision: 1,
             active_window: None,
             windows,
+            relayed: Default::default(),
         }
     }
 

@@ -10,6 +10,7 @@ QtObject {
     readonly property int indent: 14
     readonly property int sessionHeight: 30
     readonly property int tabHeight: 26
+    readonly property int hostHeight: 24
     readonly property int radius: 6
 
     readonly property int fontSize: 13

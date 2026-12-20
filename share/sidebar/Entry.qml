@@ -1,6 +1,6 @@
 import QtQuick
 
-// A session, or one of its tabs with its status.
+// A server's header, a session, or one of its tabs with its status.
 Rectangle {
     id: row
 
@@ -9,10 +9,11 @@ Rectangle {
     signal picked
 
     readonly property bool isTab: entry.kind === "tab"
+    readonly property bool isHost: entry.kind === "host"
 
-    height: isTab ? theme.tabHeight : theme.sessionHeight
+    height: isTab ? theme.tabHeight : isHost ? theme.hostHeight : theme.sessionHeight
     radius: theme.radius
-    color: entry.shown ? theme.shown : mouse.containsMouse ? theme.hovered : "transparent"
+    color: entry.shown ? theme.shown : mouse.containsMouse && !isHost ? theme.hovered : "transparent"
     // Rows of a disconnected server fade.
     opacity: entry.away ? theme.awayOpacity : 1
 
@@ -27,9 +28,10 @@ Rectangle {
         text: row.entry.name ?? ""
         textFormat: Text.PlainText
         elide: Text.ElideRight
-        color: row.theme.text
-        font.pixelSize: row.theme.fontSize
+        color: row.isHost ? row.theme.dim : row.theme.text
+        font.pixelSize: row.isHost ? row.theme.statusFontSize : row.theme.fontSize
         font.bold: !row.isTab
+        font.capitalization: row.isHost ? Font.AllUppercase : Font.MixedCase
     }
 
     Text {
