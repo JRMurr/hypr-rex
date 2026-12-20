@@ -110,6 +110,7 @@ pkgs.testers.runNixOSTest {
       # No Ghostty on PATH: the module gives the daemon its package's path.
       environment.systemPackages = [
         pkgs.jq
+        pkgs.socat
         rex
         rexServer
         asUser
@@ -121,6 +122,7 @@ pkgs.testers.runNixOSTest {
     { nodes, ... }:
     ''
       import json
+      import re
       import time
 
       machine.wait_for_unit("multi-user.target")
@@ -644,6 +646,34 @@ pkgs.testers.runNixOSTest {
 
       def connected():
           return json.loads(rextile("ls --json"))["connected"]
+
+      PROXY = "${runtimeDir}/proxy.sock"
+      COUNTED = 1000
+
+      with subtest("a pane resumes a dropped stream with nothing lost"):
+          # Panes reach Rex through a proxy, whose connections drop as a network's would.
+          machine.succeed(f"as-user systemd-run --user --unit=proxy socat UNIX-LISTEN:{PROXY},fork UNIX-CONNECT:${runtimeDir}/rex.sock")
+          machine.wait_until_succeeds(f"test -S {PROXY}", timeout=10 * SLOW)
+          rex("new counted")
+          machine.wait_until_succeeds("as-user rextile ls | grep -q counted", timeout=10 * SLOW)
+          block = tab("counted")["blocks"][0]
+          # Outside Ghostty, so that everything the pane writes is kept.
+          pane = f"stty cols 100 rows 30; rextile --server unix://{PROXY} pane {session_id('counted')} {block}"
+          machine.succeed(f"as-user systemd-run --user --unit=bare-pane script -qfc '{pane}' /tmp/pane.out")
+          machine.wait_until_succeeds("test -s /tmp/pane.out", timeout=10 * SLOW)
+
+          rex(f"send -b {block} --submit 'for i in $(seq 1 {COUNTED}); do echo counted-$i; sleep 0.005; done; echo all-$((6*7))'")
+          machine.wait_until_succeeds("grep -q 'counted-100' /tmp/pane.out", timeout=10 * SLOW)
+          proxy = machine.succeed("as-user systemctl --user show -p MainPID --value proxy").strip()
+          machine.succeed(f"pkill -P {proxy}")
+
+          machine.wait_until_succeeds("grep -q 'all-42' /tmp/pane.out", timeout=60 * SLOW)
+          out = machine.succeed("cat /tmp/pane.out")
+          assert "[disconnected]" in out, "the drop went unseen"
+          counted = [int(n) for n in re.findall(r"counted-(\d+)", out)]
+          assert counted == list(range(1, COUNTED + 1)), counted
+          machine.succeed("as-user systemctl --user stop bare-pane proxy")
+          rex("kill counted")
 
       with subtest("a Rex restart keeps the daemon and its windows, and the panes come back"):
           rex("new survivor")
