@@ -17,7 +17,8 @@ use tokio::net::UnixListener;
 use crate::hypr::{self, Client, Event, Hypr};
 use crate::model::{Session, Tree, View, class_block, workspace};
 use crate::rex::Server;
-use crate::rex::control::{Control, refused};
+use crate::rex::control::{Block, Control, refused};
+use crate::status::{Report, Reports};
 use arrange::Intent;
 pub use launch::Launcher;
 use plan::{Action, Pane, World, adopted, plan};
@@ -36,6 +37,8 @@ struct Daemon {
     hypr: Hypr,
     launcher: Launcher,
     sessions: BTreeMap<String, Session>,
+    /// What programs report, by block.
+    reports: BTreeMap<String, Reports>,
     clients: Vec<Client>,
     opened: BTreeSet<String>,
     spawning: BTreeMap<String, Spawn>,
@@ -60,6 +63,7 @@ pub async fn run(server: Server, launcher: Launcher) -> Result<()> {
         hypr,
         launcher,
         sessions: BTreeMap::new(),
+        reports: BTreeMap::new(),
         clients: Vec::new(),
         opened: BTreeSet::new(),
         spawning: BTreeMap::new(),
@@ -106,7 +110,7 @@ impl Daemon {
         }
         let listed: Listed = self
             .control
-            .call("session.attach_all", json!({"event_scope": "session"}))
+            .call("session.attach_all", json!({"event_scope": "all"}))
             .await?;
 
         for session in listed.sessions.unwrap_or_default() {
@@ -133,7 +137,49 @@ impl Daemon {
         };
         self.sessions
             .insert(view.session_id.clone(), Session::from_view(&view));
+        self.read_reports(session).await;
         Ok(())
+    }
+
+    /// Read what a session's new blocks report, and forget blocks that are gone. Events keep it
+    /// current from there: those that came during the read are applied after it, in order.
+    async fn read_reports(&mut self, session: &str) {
+        let held: BTreeSet<&String> = self
+            .sessions
+            .values()
+            .flat_map(|s| s.windows.iter().flat_map(|w| &w.blocks))
+            .collect();
+        self.reports.retain(|block, _| held.contains(block));
+
+        let Some(listed) = self.sessions.get(session) else {
+            return;
+        };
+        for id in listed.windows.iter().flat_map(|w| &w.blocks) {
+            if self.reports.contains_key(id) {
+                continue;
+            }
+            let block = Block {
+                session: session.to_string(),
+                id: id.clone(),
+            };
+            match read_reports(&self.control, &block).await {
+                Ok(reports) => {
+                    self.reports.insert(block.id, reports);
+                }
+                // Tried again when its session next changes.
+                Err(err) => eprintln!("rextile: {id}'s status: {err:#}"),
+            }
+        }
+    }
+
+    /// Apply a block's event to what its programs report.
+    fn report(&mut self, event: &Value) {
+        let Some((block, report)) = Report::parse(event) else {
+            return;
+        };
+        if let Some(reports) = self.reports.get_mut(block) {
+            reports.apply(report);
+        }
     }
 
     async fn rex_event(&mut self, event: Value) -> Result<()> {
@@ -156,6 +202,10 @@ impl Daemon {
                     return Ok(());
                 };
                 let inner = &payload["event"];
+                if inner["type"] == "block_event" {
+                    self.report(&inner["payload"]);
+                    return Ok(());
+                }
                 if inner["type"] != "session_view_changed" {
                     return Ok(());
                 }
@@ -278,4 +328,10 @@ impl Daemon {
         });
         self.spawning.len() != before
     }
+}
+
+async fn read_reports(control: &Control, block: &Block) -> Result<Reports> {
+    let title: Value = control.terminal(block, "title", json!({})).await?;
+    let status: Value = control.terminal(block, "program_status", json!({})).await?;
+    Ok(Reports::read(&title, &status))
 }

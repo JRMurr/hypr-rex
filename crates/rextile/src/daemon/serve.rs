@@ -12,6 +12,7 @@ use super::arrange::{AFTER, BEFORE, direction_name};
 use super::ipc::{Reply, Request, Side};
 use crate::hypr;
 use crate::model::{Direction, Session, Window, class_block, workspace};
+use crate::status::Status;
 
 const SHELL_FLAVOR: &str = "com.superlogical.terminal.shell";
 /// How long a CLI client may take to send its request.
@@ -230,11 +231,19 @@ impl Daemon {
                     .iter()
                     .map(|window| {
                         let name = workspace(&session.id, &window.id);
+                        let blocks: Vec<Value> =
+                            window.blocks.iter().map(|id| self.list_block(id)).collect();
+                        let records = window
+                            .blocks
+                            .iter()
+                            .filter_map(|id| self.reports.get(id))
+                            .flat_map(|reports| reports.records.values());
                         json!({
                             "window_id": window.id,
                             "label": window.label,
                             "workspace": name,
-                            "blocks": window.blocks,
+                            "blocks": blocks,
+                            "status": Status::of(records),
                             "active": session.active_window.as_ref() == Some(&window.id),
                             "opened": self.opened.contains(&name),
                             "shown": shown == Some(name.as_str()),
@@ -245,6 +254,12 @@ impl Daemon {
             })
             .collect();
         json!({"sessions": sessions})
+    }
+
+    fn list_block(&self, id: &str) -> Value {
+        let reports = self.reports.get(id).cloned().unwrap_or_default();
+        let records: Vec<_> = reports.records.values().collect();
+        json!({"block_id": id, "title": reports.title, "records": records})
     }
 }
 

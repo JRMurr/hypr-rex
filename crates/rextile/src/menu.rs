@@ -43,7 +43,7 @@ pub struct ListedSession {
 pub struct ListedWindow {
     pub window_id: String,
     pub label: String,
-    pub blocks: Vec<String>,
+    pub blocks: Vec<serde_json::Value>,
     pub shown: bool,
 }
 

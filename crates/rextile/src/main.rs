@@ -7,6 +7,7 @@ mod model;
 mod pane;
 mod rex;
 mod screen;
+mod status;
 mod title;
 mod tty;
 

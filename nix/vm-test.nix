@@ -136,7 +136,10 @@ pkgs.testers.runNixOSTest {
       def tab(label):
           listed = json.loads(rextile("ls --json"))
           session = next(s for s in listed["sessions"] if s["label"] == label)
-          return session["windows"][0]
+          window = session["windows"][0]
+          window["panes"] = window["blocks"]
+          window["blocks"] = [pane["block_id"] for pane in window["panes"]]
+          return window
 
       def panes():
           """Our windows, as (block class, workspace)."""
@@ -473,6 +476,32 @@ pkgs.testers.runNixOSTest {
           wait_for(lambda: abs(rex_layout("mirrored")["split"]["ratio"] - 0.5) < 0.01, "Rex's ratio")
           rex("kill mirrored")
           wait_panes(0)
+
+      with subtest("ls tells what programs report, in tabs never shown too"):
+          rex("new quiet")
+          machine.wait_until_succeeds("as-user rextile ls | grep -q quiet", timeout=10 * SLOW)
+          assert tab("quiet")["status"]["state"] == "idle", tab("quiet")
+          rex(f"send -b {tab('quiet')['blocks'][0]} --submit 'sh ${./vm/report-blocked.sh}'")
+
+          def asks_approval():
+              quiet = tab("quiet")
+              pane = quiet["panes"][0]
+              return (
+                  quiet["status"] == {"state": "blocked", "kind": "permission"}
+                  and pane["title"] == "Fix the login test"
+                  and [(r["app"], r["msg"]) for r in pane["records"]] == [("agent", "Run the tests?")]
+              )
+
+          wait_for(asks_approval, "the report")
+          assert panes() == [], panes()
+
+          machine.succeed("as-user systemctl --user restart rextile")
+          machine.wait_until_succeeds("as-user rextile ls --json", timeout=30 * SLOW)
+          wait_for(asks_approval, "the report, read back by a new daemon")
+
+          machine.succeed("pkill -f '^sleep 4243'")
+          wait_for(lambda: tab("quiet")["status"]["state"] == "idle", "the report to clear")
+          rex("kill quiet")
 
       with subtest("the menu creates a session and shows it"):
           menu("New session", "made-by-menu")

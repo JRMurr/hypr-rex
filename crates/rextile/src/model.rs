@@ -2,7 +2,7 @@
 
 use serde::Deserialize;
 
-const TERMINAL_CREATOR: &str = "com.superlogical.terminal";
+pub const TERMINAL_CREATOR: &str = "com.superlogical.terminal";
 const TILED: &str = "tiled";
 const BLOCK_PREFIX: &str = "block:";
 /// Ghostty's `--class` for a pane: a GTK application id, so no colon. Each block gets its own.
