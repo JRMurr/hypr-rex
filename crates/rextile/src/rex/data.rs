@@ -4,15 +4,15 @@ use anyhow::{Context, Result, bail};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
-use tokio::net::UnixStream;
 use tokio_tungstenite::{
     WebSocketStream,
     tungstenite::{Message, protocol::frame::coding::CloseCode},
 };
 
 use super::{
-    Server,
+    Heartbeat, Server,
     control::{Block, Control},
+    transport::Transport,
     wire::{self, Answer, Reject, Ticket, Token},
 };
 
@@ -34,7 +34,8 @@ pub struct Resume {
 }
 
 pub struct Stream {
-    websocket: WebSocketStream<UnixStream>,
+    websocket: WebSocketStream<Transport>,
+    heartbeat: Heartbeat,
     resume: Resume,
     /// Marks Rex's own messages in the stream.
     pub nonce: u64,
@@ -116,6 +117,7 @@ impl Stream {
         };
         Ok(Ok(Self {
             websocket,
+            heartbeat: Heartbeat::new(),
             resume,
             nonce: welcome.nonce,
         }))
@@ -127,11 +129,22 @@ impl Stream {
 
     pub async fn next(&mut self) -> Next {
         loop {
-            let message = match self.websocket.next().await {
+            let received = tokio::select! {
+                received = self.websocket.next() => received,
+                () = self.heartbeat.due() => {
+                    let ping = self.websocket.send(Message::Ping(Default::default()));
+                    if self.heartbeat.silent() || ping.await.is_err() {
+                        return Next::Lost;
+                    }
+                    continue;
+                }
+            };
+            let message = match received {
                 None => return Next::Lost,
                 Some(Err(_)) => return Next::Lost,
                 Some(Ok(message)) => message,
             };
+            self.heartbeat.heard();
 
             match message {
                 Message::Binary(bytes) => {

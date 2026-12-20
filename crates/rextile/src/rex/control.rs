@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 
-use super::Server;
+use super::{Heartbeat, Server};
 
 const PROTOCOL: &str = "rex.control.v1";
 const PATH: &str = "/api/control";
@@ -70,8 +70,17 @@ impl Control {
         tokio::spawn(async move {
             let mut pending: HashMap<String, Reply> = HashMap::new();
             let mut next_id = 0u64;
+            let mut heartbeat = Heartbeat::new();
             loop {
                 tokio::select! {
+                    () = heartbeat.due() => {
+                        if heartbeat.silent() {
+                            break;
+                        }
+                        if websocket.send(Message::Ping(Default::default())).await.is_err() {
+                            break;
+                        }
+                    }
                     request = pending_requests.recv() => {
                         let Some((method, payload, reply)) = request else { break };
                         next_id += 1;
@@ -85,6 +94,7 @@ impl Control {
                     }
                     message = websocket.next() => {
                         let Some(Ok(message)) = message else { break };
+                        heartbeat.heard();
                         let Message::Text(text) = message else { continue };
                         let Ok(mut response) = serde_json::from_str::<Value>(&text) else { continue };
                         if response["type"] == "event" {

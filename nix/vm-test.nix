@@ -36,7 +36,25 @@ let
     mkdir -p /tmp/attic/state
     : > /tmp/attic/init.lua
     exec rex server run --listen "${atticSocket}" --state-dir /tmp/attic/state \
+      --extra-listen http://127.0.0.1:${toString atticHttpPort} --allow-anonymous \
       --config /tmp/attic/init.lua
+  '';
+  # Its plain HTTP listener behind TLS, as Tailscale Serve puts a tailnet server.
+  atticHttpPort = 8080;
+  atticTlsPort = 8443;
+  atticName = "attic.test";
+  atticCerts = pkgs.runCommand "attic-certs" { nativeBuildInputs = [ pkgs.openssl ]; } ''
+    mkdir $out
+    openssl req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out $out/ca.pem -days 3650 \
+      -subj /CN=rextile-test-ca
+    openssl req -newkey rsa:2048 -nodes -keyout $out/key.pem -out server.csr -subj /CN=${atticName}
+    printf 'subjectAltName=DNS:${atticName}\n' > ext
+    openssl x509 -req -in server.csr -CA $out/ca.pem -CAkey ca.key -CAcreateserial \
+      -out $out/cert.pem -days 3650 -extfile ext
+  '';
+  atticTls = pkgs.writeShellScriptBin "attic-tls" ''
+    exec socat OPENSSL-LISTEN:${toString atticTlsPort},cert=${atticCerts}/cert.pem,key=${atticCerts}/key.pem,verify=0,fork,reuseaddr \
+      TCP:127.0.0.1:${toString atticHttpPort}
   '';
 
   # A stand-in for rofi: answers each prompt from the next line of /tmp/picks, picking the first
@@ -93,6 +111,8 @@ pkgs.testers.runNixOSTest {
       };
 
       hardware.graphics.enable = true;
+      security.pki.certificateFiles = [ "${atticCerts}/ca.pem" ];
+      networking.hosts."127.0.0.1" = [ atticName ];
       programs.hyprland.enable = true;
 
       users.users.${user} = {
@@ -123,6 +143,9 @@ pkgs.testers.runNixOSTest {
         rex
         rexServer
         atticServer
+        atticTls
+        pkgs.iptables
+        pkgs.openssl
         asUser
         (pkgs.python3.withPackages (ps: [ ps.websockets ]))
       ];
@@ -766,6 +789,43 @@ pkgs.testers.runNixOSTest {
           wait_for(lambda: block not in our_clients("address"), "the removed host's pane to close")
           assert listed("upstairs") is None
           machine.succeed("as-user systemctl --user stop attic")
+
+      TLS_PORT = ${toString atticTlsPort}
+
+      def drop_network(action):
+          """Packets to and from the TLS port vanish, as when a network goes; nothing closes."""
+          machine.succeed(f"iptables -{action} INPUT -p tcp --dport {TLS_PORT} -j DROP")
+          machine.succeed(f"iptables -{action} OUTPUT -p tcp --sport {TLS_PORT} -j DROP")
+
+      with subtest("a host over TLS stays up while idle, and comes back after the network drops"):
+          machine.succeed("as-user systemd-run --user --unit=attic attic-server")
+          machine.succeed("as-user systemd-run --user --unit=attic-tls attic-tls")
+          machine.wait_until_succeeds(f"as-user sh -c 'echo | timeout 2 openssl s_client -connect ${atticName}:{TLS_PORT} -verify_return_error' 2>/dev/null | grep -q 'Verify return code: 0'", timeout=30 * SLOW)
+          host = rex_call("hosts.put", {"host": {"label": "attic", "endpoints": [f"${atticName}:{TLS_PORT}"]}})["host"]
+          attic("new overtls")
+          wait_for(lambda: (listed("overtls") or {}).get("host") == "attic", "the host's session", 30)
+          wait_for(lambda: hosts() == {"attic": True}, "the host to connect")
+
+          rextile("show overtls")
+          block = listed("overtls")["windows"][0]["blocks"][0]["block_id"]
+          wait_for(lambda: block in our_clients("address"), "the host's pane", 30)
+          wait_for(lambda: not our_clients("title")[block].startswith(DISCONNECTED), "the pane to connect", 30)
+
+          # Longer than a connection may stay silent: Rex's pongs keep it up.
+          time.sleep(20)
+          assert hosts() == {"attic": True}, hosts()
+          assert not our_clients("title")[block].startswith(DISCONNECTED), our_clients("title")
+
+          drop_network("I")
+          wait_for(lambda: our_clients("title")[block].startswith(DISCONNECTED), "the pane to notice", 40)
+          wait_for(lambda: hosts() == {"attic": False}, "the daemon to notice", 40)
+          drop_network("D")
+          wait_for(lambda: hosts() == {"attic": True}, "the host to reconnect", 30)
+          wait_for(lambda: not our_clients("title")[block].startswith(DISCONNECTED), "the pane to reconnect", 30)
+
+          rex_call("hosts.remove", {"id": host["id"]})
+          wait_for(lambda: block not in our_clients("address"), "the removed host's pane to close")
+          machine.succeed("as-user systemctl --user stop attic attic-tls")
 
       with subtest("without the daemon the menu says offline at once"):
           machine.succeed("as-user systemctl --user stop rextile")
