@@ -22,15 +22,17 @@ PluginComponent {
     // DMS's window for the list, once it has opened.
     property var popout: null
 
-    // The row being renamed, as it was, and the name typed so far. The rows can move meanwhile.
-    property var renaming: null
+    // The action being typed for, on a row's target, and the text so far. The rows can move meanwhile.
+    property var editing: null
     property string draft: ""
 
     property var overview: null
     // `ls --json`'s, for the footer.
     property var hosts: []
-    // Asked for each time the popout opens: Rex has no event for them.
-    property var ports: []
+    // `rextile actions --json`'s. Asked for while the popout is open: Rex has no event for ports.
+    property var actions: []
+    // Those that show a tab, which the popout would hide.
+    readonly property var showing: ["new-tab"]
     property var forwards: []
     // Typing a new host's label and addresses.
     property bool addingHost: false
@@ -87,14 +89,26 @@ PluginComponent {
     }
 
     function refresh() {
-        root.query(portsQuery);
-        root.query(forwardsQuery);
+        root.query(actionsQuery);
     }
 
-    // Through the daemon, which forwards the port first when the pane is on another machine.
-    function openPort(port) {
-        opener.command = [root.bin, "open", "--block", port.block, port.url];
-        opener.running = true;
+    // The action with `id` on `target`; undefined before the actions arrive.
+    function find(id, target) {
+        return root.actions.find(a => a.id === id && a.target === target);
+    }
+
+    // With `typed` after its command.
+    function runAction(action, typed = []) {
+        if (action)
+            Quickshell.execDetached([root.bin, ...action.command, ...typed]);
+    }
+
+    function pick(action) {
+        if (action.input.kind !== "none")
+            return root.edit(action);
+        root.runAction(action);
+        if (root.showing.includes(action.id))
+            root.closePopout();
     }
 
     function show(target) {
@@ -102,30 +116,31 @@ PluginComponent {
         root.closePopout();
     }
 
-    function rename(entry) {
-        root.draft = entry.name;
-        root.renaming = entry;
+    function edit(action) {
+        root.draft = action.input.initial ?? "";
+        root.editing = action;
     }
 
-    function finishRename() {
+    function finishEdit() {
+        const initial = root.editing.input.initial ?? "";
         // Unchanged, an unnamed tab keeps going by its program.
-        if (root.draft !== root.renaming.name)
-            Quickshell.execDetached([root.bin, "rename", "--", root.renaming.target, root.draft]);
-        root.renaming = null;
+        if (root.draft !== initial)
+            root.runAction(root.editing, root.draft === "" ? [] : [root.draft]);
+        root.editing = null;
     }
 
-    // Only a rename takes the keyboard. With it, closing would refocus the window from before,
+    // Only typing takes the keyboard. With it, closing would refocus the window from before,
     // which hides the tab just shown: it is on a special workspace.
     function updateFocus() {
         if (!root.popout)
             return;
-        const typing = root.renaming !== null || root.addingHost;
+        const typing = root.editing !== null || root.addingHost;
         root.popout.customKeyboardFocus = typing ? null : WlrKeyboardFocus.None;
         root.popout.hoverDismissSuspended = typing;
     }
 
     onPopoutChanged: updateFocus()
-    onRenamingChanged: updateFocus()
+    onEditingChanged: updateFocus()
     onAddingHostChanged: updateFocus()
 
     Connections {
@@ -134,7 +149,7 @@ PluginComponent {
         function onShouldBeVisibleChanged() {
             if (root.popout.shouldBeVisible)
                 return root.refresh();
-            root.renaming = null;
+            root.editing = null;
             root.addingHost = false;
         }
     }
@@ -166,6 +181,9 @@ PluginComponent {
                 const listing = JSON.parse(line);
                 root.overview = listing.overview;
                 root.hosts = listing.hosts ?? [];
+                root.forwards = listing.forwards ?? [];
+                if (root.popout?.shouldBeVisible)
+                    root.refresh();
             }
         }
         onRunningChanged: {
@@ -177,34 +195,12 @@ PluginComponent {
     }
 
     Process {
-        id: portsQuery
+        id: actionsQuery
 
-        command: [root.bin, "ports", "--json"]
+        command: [root.bin, "actions", "--json"]
         stdout: StdioCollector {
-            onStreamFinished: root.ports = JSON.parse(text || "[]")
+            onStreamFinished: root.actions = JSON.parse(text || "[]")
         }
-    }
-
-    Process {
-        id: forwardsQuery
-
-        command: [root.bin, "forwards", "--json"]
-        stdout: StdioCollector {
-            onStreamFinished: root.forwards = JSON.parse(text || "[]")
-        }
-    }
-
-    // A forward made or stopped changes the footer.
-    Process {
-        id: opener
-
-        onExited: root.query(forwardsQuery)
-    }
-
-    Process {
-        id: unforward
-
-        onExited: root.query(forwardsQuery)
     }
 
     Timer {
@@ -281,15 +277,8 @@ PluginComponent {
                 id: menu
 
                 transientSurfaceTracker: root.popout?.transientSurfaceTracker ?? null
-                ports: root.ports
-                onPortRequested: port => root.openPort(port)
-                onRenameRequested: root.rename(entry)
-                onPicked: command => {
-                    root.run(command, entry.target);
-                    // It shows the new tab.
-                    if (command === "new-tab")
-                        root.closePopout();
-                }
+                actions: root.actions
+                onPicked: action => root.pick(action)
             }
 
             Flickable {
@@ -324,15 +313,15 @@ PluginComponent {
                             entry: root.overview?.rows[index] ?? ({})
                             levelColor: root.levelColor
                             icons: root.pluginData.icons ?? ""
-                            draft: root.renaming && root.renaming.target === entry.target ? root.draft : null
+                            draft: root.editing && root.editing.target === entry.target ? root.draft : null
                             onPicked: root.show(entry.target)
                             onMenuRequested: (x, y) => {
                                 const at = root.onScreen(row, x, y);
                                 menu.openFor(entry, at.screen, at.x, at.y);
                             }
                             onEdited: text => root.draft = text
-                            onRenamed: root.finishRename()
-                            onRenameCancelled: root.renaming = null
+                            onRenamed: root.finishEdit()
+                            onRenameCancelled: root.editing = null
                         }
                     }
                 }
@@ -346,13 +335,10 @@ PluginComponent {
                 forwards: root.forwards
                 hosts: root.hosts
                 onAddingChanged: root.addingHost = adding
-                onStopRequested: local => {
-                    unforward.command = [root.bin, "unforward", String(local)];
-                    unforward.running = true;
-                }
+                onStopRequested: local => root.runAction(root.find("stop-forward", String(local)))
                 onBrowseRequested: local => Quickshell.execDetached(["xdg-open", `http://localhost:${local}/`])
-                onHostAdded: (label, endpoints) => Quickshell.execDetached([root.bin, "add-host", "--", label, ...endpoints])
-                onHostRemoved: label => Quickshell.execDetached([root.bin, "remove-host", "--", label])
+                onHostAdded: (label, endpoints) => root.runAction(root.find("add-host", null), [label, ...endpoints])
+                onHostRemoved: label => root.runAction(root.find("remove-host", label))
 
                 // Each time collapsed, so that the list comes first.
                 Connections {

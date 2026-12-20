@@ -156,30 +156,29 @@ pkgs.testers.runNixOSTest {
         wait_for(listening, "the pane's program to listen")
         machine.fail("curl -sS --max-time 5 http://localhost:7000/")
         machine.succeed("rm -f /tmp/opened")
-        menu("Open a pane", "7000")
+        menu("Open port", ":7000")
         machine.wait_until_succeeds("test -s /tmp/opened", timeout=20 * SLOW)
         assert machine.succeed("cat /tmp/opened").strip() == "http://localhost:7000/"
         assert page("http://localhost:7000/index.html") == "from-the-attic"
 
-        menu("Forwards", "localhost:7000", "No")
-        assert page("http://localhost:7000/index.html") == "from-the-attic"
-        menu("Forwards", "localhost:7000", "Yes")
+        menu("Stop forward", "localhost:7000")
         machine.wait_until_fails("curl -sS --max-time 5 http://localhost:7000/", timeout=20 * SLOW)
 
-    with subtest("the menu adds and removes hosts, and says which are connected"):
+    with subtest("the menu adds and removes hosts"):
         def labels():
             return [h["label"] for h in rex_call("hosts.list", {})["hosts"]]
 
         def connected(label):
             return any(h["label"] == label and h["connected"] for h in json.loads(rextile("ls --json"))["hosts"])
 
-        menu("Hosts", "Add host", "den", "${atticSocket}")
+        menu("Add host", "den ${atticSocket}")
         assert "den" in labels(), labels()
         wait_for(lambda: connected("den"), "the daemon to follow den")
-        menu("Hosts", "")
+        menu("Remove host", "den", "No")
         entries = machine.succeed("cat /tmp/menu-entries")
-        assert "den  ·  connected" in entries, entries
-        menu("Hosts", "den", "Yes")
+        assert "New session on den" in entries, entries
+        assert "den" in labels(), labels()
+        menu("Remove host", "den", "Yes")
         assert "den" not in labels(), labels()
 
     with subtest("forwards end with the daemon"):

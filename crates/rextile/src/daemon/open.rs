@@ -14,9 +14,10 @@ use tokio_tungstenite::tungstenite::http::Uri;
 
 use super::Daemon;
 use super::forwards::{Forwards, Route, Until};
-use super::ipc::{self, ListedForward, ListedPort, Listener};
+use super::ipc::{self, ListedPort, Listener};
 use super::launch::quote;
 use crate::hypr::{self, Hypr};
+use crate::listing::ForwardEntry;
 use crate::model::LOCAL;
 use crate::rex::control::{Block, Control};
 
@@ -111,9 +112,9 @@ impl Daemon {
         answers.unwrap_or_default().into_iter().flatten().collect()
     }
 
-    pub(super) fn listed_forwards(&self) -> Vec<ListedForward> {
+    pub(super) fn listed_forwards(&self) -> Vec<ForwardEntry> {
         let forwards = self.forwards.list().into_iter();
-        let listed = forwards.map(|(local, route)| ListedForward {
+        let listed = forwards.map(|(local, route)| ForwardEntry {
             local,
             host: self.name(&route.host),
             port: route.listener.port,

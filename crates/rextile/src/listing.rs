@@ -3,7 +3,7 @@
 
 use std::cmp::Reverse;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::status::{Kind, Record, State, Status};
 
@@ -13,14 +13,28 @@ const UNNAMED_PREFIX: &str = "Window ";
 const UNNAMED_TAIL: usize = 8;
 /// The configured server, among hosts.
 const LOCAL_HEADER: &str = "local";
+/// The listing's shape: it changes when a field goes or changes meaning, not when one is added.
+pub const VERSION: u32 = 1;
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Listing {
+    pub version: u32,
     /// Whether the configured server is reachable.
     pub connected: bool,
     pub hosts: Vec<HostEntry>,
     pub sessions: Vec<SessionEntry>,
+    pub forwards: Vec<ForwardEntry>,
     pub overview: Overview,
+}
+
+/// A forward the daemon keeps.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ForwardEntry {
+    /// The port on this machine.
+    pub local: u16,
+    /// The host it leads to, by label.
+    pub host: String,
+    pub port: u16,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -83,7 +97,7 @@ pub struct Notice {
 }
 
 /// The state at a glance.
-#[derive(Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Overview {
     /// The shown tab; of several, the last one shown.
     pub current: Option<Current>,
@@ -91,7 +105,7 @@ pub struct Overview {
     pub rows: Vec<Row>,
 }
 
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Current {
     pub session: String,
     /// `None` for an unnamed tab without a title.
@@ -100,7 +114,7 @@ pub struct Current {
 }
 
 /// Tabs at each level, on reachable servers.
-#[derive(Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Counts {
     pub needs_user: usize,
     pub error: usize,
@@ -141,12 +155,15 @@ impl Listing {
         connected: bool,
         hosts: Vec<HostEntry>,
         sessions: Vec<SessionEntry>,
+        forwards: Vec<ForwardEntry>,
         last: Option<&str>,
     ) -> Self {
         let mut listing = Listing {
+            version: VERSION,
             connected,
             hosts,
             sessions,
+            forwards,
             overview: Overview::default(),
         };
         listing.overview = listing.overview(last);
@@ -241,7 +258,7 @@ impl Listing {
     }
 
     /// Whether a server the session needs is unreachable.
-    fn away(&self, session: &SessionEntry) -> bool {
+    pub fn away(&self, session: &SessionEntry) -> bool {
         let Some(label) = &session.host else {
             return !self.connected;
         };
@@ -342,7 +359,7 @@ impl TabEntry {
     }
 
     /// The record its status comes from; of equals, the first.
-    fn report(&self) -> Option<&Record> {
+    pub(crate) fn report(&self) -> Option<&Record> {
         let records = self.blocks.iter().flat_map(|b| &b.records);
         records.min_by_key(|r| Reverse(Status::of([*r])))
     }
@@ -422,7 +439,7 @@ impl Notice {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use hegel::generators::{integers, sampled_from, vecs};
 
     use super::*;
@@ -448,7 +465,7 @@ mod tests {
         }
     }
 
-    fn tab(id: &str, label: &str, blocks: Vec<BlockEntry>) -> TabEntry {
+    pub(crate) fn tab(id: &str, label: &str, blocks: Vec<BlockEntry>) -> TabEntry {
         let status = Status::of(blocks.iter().flat_map(|b| &b.records));
         TabEntry {
             window_id: id.into(),
@@ -465,11 +482,11 @@ mod tests {
         }
     }
 
-    fn reporting(id: &str, label: &str, state: State) -> TabEntry {
+    pub(crate) fn reporting(id: &str, label: &str, state: State) -> TabEntry {
         tab(id, label, vec![block("", Some(state))])
     }
 
-    fn session(label: &str, host: Option<&str>, windows: Vec<TabEntry>) -> SessionEntry {
+    pub(crate) fn session(label: &str, host: Option<&str>, windows: Vec<TabEntry>) -> SessionEntry {
         SessionEntry {
             session_id: format!("session:{label}"),
             label: label.into(),
@@ -487,7 +504,7 @@ mod tests {
     }
 
     fn overview(connected: bool, hosts: Vec<HostEntry>, sessions: Vec<SessionEntry>) -> Overview {
-        Listing::new(connected, hosts, sessions, None).overview
+        Listing::new(connected, hosts, sessions, vec![], None).overview
     }
 
     /// Each row's kind and name.
@@ -498,6 +515,20 @@ mod tests {
 
     fn text(notice: &Option<Notice>) -> Option<(Level, &str)> {
         notice.as_ref().map(|n| (n.level, n.text.as_str()))
+    }
+
+    #[test]
+    fn the_listing_names_its_version_and_forwards() {
+        let forward = ForwardEntry {
+            local: 5173,
+            host: ATTIC.into(),
+            port: 5173,
+        };
+        let listing = Listing::new(true, vec![], vec![], vec![forward], None);
+
+        let json = serde_json::to_value(&listing).unwrap();
+        assert_eq!(json["version"], VERSION);
+        assert_eq!(json["forwards"][0]["host"], ATTIC);
     }
 
     #[test]
@@ -755,7 +786,7 @@ mod tests {
         };
         let current = |tabs, last| {
             let sessions = vec![session("work", None, tabs)];
-            let listing = Listing::new(true, vec![], sessions, last);
+            let listing = Listing::new(true, vec![], sessions, vec![], last);
             listing.overview.current.map(|c| (c.target, c.tab))
         };
 
@@ -773,7 +804,7 @@ mod tests {
     }
 
     /// Sessions on either server, with any number of tabs in any state.
-    fn draw_sessions(tc: &hegel::TestCase) -> Vec<SessionEntry> {
+    pub(crate) fn draw_sessions(tc: &hegel::TestCase) -> Vec<SessionEntry> {
         let shapes: Vec<Vec<State>> =
             tc.draw(vecs(vecs(sampled_from(STATES.to_vec())).max_size(4)).max_size(6));
         let mut windows = 0..;

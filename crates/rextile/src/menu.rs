@@ -1,5 +1,5 @@
-//! `rextile menu`: pick a session or an action in a dmenu-style picker, such as rofi, and send
-//! the daemon what was picked.
+//! `rextile menu`: pick a session, or an action from the daemon's catalog, in a dmenu-style
+//! picker such as rofi, and run what was picked as a `rextile` command.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -8,34 +8,27 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 
-use crate::daemon::ipc::{
-    self, ListedForward, ListedPort, NewHost, NewSession, Open, Rename, Request,
-};
+use crate::actions::{Action, Input};
+use crate::daemon::ipc::{self, Request};
 
 /// The picker reads the prompt from this variable.
 const PROMPT_VAR: &str = "REXTILE_PROMPT";
 /// How long the menu waits for the daemon's list before showing the server offline.
 const LIST_TIMEOUT: Duration = Duration::from_secs(1);
+/// Longer: the daemon asks every pane for its ports.
+const ACTIONS_TIMEOUT: Duration = Duration::from_secs(3);
 
+const TOP: &str = "rex";
 const OFFLINE: &str = "Rex offline";
-const NEW_SESSION: &str = "+ New session";
-const NEW_TAB: &str = "+ New tab…";
-const KILL: &str = "× Kill session…";
-const RENAME: &str = "✎ Rename…";
-const CLOSE_TAB: &str = "− Close tab…";
-const FORWARD: &str = "⇄ Open a pane's port…";
-const FORWARDS: &str = "⇄ Forwards…";
-const HOSTS: &str = "⌂ Hosts…";
-const ADD_HOST: &str = "+ Add host…";
-/// Renames the session rather than one of its tabs.
-const WHOLE_SESSION: &str = "the whole session";
-const NO_PORTS: &str = "No pane listens on a port";
-const NO_FORWARDS: &str = "No forwards";
-const CONNECTED: &str = "connected";
-const AWAY: &str = "away";
-/// The configured server, among hosts.
-const HERE: &str = "local";
+const FAILED: &str = "failed";
+/// After a verb whose targets come next.
+const MORE: &str = "…";
+const BETWEEN: &str = " · ";
+/// Picking a session or tab toggles it, rather than the catalog's `show`.
+const TOGGLE: &str = "toggle";
+const SHOW: &str = "show";
 const YES: &str = "Yes";
 const NO: &str = "No";
 /// Marks the shown tab, and a session with a shown tab.
@@ -46,14 +39,6 @@ const HIDDEN: &str = " ";
 #[derive(Debug, Deserialize)]
 pub struct Listing {
     pub sessions: Vec<ListedSession>,
-    #[serde(default)]
-    pub hosts: Vec<ListedHost>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct ListedHost {
-    pub label: String,
-    pub connected: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -69,7 +54,8 @@ pub struct ListedSession {
 #[derive(Debug, Deserialize)]
 pub struct ListedWindow {
     pub window_id: String,
-    pub label: String,
+    /// What it reads as: its label, or for an unnamed tab its programs' name.
+    pub name: String,
     pub blocks: Vec<serde_json::Value>,
     pub shown: bool,
 }
@@ -116,115 +102,158 @@ impl Pick for Picker {
     }
 }
 
-/// What the menu ends in.
-#[derive(Debug, PartialEq)]
-pub enum Action {
-    /// Send the daemon a request.
-    Send(Request),
-    /// Pick one of the ports panes listen on, and open it here.
-    ForwardPort,
-    /// Pick one of the daemon's forwards, and stop it.
-    StopForward,
-}
-
-/// Show the menu, and do what was picked.
+/// Show the menu, and run what was picked.
 pub async fn run(picker: &mut impl Pick) -> Result<()> {
-    let listing = tokio::time::timeout(LIST_TIMEOUT, ipc::send(&Request::Ls))
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .and_then(|value| serde_json::from_value::<Listing>(value).ok());
-
-    let request = match choose(listing.as_ref(), picker) {
-        None => return Ok(()),
-        Some(Action::Send(request)) => Some(request),
-        Some(Action::ForwardPort) => {
-            let ports: Vec<ListedPort> = serde_json::from_value(ipc::send(&Request::Ports).await?)?;
-            choose_port(&ports, picker)
-        }
-        Some(Action::StopForward) => {
-            let forwards: Vec<ListedForward> =
-                serde_json::from_value(ipc::send(&Request::Forwards).await?)?;
-            choose_forward(&forwards, picker)
-        }
+    let listing: Option<Listing> = fetch(&Request::Ls, LIST_TIMEOUT).await.ok();
+    let actions: Vec<Action> = match listing {
+        None => Vec::new(),
+        Some(_) => match fetch(&Request::Actions, ACTIONS_TIMEOUT).await {
+            Ok(actions) => actions,
+            Err(err) => return failed(picker, &format!("{err:#}")),
+        },
     };
 
-    let Some(request) = request else {
+    let Some(args) = choose(listing.as_ref(), &actions, picker) else {
         return Ok(());
     };
     // Shown in the picker: run from a key binding, nothing else would show it.
-    if let Err(err) = ipc::send(&request).await {
-        picker.pick("failed", &[format!("{err:#}")]);
+    let output = Command::new(std::env::current_exe()?)
+        .args(&args)
+        .output()?;
+    if !output.status.success() {
+        return failed(picker, &String::from_utf8_lossy(&output.stderr));
     }
     Ok(())
 }
 
-/// Walk the picker from the top menu to an action. `None` when dismissed or offline.
-pub fn choose(listing: Option<&Listing>, picker: &mut impl Pick) -> Option<Action> {
+async fn fetch<T: DeserializeOwned>(request: &Request, timeout: Duration) -> Result<T> {
+    let value = tokio::time::timeout(timeout, ipc::send(request))
+        .await
+        .context("the daemon took too long")??;
+    Ok(serde_json::from_value(value)?)
+}
+
+fn failed(picker: &mut impl Pick, error: &str) -> Result<()> {
+    let lines: Vec<String> = error.lines().map(String::from).collect();
+    picker.pick(FAILED, &lines);
+    Ok(())
+}
+
+/// Walk the picker from the top menu to the `rextile` arguments to run. `None` when dismissed
+/// or offline.
+pub fn choose(
+    listing: Option<&Listing>,
+    actions: &[Action],
+    picker: &mut impl Pick,
+) -> Option<Vec<String>> {
     let Some(listing) = listing else {
-        picker.pick("rex", &[OFFLINE.to_string()]);
+        picker.pick(TOP, &[OFFLINE.to_string()]);
         return None;
     };
 
     let sessions = session_lines(listing);
-    let mut top: Vec<String> = sessions.keys().cloned().collect();
-    top.extend(
-        [
-            NEW_SESSION,
-            NEW_TAB,
-            RENAME,
-            CLOSE_TAB,
-            KILL,
-            FORWARD,
-            FORWARDS,
-            HOSTS,
-        ]
-        .map(String::from),
-    );
+    let general: Vec<(String, &Action)> = actions
+        .iter()
+        .filter(|a| a.target.is_none())
+        .map(|a| (general_line(a), a))
+        .collect();
+    let verbs = verb_lines(actions);
 
-    let picked = picker.pick("rex", &top)?;
-    let request = match picked.as_str() {
-        NEW_SESSION => {
-            let label = picker.pick("label", &[])?;
-            let label = label.trim();
-            Request::New(NewSession {
-                label: (!label.is_empty()).then(|| label.to_string()),
-                host: pick_host(picker, listing)?,
-            })
+    let mut top: Vec<String> = sessions.keys().cloned().collect();
+    top.extend(general.iter().map(|(line, _)| line.clone()));
+    top.extend(verbs.iter().map(|(line, _)| line.clone()));
+    let picked = picker.pick(TOP, &top)?;
+
+    if let Some(session) = sessions.get(&picked) {
+        return navigate(picker, session);
+    }
+    if let Some(action) = find(&general, &picked) {
+        return finish(picker, action);
+    }
+
+    let verb = find(&verbs, &picked)?;
+    let action = pick_target(picker, actions, verb)?;
+    finish(picker, action)
+}
+
+/// What sits beside `picked` among `lines`.
+fn find<T: Copy>(lines: &[(String, T)], picked: &str) -> Option<T> {
+    lines
+        .iter()
+        .find(|(line, _)| line == picked)
+        .map(|(_, t)| *t)
+}
+
+/// An action on nothing in particular: its label and detail.
+fn general_line(action: &Action) -> String {
+    match &action.detail {
+        Some(detail) => format!("{} {detail}", action.label),
+        None => action.label.clone(),
+    }
+}
+
+/// One line per targeted action ID, in the catalog's order, each with its first action.
+fn verb_lines(actions: &[Action]) -> Vec<(String, &Action)> {
+    let mut verbs: Vec<(String, &Action)> = Vec::new();
+    for action in actions {
+        let Some(_) = action.target else { continue };
+        if action.id == SHOW || verbs.iter().any(|(_, a)| a.id == action.id) {
+            continue;
         }
-        NEW_TAB => {
-            let session = pick_session(picker, "new tab in", &sessions)?;
-            Request::NewTab(session.session_id.clone())
-        }
-        RENAME => rename(picker, &sessions)?,
-        CLOSE_TAB => {
-            let session = pick_session(picker, "close a tab of", &sessions)?;
-            let tab = pick_tab(picker, session)?;
-            confirm(
-                picker,
-                &format!("close {} and end its programs?", tab.label),
-            )?;
-            Request::CloseTab(tab.window_id.clone())
-        }
-        KILL => {
-            let session = pick_session(picker, "kill", &sessions)?;
-            confirm(picker, &format!("kill {}?", session.label))?;
-            Request::Kill(session.session_id.clone())
-        }
-        FORWARD => return Some(Action::ForwardPort),
-        FORWARDS => return Some(Action::StopForward),
-        HOSTS => hosts(picker, listing)?,
-        line => {
-            let session = sessions.get(line)?;
-            if session.windows.len() <= 1 {
-                return Some(Action::Send(Request::Toggle(Some(
-                    session.session_id.clone(),
-                ))));
+        verbs.push((format!("{}{MORE}", action.label), action));
+    }
+    verbs
+}
+
+/// One of the actions with `verb`'s ID.
+fn pick_target<'a>(
+    picker: &mut impl Pick,
+    actions: &'a [Action],
+    verb: &Action,
+) -> Option<&'a Action> {
+    let lines = target_lines(actions, &verb.id);
+    let entries: Vec<String> = lines.iter().map(|(line, _)| line.clone()).collect();
+    let picked = picker.pick(&verb.label, &entries)?;
+    find(&lines, &picked)
+}
+
+/// Each action with this ID, by its detail and subject; unique even when those repeat.
+fn target_lines<'a>(actions: &'a [Action], id: &str) -> Vec<(String, &'a Action)> {
+    let mut lines: Vec<(String, &Action)> = Vec::new();
+    for action in actions.iter().filter(|a| a.id == id) {
+        let subject = action.subject.clone().unwrap_or_default();
+        let line = match &action.detail {
+            Some(detail) => format!("{detail}{BETWEEN}{subject}"),
+            None => subject,
+        };
+        let line = unique(|l| lines.iter().any(|(taken, _)| taken == l), line);
+        lines.push((line, action));
+    }
+    lines
+}
+
+/// Asks for the action's input and confirmation, then gives its arguments.
+fn finish(picker: &mut impl Pick, action: &Action) -> Option<Vec<String>> {
+    let mut args = action.command.clone();
+    match &action.input {
+        Input::None => {}
+        Input::Text { prompt, .. } => {
+            let text = picker.pick(prompt, &[])?;
+            let text = text.trim();
+            if !text.is_empty() {
+                args.push(text.to_string());
             }
-            Request::Toggle(Some(pick_tab(picker, session)?.window_id.clone()))
         }
-    };
-    Some(Action::Send(request))
+        Input::Words { prompt } => {
+            let words = picker.pick(prompt, &[])?;
+            args.extend(words.split_whitespace().map(String::from));
+        }
+    }
+
+    if let Some(question) = &action.confirm {
+        confirm(picker, question)?;
+    }
+    Some(args)
 }
 
 /// `Some` once Yes is picked.
@@ -233,130 +262,19 @@ fn confirm(picker: &mut impl Pick, prompt: &str) -> Option<()> {
     (sure == YES).then_some(())
 }
 
+/// Toggles a one-tab session at once; otherwise the tab picked.
+fn navigate(picker: &mut impl Pick, session: &ListedSession) -> Option<Vec<String>> {
+    let target = match session.windows.len() {
+        0 | 1 => &session.session_id,
+        _ => &pick_tab(picker, session)?.window_id,
+    };
+    Some(vec![TOGGLE.to_string(), target.clone()])
+}
+
 fn pick_tab<'a>(picker: &mut impl Pick, session: &'a ListedSession) -> Option<&'a ListedWindow> {
     let tabs = tab_lines(session);
     let picked = picker.pick(&session.label, &tabs.keys().cloned().collect::<Vec<_>>())?;
     tabs.get(&picked).copied()
-}
-
-/// A session, or one of its tabs, with a typed label.
-fn rename(picker: &mut impl Pick, sessions: &BTreeMap<String, &ListedSession>) -> Option<Request> {
-    let session = pick_session(picker, "rename", sessions)?;
-    let tabs = tab_lines(session);
-    let mut lines = vec![WHOLE_SESSION.to_string()];
-    lines.extend(tabs.keys().cloned());
-    let picked = picker.pick(&format!("rename in {}", session.label), &lines)?;
-    let target = match picked.as_str() {
-        WHOLE_SESSION => session.session_id.clone(),
-        line => tabs.get(line)?.window_id.clone(),
-    };
-
-    // Empty gives the label back to Rex.
-    let label = picker.pick("new name", &[])?;
-    Some(Request::Rename(Rename {
-        target,
-        label: label.trim().to_string(),
-    }))
-}
-
-/// Add a host, or remove one; each says whether it's connected.
-fn hosts(picker: &mut impl Pick, listing: &Listing) -> Option<Request> {
-    let mut lines = vec![ADD_HOST.to_string()];
-    for host in &listing.hosts {
-        let state = if host.connected { CONNECTED } else { AWAY };
-        lines.push(format!("{}  ·  {state}", host.label));
-    }
-
-    let picked = picker.pick("hosts", &lines)?;
-    if picked == ADD_HOST {
-        let label = picker.pick("label", &[])?.trim().to_string();
-        let addresses = picker.pick("addresses", &[])?;
-        let endpoints: Vec<String> = addresses.split_whitespace().map(String::from).collect();
-        let complete = !label.is_empty() && !endpoints.is_empty();
-        return complete.then_some(Request::AddHost(NewHost { label, endpoints }));
-    }
-
-    let index = lines.iter().position(|l| *l == picked)?.checked_sub(1)?;
-    let host = &listing.hosts[index];
-    confirm(picker, &format!("remove {}?", host.label))?;
-    Some(Request::RemoveHost(host.label.clone()))
-}
-
-/// A port a pane listens on, opened here.
-pub fn choose_port(ports: &[ListedPort], picker: &mut impl Pick) -> Option<Request> {
-    if ports.is_empty() {
-        picker.pick("ports", &[NO_PORTS.to_string()]);
-        return None;
-    }
-
-    let mut lines: Vec<String> = Vec::new();
-    for port in ports {
-        let program = port.program.as_deref().unwrap_or("?");
-        let mut line = format!(
-            "{}  {program}  ·  {} › {}",
-            port.listener.port, port.session, port.tab
-        );
-        if let Some(host) = &port.host {
-            line += &format!(" @ {host}");
-        }
-        let taken = lines.iter().filter(|l| l.starts_with(&line)).count();
-        if taken > 0 {
-            line += &format!("  ({})", taken + 1);
-        }
-        lines.push(line);
-    }
-
-    let picked = picker.pick("open", &lines)?;
-    let port = &ports[lines.iter().position(|l| *l == picked)?];
-    Some(Request::Open(Open {
-        block: port.block.clone(),
-        url: port.url.clone(),
-        back: None,
-    }))
-}
-
-/// One of the daemon's forwards, stopped.
-pub fn choose_forward(forwards: &[ListedForward], picker: &mut impl Pick) -> Option<Request> {
-    if forwards.is_empty() {
-        picker.pick("forwards", &[NO_FORWARDS.to_string()]);
-        return None;
-    }
-
-    let lines: Vec<String> = forwards
-        .iter()
-        .map(|f| format!("localhost:{}  →  {} on {}", f.local, f.port, f.host))
-        .collect();
-    let picked = picker.pick("stop", &lines)?;
-    let forward = &forwards[lines.iter().position(|l| *l == picked)?];
-    confirm(picker, &format!("stop localhost:{}?", forward.local))?;
-    Some(Request::Unforward(forward.local))
-}
-
-fn pick_session<'a>(
-    picker: &mut impl Pick,
-    prompt: &str,
-    sessions: &BTreeMap<String, &'a ListedSession>,
-) -> Option<&'a ListedSession> {
-    let lines: Vec<String> = sessions.keys().cloned().collect();
-    let picked = picker.pick(prompt, &lines)?;
-    sessions.get(&picked).copied()
-}
-
-/// A connected host, or `None` for the configured server. Asks only when there is a choice;
-/// the outer `None` when dismissed.
-fn pick_host(picker: &mut impl Pick, listing: &Listing) -> Option<Option<String>> {
-    let connected = listing.hosts.iter().filter(|h| h.connected);
-    let lines: Vec<String> = connected.map(|h| h.label.clone()).collect();
-    if lines.is_empty() {
-        return Some(None);
-    }
-
-    let lines: Vec<String> = std::iter::once(HERE.to_string()).chain(lines).collect();
-    let picked = picker.pick("on", &lines)?;
-    if picked == HERE {
-        return Some(None);
-    }
-    lines.contains(&picked).then_some(Some(picked))
 }
 
 /// Each session's line, unique even when labels repeat.
@@ -369,7 +287,7 @@ fn session_lines(listing: &Listing) -> BTreeMap<String, &ListedSession> {
             n => format!("{n} tabs"),
         };
         let line = format!("{} {}  ·  {tabs}", mark(shown), session_name(session));
-        let line = unique(&lines, line, &session.session_id);
+        let line = unique(|l| lines.contains_key(l), line);
         lines.insert(line, session);
     }
     lines
@@ -390,8 +308,8 @@ fn tab_lines(session: &ListedSession) -> BTreeMap<String, &ListedWindow> {
             1 => "1 pane".to_string(),
             n => format!("{n} panes"),
         };
-        let line = format!("{} {}  ·  {panes}", mark(window.shown), window.label);
-        let line = unique(&lines, line, &window.window_id);
+        let line = format!("{} {}  ·  {panes}", mark(window.shown), window.name);
+        let line = unique(|l| lines.contains_key(l), line);
         lines.insert(line, window);
     }
     lines
@@ -401,18 +319,28 @@ fn mark(shown: bool) -> &'static str {
     if shown { SHOWN } else { HIDDEN }
 }
 
-/// `line`, or `line` with the ID when another entry already reads the same.
-fn unique<T>(taken: &BTreeMap<String, T>, line: String, id: &str) -> String {
-    if taken.contains_key(&line) {
-        return format!("{line}  ({id})");
+/// `line`, or `line` numbered when other entries already read the same.
+fn unique(taken: impl Fn(&str) -> bool, line: String) -> String {
+    if !taken(&line) {
+        return line;
     }
-    line
+    (2..)
+        .map(|n| format!("{line}  ({n})"))
+        .find(|numbered| !taken(numbered))
+        .expect("a free number")
 }
 
 #[cfg(test)]
 mod tests {
+    use hegel::generators::{integers, vecs};
+
     use super::*;
-    use crate::daemon::ipc::Listener;
+    use crate::actions;
+    use crate::daemon::ipc::{ListedPort, Listener};
+    use crate::listing::tests::{session, tab};
+    use crate::listing::{self, ForwardEntry, HostEntry, SessionEntry};
+
+    const ATTIC: &str = "attic";
 
     /// How a scripted pick answers, given the entries.
     type Answer = Box<dyn Fn(&[String]) -> Option<String>>;
@@ -440,7 +368,7 @@ mod tests {
         }
     }
 
-    /// The entry containing `text`.
+    /// The first entry containing `text`.
     fn containing(text: &'static str) -> Answer {
         Box::new(move |entries| entries.iter().find(|e| e.contains(text)).cloned())
     }
@@ -449,88 +377,135 @@ mod tests {
         Box::new(move |_| Some(text.to_string()))
     }
 
+    /// Yes when asked, otherwise a word.
+    fn agree() -> Answer {
+        Box::new(|entries| {
+            let answer = if entries.is_empty() { "x" } else { YES };
+            Some(answer.to_string())
+        })
+    }
+
     fn dismissed() -> Answer {
         Box::new(|_| None)
     }
 
-    fn listing() -> Listing {
-        let window = |id: &str, label: &str, shown| ListedWindow {
-            window_id: id.into(),
-            label: label.into(),
-            blocks: vec!["block:x".into()],
-            shown,
+    fn sessions() -> Vec<SessionEntry> {
+        let mut logs = tab("window:2", "logs", vec![]);
+        logs.shown = true;
+        vec![
+            session("work", None, vec![tab("window:1", "editor", vec![]), logs]),
+            session("play", Some(ATTIC), vec![tab("window:3", "main", vec![])]),
+        ]
+    }
+
+    fn state(sessions: Vec<SessionEntry>) -> listing::Listing {
+        let hosts = vec![HostEntry {
+            label: ATTIC.into(),
+            connected: true,
+        }];
+        let forward = ForwardEntry {
+            local: 3001,
+            host: ATTIC.into(),
+            port: 3000,
         };
-        Listing {
-            sessions: vec![
-                ListedSession {
-                    session_id: "session:a".into(),
-                    label: "work".into(),
-                    host: None,
-                    windows: vec![
-                        window("window:1", "editor", false),
-                        window("window:2", "logs", true),
-                    ],
-                },
-                ListedSession {
-                    session_id: "session:b".into(),
-                    label: "play".into(),
-                    host: Some("studio".into()),
-                    windows: vec![window("window:3", "main", false)],
-                },
-            ],
-            hosts: vec![],
+        listing::Listing::new(true, hosts, sessions, vec![forward], None)
+    }
+
+    fn port(session: &SessionEntry, tab_id: &str, number: u16, block: &str) -> ListedPort {
+        ListedPort {
+            block: block.into(),
+            session: session.label.clone(),
+            session_id: session.session_id.clone(),
+            tab: "editor".into(),
+            tab_id: tab_id.into(),
+            host: session.host.clone(),
+            listener: Listener {
+                port: number,
+                address: "127.0.0.1".into(),
+            },
+            url: format!("http://localhost:{number}/"),
+            program: Some("vite".into()),
         }
     }
 
-    fn walk(answers: Vec<Answer>) -> (Option<Request>, Script) {
-        let (action, script) = act(answers);
-        let request = match action {
-            Some(Action::Send(request)) => Some(request),
-            None => None,
-            Some(other) => panic!("not a request: {other:?}"),
-        };
-        (request, script)
+    /// What the daemon would give: its `ls` as the menu reads it, and its catalog.
+    fn served(state: &listing::Listing, ports: &[ListedPort]) -> (Listing, Vec<Action>) {
+        let listing = serde_json::from_value(serde_json::to_value(state).unwrap()).unwrap();
+        (listing, actions::of(state, ports))
     }
 
-    fn act(answers: Vec<Answer>) -> (Option<Action>, Script) {
+    fn walk_with(
+        state: &listing::Listing,
+        ports: &[ListedPort],
+        answers: Vec<Answer>,
+    ) -> (Option<Vec<String>>, Script) {
+        let (listing, actions) = served(state, ports);
         let mut script = Script::new(answers);
-        let action = choose(Some(&listing()), &mut script);
-        (action, script)
+        let args = choose(Some(&listing), &actions, &mut script);
+        (args, script)
     }
 
-    fn hosts_listing() -> Listing {
-        let mut listing = listing();
-        listing.hosts = vec![
-            ListedHost {
-                label: "studio".into(),
-                connected: true,
-            },
-            ListedHost {
-                label: "attic".into(),
-                connected: false,
-            },
-        ];
-        listing
+    fn walk(answers: Vec<Answer>) -> (Option<Vec<String>>, Script) {
+        let sessions = sessions();
+        let ports = [port(&sessions[0], "window:1", 5173, "block:7")];
+        walk_with(&state(sessions), &ports, answers)
+    }
+
+    fn argv(args: &[&str]) -> Option<Vec<String>> {
+        Some(args.iter().map(|a| a.to_string()).collect())
     }
 
     #[test]
-    fn names_the_host_of_a_session_on_another_server() {
+    fn the_top_lists_sessions_then_actions_then_verbs() {
         let (_, script) = walk(vec![dismissed()]);
         let top = &script.prompts[0].1;
-        assert!(top.iter().any(|e| e.contains("play @ studio")), "{top:?}");
+        let rest: Vec<&str> = top[2..].iter().map(String::as_str).collect();
+        assert_eq!(
+            rest,
+            [
+                "New session",
+                "New session on attic",
+                "Add host",
+                "New tab…",
+                "Rename…",
+                "Kill session…",
+                "Close tab…",
+                "Open port…",
+                "Stop forward…",
+                "Remove host…",
+            ]
+        );
+        assert!(top.iter().any(|e| e.contains("play @ attic")), "{top:?}");
         assert!(top.iter().any(|e| e.contains("work  ·")), "{top:?}");
     }
 
     #[test]
+    fn a_tab_reads_by_its_name() {
+        let work = session(
+            "work",
+            None,
+            vec![tab("window:1", "Window 0a1b2c3d", vec![])],
+        );
+        let name = work.windows[0].name.clone();
+        let (_, script) = walk_with(
+            &state(vec![work]),
+            &[],
+            vec![containing("Rename"), dismissed()],
+        );
+        let entries = &script.prompts[1].1;
+        assert!(entries.contains(&format!("{name} · work")), "{entries:?}");
+    }
+
+    #[test]
     fn a_one_tab_session_toggles_at_once() {
-        let (request, _) = walk(vec![containing("play")]);
-        assert!(matches!(request, Some(Request::Toggle(Some(id))) if id == "session:b"));
+        let (args, _) = walk(vec![containing("play")]);
+        assert_eq!(args, argv(&[TOGGLE, "session:play"]));
     }
 
     #[test]
     fn a_session_with_tabs_lists_them() {
-        let (request, script) = walk(vec![containing("work"), containing("editor")]);
-        assert!(matches!(request, Some(Request::Toggle(Some(id))) if id == "window:1"));
+        let (args, script) = walk(vec![containing("work"), containing("editor")]);
+        assert_eq!(args, argv(&[TOGGLE, "window:1"]));
         assert_eq!(script.prompts[1].1.len(), 2);
     }
 
@@ -538,117 +513,136 @@ mod tests {
     fn marks_what_is_shown() {
         let (_, script) = walk(vec![containing("work"), dismissed()]);
         let top = &script.prompts[0].1;
-        assert!(
-            top.iter()
-                .any(|e| e.starts_with(SHOWN) && e.contains("work")),
-            "{top:?}"
-        );
-        assert!(
-            top.iter()
-                .any(|e| !e.starts_with(SHOWN) && e.contains("play")),
-            "{top:?}"
-        );
-        let tabs = &script.prompts[1].1;
-        assert!(
-            tabs.iter()
-                .any(|e| e.starts_with(SHOWN) && e.contains("logs")),
-            "{tabs:?}"
-        );
+        let marked = |lines: &[String], text| {
+            lines
+                .iter()
+                .any(|e| e.starts_with(SHOWN) && e.contains(text))
+        };
+        assert!(marked(top, "work"), "{top:?}");
+        assert!(!marked(top, "play"), "{top:?}");
+        assert!(marked(&script.prompts[1].1, "logs"));
     }
 
     #[test]
     fn new_session_takes_a_typed_label() {
-        let (request, _) = walk(vec![containing("New session"), typed("  build ")]);
-        let new = NewSession {
-            label: Some("build".into()),
-            host: None,
-        };
-        assert!(matches!(request, Some(Request::New(n)) if n == new));
+        let (args, script) = walk(vec![containing("New session"), typed("  build ")]);
+        assert_eq!(args, argv(&["new", "build"]));
+        assert_eq!(script.prompts[1], ("label".to_string(), vec![]));
 
-        let (request, _) = walk(vec![containing("New session"), typed("")]);
-        assert!(matches!(request, Some(Request::New(n)) if n == NewSession::default()));
+        let (args, _) = walk(vec![containing("New session"), typed("")]);
+        assert_eq!(args, argv(&["new"]));
+
+        let (args, _) = walk(vec![containing("on attic"), typed("build")]);
+        assert_eq!(args, argv(&["new", "--host=attic", "build"]));
     }
 
     #[test]
-    fn new_session_picks_a_connected_host() {
-        let listing = hosts_listing();
-        let pick = |host: &'static str| {
-            let mut script = Script::new(vec![
-                containing("New session"),
-                typed("build"),
-                containing(host),
-            ]);
-            let request = match choose(Some(&listing), &mut script) {
-                Some(Action::Send(request)) => Some(request),
-                _ => None,
-            };
-            (request, script)
-        };
-
-        let (request, script) = pick("studio");
-        let new = NewSession {
-            label: Some("build".into()),
-            host: Some("studio".into()),
-        };
-        assert!(matches!(request, Some(Request::New(n)) if n == new));
-        assert_eq!(script.prompts[2].1, [HERE, "studio"]);
-
-        let (request, _) = pick(HERE);
-        let new = NewSession {
-            label: Some("build".into()),
-            host: None,
-        };
-        assert!(matches!(request, Some(Request::New(n)) if n == new));
-    }
-
-    #[test]
-    fn new_tab_picks_a_session() {
-        let (request, _) = walk(vec![containing("New tab"), containing("play")]);
-        assert!(matches!(request, Some(Request::NewTab(id)) if id == "session:b"));
+    fn a_verb_lists_its_targets() {
+        let (args, script) = walk(vec![containing("New tab"), containing("play")]);
+        assert_eq!(args, argv(&["new-tab", "session:play"]));
+        assert_eq!(script.prompts[1].0, "New tab");
+        assert_eq!(script.prompts[1].1, ["work", "play @ attic"]);
     }
 
     #[test]
     fn kill_asks_first() {
-        let (request, _) = walk(vec![
-            containing("Kill"),
+        let kill = |answer| walk(vec![containing("Kill"), containing("work"), answer]).0;
+        assert_eq!(kill(containing(YES)), argv(&["kill", "session:work"]));
+        assert_eq!(kill(containing(NO)), None);
+        assert_eq!(kill(dismissed()), None);
+        assert_eq!(kill(typed("sure")), None);
+
+        let (_, script) = walk(vec![containing("Kill"), containing("work"), dismissed()]);
+        assert_eq!(script.prompts[2].0, "Kill “work” and end its programs?");
+    }
+
+    #[test]
+    fn renames_a_session_or_one_of_its_tabs() {
+        let (args, script) = walk(vec![
+            containing("Rename"),
             containing("work"),
-            containing(YES),
+            typed(" build "),
         ]);
-        assert!(matches!(request, Some(Request::Kill(id)) if id == "session:a"));
+        assert_eq!(args, argv(&["rename", "--", "session:work", "build"]));
+        assert_eq!(script.prompts[2].1, Vec::<String>::new());
 
-        let (request, _) = walk(vec![containing("Kill"), containing("work"), containing(NO)]);
-        assert!(request.is_none());
+        let (args, _) = walk(vec![
+            containing("Rename"),
+            containing("logs"),
+            typed("tail"),
+        ]);
+        assert_eq!(args, argv(&["rename", "--", "window:2", "tail"]));
 
-        let (request, _) = walk(vec![containing("Kill"), containing("work"), dismissed()]);
-        assert!(request.is_none());
+        let (args, _) = walk(vec![containing("Rename"), containing("logs"), typed("")]);
+        assert_eq!(args, argv(&["rename", "--", "window:2"]), "Rex's own name");
+    }
 
-        let (request, _) = walk(vec![containing("Kill"), containing("work"), typed("sure")]);
-        assert!(request.is_none());
+    #[test]
+    fn closing_a_tab_asks_first() {
+        let close = |answer| walk(vec![containing("Close tab"), containing("editor"), answer]).0;
+        assert_eq!(close(containing(YES)), argv(&["close-tab", "window:1"]));
+        assert_eq!(close(containing(NO)), None);
+    }
+
+    #[test]
+    fn opens_a_port_and_stops_a_forward() {
+        let (args, script) = walk(vec![containing("Open port"), containing("5173")]);
+        assert_eq!(
+            args,
+            argv(&["open", "--block", "block:7", "http://localhost:5173/"])
+        );
+        assert_eq!(script.prompts[1].1, [":5173 · vite · editor · work"]);
+
+        let (args, _) = walk(vec![containing("Stop forward"), containing("3001")]);
+        assert_eq!(args, argv(&["unforward", "3001"]));
+    }
+
+    #[test]
+    fn adds_a_host_at_its_addresses_and_removes_one_after_asking() {
+        let (args, _) = walk(vec![
+            containing("Add host"),
+            typed(" den  den.tail1234.ts.net unix:///tmp/den.sock "),
+        ]);
+        assert_eq!(
+            args,
+            argv(&[
+                "add-host",
+                "--",
+                "den",
+                "den.tail1234.ts.net",
+                "unix:///tmp/den.sock"
+            ])
+        );
+
+        let remove = |answer| walk(vec![containing("Remove host"), containing(ATTIC), answer]).0;
+        assert_eq!(remove(containing(YES)), argv(&["remove-host", "--", ATTIC]));
+        assert_eq!(remove(containing(NO)), None);
     }
 
     #[test]
     fn dismissing_or_an_unknown_line_does_nothing() {
-        assert!(walk(vec![dismissed()]).0.is_none());
-        assert!(walk(vec![typed("nonsense")]).0.is_none());
+        assert_eq!(walk(vec![dismissed()]).0, None);
+        assert_eq!(walk(vec![typed("nonsense")]).0, None);
+        assert_eq!(walk(vec![containing("Rename"), typed("nonsense")]).0, None);
+        assert_eq!(
+            walk(vec![containing("Rename"), containing("work"), dismissed()]).0,
+            None
+        );
     }
 
     #[test]
     fn offline_shows_one_line_and_does_nothing() {
         let mut script = Script::new(vec![containing(OFFLINE)]);
-        assert!(choose(None, &mut script).is_none());
+        assert_eq!(choose(None, &[], &mut script), None);
         assert_eq!(script.prompts[0].1, [OFFLINE]);
     }
 
     #[test]
     fn repeated_labels_stay_apart() {
-        let mut listing = listing();
-        listing.sessions[1].label = "work".into();
-        listing.sessions[1].windows[0].shown = true;
-        listing.sessions[0].windows.truncate(1);
-        listing.sessions[0].windows[0].shown = true;
-
-        let lines = session_lines(&listing);
-        assert_eq!(lines.len(), 2, "{lines:?}");
+        let mut twin = session("work", None, vec![]);
+        twin.session_id = "session:twin".into();
+        let (listing, _) = served(&state(vec![session("work", None, vec![]), twin]), &[]);
+        assert_eq!(session_lines(&listing).len(), 2);
     }
 
     #[test]
@@ -661,215 +655,61 @@ mod tests {
         assert_eq!(picker.pick("c", &entries), None);
     }
 
-    #[test]
-    fn renames_a_session_or_one_of_its_tabs() {
-        let rename = |target: &str, label: &str| Rename {
-            target: target.into(),
-            label: label.into(),
-        };
-        let (request, script) = walk(vec![
-            containing("Rename"),
-            containing("work"),
-            containing(WHOLE_SESSION),
-            typed(" build "),
-        ]);
-        assert_eq!(request, Some(Request::Rename(rename("session:a", "build"))));
-        assert_eq!(script.prompts[2].1.len(), 3, "the session and its two tabs");
-
-        let (request, _) = walk(vec![
-            containing("Rename"),
-            containing("work"),
-            containing("logs"),
-            typed("tail"),
-        ]);
-        assert_eq!(request, Some(Request::Rename(rename("window:2", "tail"))));
-    }
-
-    #[test]
-    fn closing_a_tab_asks_first() {
-        let (request, _) = walk(vec![
-            containing("Close tab"),
-            containing("work"),
-            containing("editor"),
-            containing(YES),
-        ]);
-        assert_eq!(request, Some(Request::CloseTab("window:1".into())));
-
-        let (request, _) = walk(vec![
-            containing("Close tab"),
-            containing("play"),
-            containing("main"),
-            containing(NO),
-        ]);
-        assert_eq!(request, None);
-    }
-
-    #[test]
-    fn ports_and_forwards_are_looked_up_once_picked() {
-        let (action, _) = act(vec![containing("port")]);
-        assert!(matches!(action, Some(Action::ForwardPort)), "{action:?}");
-        let (action, _) = act(vec![containing("Forwards")]);
-        assert!(matches!(action, Some(Action::StopForward)), "{action:?}");
-    }
-
-    fn port(block: &str, port: u16, address: &str, host: Option<&str>) -> ListedPort {
-        let listener = Listener {
-            port,
-            address: address.into(),
-        };
-        ListedPort {
-            block: block.into(),
-            session: "work".into(),
-            session_id: "session:a".into(),
-            tab: "editor".into(),
-            tab_id: "window:1".into(),
-            host: host.map(String::from),
-            url: format!("http://{address}:{port}/"),
-            listener,
-            program: Some("vite".into()),
-        }
-    }
-
-    #[test]
-    fn a_picked_port_opens_on_its_panes_machine() {
-        let ports = [
-            port("block:1", 5173, "0.0.0.0", Some("studio")),
-            port("block:2", 8080, "::1", None),
-            port("block:3", 9000, "192.168.1.20", None),
-        ];
-        let open = |text| {
-            let mut script = Script::new(vec![containing(text)]);
-            match choose_port(&ports, &mut script) {
-                Some(Request::Open(open)) => (open.block, open.url, open.back),
-                other => panic!("{other:?}"),
+    /// Sessions of repeating labels and tabs of repeating names, with ports of repeating numbers.
+    fn draw_state(tc: &hegel::TestCase) -> (listing::Listing, Vec<ListedPort>) {
+        let shapes: Vec<usize> = tc.draw(vecs(integers::<usize>().max_value(3)).max_size(4));
+        let mut ids = 0..;
+        let mut sessions = Vec::new();
+        let mut ports = Vec::new();
+        for (n, tabs) in shapes.into_iter().enumerate() {
+            let tabs: Vec<_> = (0..tabs)
+                .map(|_| tab(&format!("window:{}", ids.next().unwrap()), "Shell", vec![]))
+                .collect();
+            let mut session = session("work", None, tabs);
+            session.session_id = format!("session:{n}");
+            for tab in &session.windows {
+                let numbers: Vec<u16> =
+                    tc.draw(vecs(integers::<u16>().min_value(1).max_value(3)).max_size(3));
+                for (i, number) in numbers.into_iter().enumerate() {
+                    ports.push(port(
+                        &session,
+                        &tab.window_id,
+                        number,
+                        &format!("block:{i}"),
+                    ));
+                }
             }
-        };
-        assert_eq!(
-            open("5173"),
-            ("block:1".into(), "http://0.0.0.0:5173/".into(), None)
-        );
-        assert_eq!(open("9000").1, "http://192.168.1.20:9000/");
-
-        let mut script = Script::new(vec![containing("5173")]);
-        choose_port(&ports, &mut script);
-        let line = &script.prompts[0].1[0];
-        assert!(
-            line.contains("vite") && line.contains("work › editor @ studio"),
-            "{line}"
-        );
-    }
-
-    #[test]
-    fn no_ports_says_so() {
-        let mut script = Script::new(vec![dismissed()]);
-        assert_eq!(choose_port(&[], &mut script), None);
-        assert_eq!(script.prompts[0].1, [NO_PORTS]);
+            sessions.push(session);
+        }
+        (state(sessions), ports)
     }
 
     #[hegel::test]
-    fn each_port_line_picks_its_own_port(tc: hegel::TestCase) {
-        use hegel::generators::{integers, vecs};
-        let numbers = tc.draw(vecs(integers::<u16>().min_value(1).max_value(4)).max_size(6));
-        let ports: Vec<ListedPort> = numbers
-            .iter()
-            .enumerate()
-            .map(|(i, n)| port(&format!("block:{}", i % 2), *n, "127.0.0.1", None))
-            .collect();
+    fn each_target_line_picks_its_own_action(tc: hegel::TestCase) {
+        let (state, ports) = draw_state(&tc);
+        let (listing, actions) = served(&state, &ports);
 
-        for (i, listed) in ports.iter().enumerate() {
-            let pick_nth: Answer = Box::new(move |entries| entries.get(i).cloned());
-            let mut script = Script::new(vec![pick_nth]);
-            let Some(Request::Open(open)) = choose_port(&ports, &mut script) else {
-                panic!("nothing picked");
-            };
-            assert_eq!(open.block, listed.block);
-            assert!(open.url.ends_with(&format!(":{}/", listed.listener.port)));
+        for (verb, first) in verb_lines(&actions) {
+            let lines = target_lines(&actions, &first.id);
+            let mut read: Vec<&String> = lines.iter().map(|(line, _)| line).collect();
+            read.sort();
+            read.dedup();
+            assert_eq!(read.len(), lines.len(), "{verb}: {lines:?}");
+
+            for (line, action) in &lines {
+                let line = line.clone();
+                let mut script = Script::new(vec![
+                    Box::new({
+                        let verb = verb.clone();
+                        move |_| Some(verb.clone())
+                    }),
+                    Box::new(move |_| Some(line.clone())),
+                    agree(),
+                    agree(),
+                ]);
+                let args = choose(Some(&listing), &actions, &mut script).unwrap();
+                assert!(args.starts_with(&action.command), "{args:?} {action:?}");
+            }
         }
-    }
-
-    #[test]
-    fn stopping_a_forward_asks_first() {
-        let forwards = [ListedForward {
-            local: 3001,
-            host: "studio".into(),
-            port: 3000,
-        }];
-        let mut script = Script::new(vec![containing("3001"), containing(YES)]);
-        assert_eq!(
-            choose_forward(&forwards, &mut script),
-            Some(Request::Unforward(3001))
-        );
-        assert!(script.prompts[0].1[0].contains("3000 on studio"));
-
-        let mut script = Script::new(vec![containing("3001"), containing(NO)]);
-        assert_eq!(choose_forward(&forwards, &mut script), None);
-
-        let mut script = Script::new(vec![dismissed()]);
-        assert_eq!(choose_forward(&[], &mut script), None);
-        assert_eq!(script.prompts[0].1, [NO_FORWARDS]);
-    }
-
-    fn hosts(answers: Vec<Answer>) -> Option<Request> {
-        let mut script = Script::new(answers);
-        match choose(Some(&hosts_listing()), &mut script) {
-            Some(Action::Send(request)) => Some(request),
-            None => None,
-            Some(other) => panic!("not a request: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn adds_a_host_at_its_addresses() {
-        let request = hosts(vec![
-            containing("Hosts"),
-            containing(ADD_HOST),
-            typed(" den "),
-            typed("den.tail1234.ts.net  unix:///tmp/den.sock"),
-        ]);
-        let new = NewHost {
-            label: "den".into(),
-            endpoints: vec!["den.tail1234.ts.net".into(), "unix:///tmp/den.sock".into()],
-        };
-        assert_eq!(request, Some(Request::AddHost(new)));
-
-        let without_address = hosts(vec![
-            containing("Hosts"),
-            containing(ADD_HOST),
-            typed("den"),
-            typed(" "),
-        ]);
-        assert_eq!(without_address, None);
-    }
-
-    #[test]
-    fn lists_hosts_and_removes_one_after_asking() {
-        let mut script = Script::new(vec![containing("Hosts"), dismissed()]);
-        choose(Some(&hosts_listing()), &mut script);
-        let lines = &script.prompts[1].1;
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.contains("studio") && l.contains(CONNECTED)),
-            "{lines:?}"
-        );
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.contains("attic") && l.contains(AWAY)),
-            "{lines:?}"
-        );
-
-        let removed = hosts(vec![
-            containing("Hosts"),
-            containing("attic"),
-            containing(YES),
-        ]);
-        assert_eq!(removed, Some(Request::RemoveHost("attic".into())));
-        let kept = hosts(vec![
-            containing("Hosts"),
-            containing("attic"),
-            containing(NO),
-        ]);
-        assert_eq!(kept, None);
     }
 }

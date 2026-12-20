@@ -8,7 +8,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::{Child, Command};
-use tokio::sync::oneshot;
+use tokio::sync::{Notify, oneshot};
 use tokio::time::{sleep, timeout};
 
 use super::ipc::Listener;
@@ -53,6 +53,7 @@ struct Held {
 pub struct Forwards {
     rex: String,
     held: Arc<Mutex<BTreeMap<u16, Held>>>,
+    altered: Arc<Notify>,
 }
 
 impl Forwards {
@@ -61,6 +62,7 @@ impl Forwards {
         Self {
             rex,
             held: Arc::default(),
+            altered: Arc::default(),
         }
     }
 
@@ -81,13 +83,21 @@ impl Forwards {
                 _stop: stop,
             },
         );
+        self.altered.notify_one();
 
         let forwards = self.clone();
         tokio::spawn(async move {
             run(child, stopped, until, port).await;
-            forwards.held().remove(&local);
+            if forwards.held().remove(&local).is_some() {
+                forwards.altered.notify_one();
+            }
         });
         Ok(local)
+    }
+
+    /// Returns once a forward starts or ends.
+    pub async fn changed(&self) {
+        self.altered.notified().await;
     }
 
     /// Each forward's port here, and its route.
@@ -101,8 +111,9 @@ impl Forwards {
         // Its task stops it once the sender is gone.
         self.held()
             .remove(&local)
-            .map(drop)
-            .with_context(|| format!("no forward to port {local}"))
+            .with_context(|| format!("no forward to port {local}"))?;
+        self.altered.notify_one();
+        Ok(())
     }
 
     fn held(&self) -> MutexGuard<'_, BTreeMap<u16, Held>> {

@@ -3,6 +3,7 @@
 pub mod apc;
 pub mod control;
 pub mod data;
+pub mod event;
 pub mod link;
 pub mod transport;
 pub mod wire;

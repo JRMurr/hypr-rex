@@ -24,7 +24,6 @@ let
   # and the daemon's apart from the host's, and puts the host's systemd user manager out of
   # reach. The name is short: Hyprland's socket paths under it must fit in 108 bytes.
   hyprland = "${pkgs.hyprland}/bin/Hyprland";
-  quickshell = "${pkgs.quickshell}/bin/quickshell";
   nestRuntime = "\${XDG_RUNTIME_DIR:?}/rxt";
   nestDir = "target/dev-nest";
 
@@ -49,10 +48,6 @@ let
     until [[ -S ${devRexDir}/server.sock ]]; do sleep 0.1; done
 
     export HYPRLAND_INSTANCE_SIGNATURE=$sig
-    # It finds the daemon once that is up.
-    WAYLAND_DISPLAY=$(cd "$XDG_RUNTIME_DIR" && ls wayland-* | grep -v '\.lock$' | head -1) \
-      REXTILE_BIN=$PWD/target/debug/rextile \
-      ${quickshell} -p share/sidebar > ${nestDir}/sidebar.log 2>&1 &
     exec target/debug/rextile --server "${devRexSocket}" daemon
   '';
 
@@ -177,7 +172,6 @@ in
         mkdir -p ${nestDir}
         { printf 'local rextile = "%s"\n' "$PWD/target/debug/rextile"
           printf 'local binds = "%s"\n' "$PWD/share/binds.lua"
-          printf 'local sidebar = "%s"\n' "${quickshell} ipc -p $PWD/share/sidebar call sidebar"
           cat nix/nested/hyprland.lua; } > ${nestDir}/hyprland.lua
 
         # A `dev rex` already running is used; otherwise the nest runs its own.

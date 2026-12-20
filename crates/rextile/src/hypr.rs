@@ -230,7 +230,7 @@ fn address(raw: &str) -> String {
     format!("0x{raw}")
 }
 
-fn special_name(workspace: &str) -> Option<String> {
+pub fn special_name(workspace: &str) -> Option<String> {
     workspace
         .strip_prefix(SPECIAL_PREFIX)
         .filter(|name| !name.is_empty())

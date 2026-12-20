@@ -313,7 +313,8 @@ pkgs.testers.runNixOSTest {
           open_popout()
           corner = open_menu("quiet")
           machine.screenshot("menu")
-          click_item(corner, 0)
+          # After New tab.
+          click_item(corner, 1)
           # Hovering away no longer closes it.
           point(*AWAY)
           time.sleep(2)
@@ -345,7 +346,7 @@ pkgs.testers.runNixOSTest {
 
       with subtest("a right click opens and closes tabs, and kills after asking"):
           open_popout()
-          click_item(open_menu("quiet"), 1)
+          click_item(open_menu("quiet"), 0)
           wait_for(lambda: len(sessions()["quiet"]) == 3, "the new tab")
           wait_for(lambda: popout() is None, "the popout to close")
           point(*AWAY)
@@ -422,13 +423,14 @@ pkgs.testers.runNixOSTest {
           attic(f"send -b {block} --submit 'cd /tmp/web && python3 -m http.server 7000 --bind 127.0.0.1'")
           wait_for(lambda: "7000" in rextile("ports"), "the pane's program to listen", 30)
           machine.fail("curl -sS --max-time 5 http://localhost:7000/")
+          rextile(f"rename {tab('upstairs')['window_id']} web")
 
           reopen_popout()
-          corner = open_menu("upstairs")
+          corner = open_menu("web")
           machine.screenshot("port-menu")
           machine.succeed("rm -f /tmp/opened")
-          # After Rename and New tab.
-          click_item(corner, 2)
+          # After Rename.
+          click_item(corner, 1)
           machine.wait_until_succeeds("test -s /tmp/opened", timeout=20 * SLOW)
           assert machine.succeed("cat /tmp/opened").strip() == "http://localhost:7000/"
           assert machine.succeed("curl -sS --max-time 5 http://localhost:7000/index.html").strip() == "from-the-attic"
@@ -451,6 +453,64 @@ pkgs.testers.runNixOSTest {
           click_footer(1, button=1, expanded=2)
           wait_for(lambda: hosts() == {}, "the host to go")
           machine.succeed("as-user systemctl --user stop attic")
+
+      def launcher():
+          return layer_of("dms:spotlight")
+
+      def open_launcher():
+          """The launcher in Rex mode, as a key would open it."""
+          point(*AWAY)
+          wait_for(lambda: popout() is None, "the popout to close")
+          machine.succeed("as-user dms ipc call spotlight openQuery 'rx '")
+          wait_for(launcher, "the launcher")
+          time.sleep(2)
+
+      def type_in_launcher(text):
+          machine.send_chars(text)
+          # Its search's debounce.
+          time.sleep(2)
+
+      def enter():
+          machine.send_key("ret")
+          time.sleep(2)
+
+      with subtest("the launcher's Rex mode shows a tab, and makes, renames and kills a session"):
+          rextile("hide agent")
+          wait_for(lambda: not tab("agent")["shown"], "the tab to hide")
+          open_launcher()
+          machine.screenshot("launcher")
+          # Its tab first.
+          type_in_launcher("agent")
+          enter()
+          wait_for(lambda: tab("agent")["shown"], "the tab the launcher showed")
+
+          # Input after a colon.
+          open_launcher()
+          type_in_launcher("new session : scratch")
+          machine.screenshot("launcher-input")
+          enter()
+          wait_for(lambda: "scratch" in sessions(), "the session named in the launcher")
+
+          # A rename asks for the name, starting from the old one.
+          open_launcher()
+          type_in_launcher("rename scratch")
+          enter()
+          wait_for(launcher, "the launcher to ask for the name")
+          machine.screenshot("launcher-rename")
+          type_in_launcher("pad")
+          enter()
+          wait_for(lambda: "scratchpad" in sessions(), "the session's new name")
+
+          # A kill asks first.
+          open_launcher()
+          type_in_launcher("kill scratchpad")
+          enter()
+          wait_for(launcher, "the launcher to ask")
+          machine.screenshot("launcher-confirm")
+          assert "scratchpad" in sessions(), "killed without asking"
+          enter()
+          wait_for(lambda: "scratchpad" not in sessions(), "the session to go")
+          wait_for(lambda: launcher() is None, "the launcher to close")
 
       with subtest("the widget's IPC toggles the popout, for a key"):
           point(*AWAY)
@@ -492,7 +552,7 @@ pkgs.testers.runNixOSTest {
           wait_for(lambda: overview()["current"]["session"] == "quiet", "the clicked session")
 
       journal = machine.succeed("as-user journalctl --user -u shell -o cat")
-      ours = [line for line in journal.splitlines() if "plugins/rextile" in line or "SessionRow" in line or "RowMenu" in line]
+      ours = [line for line in journal.splitlines() if any(name in line for name in ["plugins/rextile", "SessionRow", "RowMenu", "Launcher.qml"])]
       assert not ours, ours
     '';
 }

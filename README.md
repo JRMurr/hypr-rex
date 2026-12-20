@@ -9,6 +9,8 @@ Rex terminal blocks as Ghostty windows tiled by Hyprland, one special workspace 
 | `rextile daemon` | Keeps the windows in step with Rex; the other commands talk to it |
 | `rextile ls [--json]` | Lists sessions and tabs |
 | `rextile watch` | Prints what `ls --json` gives, now and at each change, a line each |
+| `rextile events` | Prints each change, such as a tab coming to need you, a JSON line each |
+| `rextile actions [--json]` | Lists what can be done, and to what, as `rextile` commands |
 | `rextile show/hide/toggle <target>` | A session by label or ID (its active tab), or a tab by ID |
 | `rextile toggle` | Toggles the tab shown last, also after a reboot; fails if it is gone |
 | `rextile new [label] [--host H]` | Creates a session with one shell, on host `H` if given, and shows it |
@@ -17,7 +19,7 @@ Rex terminal blocks as Ghostty windows tiled by Hyprland, one special workspace 
 | `rextile close-tab <tab>` | Closes a tab by ID, ending its programs |
 | `rextile rename <target> [label]` | Renames a session, or a tab by ID; without a label, back to Rex's own |
 | `rextile split [left\|right\|up\|down]` | Opens a shell beside the focused pane, right by default |
-| `rextile menu` | Picks a session or tab in rofi, or an action: new session or tab, rename, close tab, kill, open a pane's port here, stop a forward, add or remove a host |
+| `rextile menu` | Picks a session or tab in rofi, or one of `rextile actions` |
 
 ## Config
 
@@ -29,6 +31,8 @@ terminal = "ghostty"
 # dmenu-style picker run through sh -c; the prompt is in $REXTILE_PROMPT.
 menu = 'rofi -dmenu -i -p "$REXTILE_PROMPT"'
 rex = "rex"  # forwards ports and copies files for `rex open`
+# Run through sh -c at each event: its JSON on stdin, its name in $REXTILE_EVENT.
+hook = '~/.local/bin/rextile-hook'
 ```
 
 ## Other hosts
@@ -63,30 +67,6 @@ services.rextile = {
 };
 ```
 
-## Sidebar
-
-`share/rextile/sidebar` in the package is a [Quickshell](https://quickshell.org) bar, docked on the
-left edge: every session, its tabs, and what their programs report (OSC 7501, which agents such as
-Claude Code send). With other hosts, sessions go under a header per server, and a disconnected
-server's rows fade. Click a session or a tab to show it. Toggled off, it gives its space
-back, and resting the pointer on the edge peeks at it.
-
-Both Nix modules run it:
-
-```nix
-services.rextile.sidebar = {
-  enable = true;
-  monitor = "DP-2"; # the first one by default, and while this one is gone
-};
-```
-
-`config.services.rextile.sidebar.toggle` is the command to bind, say to `SUPER + B`. Without Nix:
-
-```sh
-REXTILE_SIDEBAR_MONITOR=DP-2 quickshell -p "$rextile/share/rextile/sidebar"
-quickshell ipc -p "$rextile/share/rextile/sidebar" call sidebar toggle
-```
-
 ## DankMaterialShell
 
 `share/rextile/dms` in the package is a [DankMaterialShell](https://github.com/duxlabs-dev/dux-shell)
@@ -111,7 +91,14 @@ programs.dank-material-shell = {
 `dms ipc call widget toggle rextile` opens or closes the popout, to bind to a key. To pick a tab
 when the last one is gone, bind `rextile toggle || dms ipc call widget toggle rextile`.
 
+It also adds a launcher mode: type `rx` in DMS's launcher, or bind
+`dms ipc call spotlight openQuery "rx "`. It lists `rextile actions`, tabs to show first; words
+filter, and text after a `:` is the input, as in `rx new session : notes` or
+`rx add host : studio studio.tail1234.ts.net`. What ends programs asks first: Enter again.
+
 ## Other bars and shells
+
+[docs/ipc.md](docs/ipc.md) describes the state, the actions and the events in full.
 
 `rextile watch` prints a JSON line at each change. Its `overview` is ready to draw:
 

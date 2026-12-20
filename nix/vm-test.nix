@@ -87,11 +87,11 @@ pkgs.testers.runNixOSTest {
 
       services.rextile = {
         enable = true;
-        sidebar.enable = true;
         settings = {
           server = rexSocket;
           # Room for Ghostty under QEMU without KVM; see SLOW.
           spawn_timeout_secs = 300;
+          hook = "line=$(cat); echo \"$REXTILE_EVENT $line\" >> /tmp/hook.log";
         };
       };
 
@@ -177,11 +177,6 @@ pkgs.testers.runNixOSTest {
           return monitors[0]["specialWorkspace"]["name"]
 
       start_session()
-
-      # The sidebar starts with the session. Stopped until its own tests: the others measure
-      # windows across the whole monitor.
-      machine.wait_until_succeeds("as-user systemctl --user is-active rextile-sidebar", timeout=30 * SLOW)
-      machine.succeed("as-user systemctl --user stop rextile-sidebar")
 
       # Without HYPRLAND_INSTANCE_SIGNATURE in the systemd environment, as when the
       # session target is reached before Hyprland's environment is imported: the daemon
@@ -505,66 +500,42 @@ pkgs.testers.runNixOSTest {
           wait_for(lambda: streamed("streamed") is None, "the session to go")
           wait_panes(0)
 
-      TOGGLE_SIDEBAR = "as-user ${nodes.machine.services.rextile.sidebar.toggle}"
-      # Its Theme.qml's sizes.
-      SIDEBAR_WIDTH, EDGE_WIDTH, PADDING, SESSION_HEIGHT, TAB_HEIGHT = 260, 6, 8, 30, 26
+      with subtest("events and the hook tell of sessions, what programs report, and shown tabs"):
+          machine.succeed(
+              "as-user systemd-run --user --unit=events sh -c 'exec rextile events > /tmp/events.log'"
+          )
 
-      def sidebar():
-          """The sidebar's width, and the width it reserves."""
-          layers = json.loads(machine.succeed("as-user hyprctl layers -j"))
-          widths = [
-              layer["w"]
-              for monitor in layers.values()
-              for level in monitor["levels"].values()
-              for layer in level
-              if layer["namespace"] == "rextile-sidebar"
-          ]
-          reserved = json.loads(machine.succeed("as-user hyprctl monitors -j"))[0]["reserved"]
-          return (widths[0] if widths else None, reserved[0])
+          def streamed_events():
+              lines = machine.succeed("cat /tmp/events.log").split("\n")[:-1]
+              return [json.loads(line) for line in lines]
 
-      with subtest("the sidebar docks, and a click on a tab shows it"):
-          rex("new aside")
-          machine.wait_until_succeeds("as-user rextile ls | grep -q aside", timeout=10 * SLOW)
-          rex(f"send -b {tab('aside')['blocks'][0]} --submit 'sh ${./vm/report-blocked.sh}'")
-          machine.succeed("as-user systemctl --user start rextile-sidebar")
-          wait_for(lambda: sidebar() == (SIDEBAR_WIDTH, SIDEBAR_WIDTH), "the docked sidebar", 30)
-          wait_for(lambda: tab("aside")["status"]["state"] == "blocked", "the report")
+          def hooked():
+              lines = machine.succeed("touch /tmp/hook.log; cat /tmp/hook.log").split("\n")[:-1]
+              return [(name, json.loads(line)) for name, line in (l.split(" ", 1) for l in lines)]
 
-          y = PADDING
-          for session in json.loads(rextile("ls --json"))["sessions"]:
-              y += SESSION_HEIGHT
-              if session["label"] == "aside":
-                  break
-              y += TAB_HEIGHT * len(session["windows"])
-          point(SIDEBAR_WIDTH // 2, y + TAB_HEIGHT // 2)
-          time.sleep(1)
-          machine.screenshot("sidebar")
-          machine.send_monitor_command(f"mouse_button {QEMU_LEFT_BUTTON}")
-          machine.send_monitor_command("mouse_button 0")
-          wait_for(lambda: tab("aside")["shown"], "the clicked tab")
-          wait_panes(1)
-          x, _, width, _ = geometry()[tab("aside")["blocks"][0]]
-          assert x >= SIDEBAR_WIDTH and x + width <= MONITOR_WIDTH, (x, width)
-          machine.screenshot("sidebar-shown")
+          def told(events, name, **fields):
+              return any(
+                  e["event"] == name and all(e.get(k) == v for k, v in fields.items()) for e in events
+              )
 
-      with subtest("hidden, the sidebar gives its space back and peeks at the edge"):
-          point(MONITOR_WIDTH // 2, 400)
-          machine.succeed(TOGGLE_SIDEBAR)
-          wait_for(lambda: sidebar() == (EDGE_WIDTH, 0), "the sidebar to hide")
+          rex("new evented")
+          wait_for(lambda: told([e for _, e in hooked()], "session_created", session="evented"), "the hook")
+          assert all(name == e["event"] for name, e in hooked()), hooked()
 
-          point(1, 400)
-          wait_for(lambda: sidebar() == (SIDEBAR_WIDTH, 0), "the sidebar to peek")
-          point(MONITOR_WIDTH // 2, 400)
-          wait_for(lambda: sidebar() == (EDGE_WIDTH, 0), "the sidebar to hide again")
+          evented = next(s for s in json.loads(rextile("ls --json"))["sessions"] if s["label"] == "evented")
+          agent = evented["windows"][0]["blocks"][0]["block_id"]
+          rex(f"send -b {agent} --submit 'sh ${./vm/report-done.sh}'")
+          wait_for(lambda: told(streamed_events(), "notice", session="evented", level="working"), "working")
+          wait_for(lambda: told(streamed_events(), "notice", session="evented", level="done"), "done")
+          assert told([e for _, e in hooked()], "notice", level="done"), hooked()
 
-          machine.succeed(TOGGLE_SIDEBAR)
-          wait_for(lambda: sidebar() == (SIDEBAR_WIDTH, SIDEBAR_WIDTH), "the sidebar to dock")
+          rextile("show evented")
+          wait_for(lambda: told(streamed_events(), "tab_shown", session="evented"), "the tab shown")
 
-          journal = machine.succeed("as-user journalctl --user -u rextile-sidebar -o cat")
-          assert "WARN scene" not in journal and "ERROR" not in journal, journal
-          machine.succeed("as-user systemctl --user stop rextile-sidebar")
-          rex("kill aside")
+          rex("kill evented")
+          wait_for(lambda: told(streamed_events(), "session_closed", session="evented"), "the session to go")
           wait_panes(0)
+          machine.succeed("as-user systemctl --user stop events")
 
       with subtest("renames sessions and tabs, and closes tabs"):
           rex("new before")
@@ -609,13 +580,13 @@ pkgs.testers.runNixOSTest {
           menu("New tab", "menu-tabs")
           wait_panes(2)
           first = json.loads(rextile("ls --json"))
-          first = next(s for s in first["sessions"] if s["label"] == "menu-tabs")["windows"][0]["label"]
-          menu("Rename", "menu-tabs", first, "first")
+          first = next(s for s in first["sessions"] if s["label"] == "menu-tabs")["windows"][0]["name"]
+          menu("Rename", f"{first} · menu-tabs", "first")
           assert tab("menu-tabs")["label"] == "first", tab("menu-tabs")
-          menu("Rename", "menu-tabs", "whole session", "menu-renamed")
-          menu("Close tab", "menu-renamed", "first", "No")
+          menu("Rename", "menu-tabs", "menu-renamed")
+          menu("Close tab", "first · menu-renamed", "No")
           assert tab("menu-renamed")["label"] == "first"
-          menu("Close tab", "menu-renamed", "first", "Yes")
+          menu("Close tab", "first · menu-renamed", "Yes")
           wait_panes(1)
           assert tab("menu-renamed")["label"] != "first", tab("menu-renamed")
           rextile("kill menu-renamed")
@@ -709,38 +680,17 @@ pkgs.testers.runNixOSTest {
           assert not refused, refused
           rex("kill typed")
 
-      def sidebar_rows():
-          """The rows it shows; none while it starts."""
-          status, rows = machine.execute(TOGGLE_SIDEBAR.removesuffix(" toggle") + " rows")
-          return json.loads(rows) if status == 0 else []
-
-      def sidebar_row(name, kind="session"):
-          return next((r for r in sidebar_rows() if r["name"] == name and r["kind"] == kind), None)
-
-      def sidebar_groups():
-          """The host header each session row is under."""
-          groups, header = {}, None
-          for row in sidebar_rows():
-              if row["kind"] == "host":
-                  header = row["name"]
-              elif row["kind"] == "session":
-                  groups[row["name"]] = header
-          return groups
-
       with subtest("a Rex restart keeps the daemon and its windows, and the panes come back"):
           rex("new survivor")
           machine.wait_until_succeeds("as-user rextile ls | grep -q survivor", timeout=10 * SLOW)
           rextile("show survivor")
           block = tab("survivor")["blocks"][0]
           wait_for(lambda: block in our_clients("address"), "the pane", 30)
-          machine.succeed("as-user systemctl --user start rextile-sidebar")
-          wait_for(lambda: sidebar_row("survivor") is not None, "the sidebar", 30)
           windows, daemon = our_clients("address"), daemon_pid()
 
           machine.succeed("as-user systemctl --user stop rex-server")
           wait_for(lambda: our_clients("title")[block].startswith(DISCONNECTED), "the pane to show it's disconnected")
           wait_for(lambda: not connected(), "the daemon to notice")
-          wait_for(lambda: sidebar_row("survivor")["away"], "the sidebar to show Rex away")
           assert "survivor" in rextile("ls")
           assert our_clients("address") == windows, (our_clients("address"), windows)
           # Typed while away: dropped, not held for whatever runs once Rex is back.
@@ -752,8 +702,6 @@ pkgs.testers.runNixOSTest {
           wait_for(lambda: not our_clients("title")[block].startswith(DISCONNECTED), "the pane to reconnect", 30)
           assert our_clients("address") == windows, (our_clients("address"), windows)
           assert daemon_pid() == daemon, (daemon_pid(), daemon)
-          wait_for(lambda: not sidebar_row("survivor")["away"], "the sidebar to show Rex back")
-          machine.succeed("as-user systemctl --user stop rextile-sidebar")
           # It claimed its block again, so its size applies.
           size = rex_call("com.superlogical.terminal.size", {
               "session_id": session_id("survivor"), "block_id": block, "args": {},
@@ -826,23 +774,9 @@ pkgs.testers.runNixOSTest {
           size = json.loads(attic(f"api call com.superlogical.terminal.size '{json.dumps({'session_id': listed('upstairs')['session_id'], 'block_id': block, 'args': {}})}'"))
           assert size.get("owner"), size
 
-          rex("new nearby")
-          machine.succeed("as-user systemctl --user start rextile-sidebar")
-          wait_for(lambda: sidebar_row("upstairs") is not None, "the sidebar", 30)
-          groups = sidebar_groups()
-          assert groups["upstairs"] == "attic" and groups["nearby"] == "local", sidebar_rows()
-          assert not sidebar_row("attic", "host")["away"], sidebar_rows()
-          assert not sidebar_row("upstairs")["away"], sidebar_rows()
-
           machine.succeed("as-user systemctl --user stop attic")
           wait_for(lambda: our_clients("title")[block].startswith(DISCONNECTED), "the host's pane to show it's disconnected")
           wait_for(lambda: hosts() == {"attic": False}, "the daemon to notice")
-          wait_for(lambda: sidebar_row("attic", "host")["away"], "the sidebar to show the host away")
-          assert sidebar_row("attic", "host")["status"]["word"] == "Disconnected", sidebar_rows()
-          assert sidebar_row("upstairs")["away"], sidebar_rows()
-          assert not sidebar_row("nearby")["away"], sidebar_rows()
-          assert not sidebar_row("local", "host")["away"], sidebar_rows()
-          machine.screenshot("sidebar-host-away")
           assert connected(), "the local server is still there"
           machine.wait_until_succeeds("as-user journalctl --user -u rextile -o cat | grep -q \"can't reach attic\"", timeout=10 * SLOW)
 
@@ -856,9 +790,6 @@ pkgs.testers.runNixOSTest {
           wait_for(lambda: hosts() == {"attic": True}, "the host to reconnect", 30)
           wait_for(lambda: not our_clients("title")[block].startswith(DISCONNECTED), "the host's pane to reconnect", 30)
           assert our_clients("address").get(block) == window, our_clients("address")
-          wait_for(lambda: not sidebar_row("upstairs")["away"], "the sidebar to show the host back")
-          machine.succeed("as-user systemctl --user stop rextile-sidebar")
-          rex("kill nearby")
 
           rex_call("hosts.remove", {"id": host["id"]})
           wait_for(lambda: block not in our_clients("address"), "the removed host's pane to close")

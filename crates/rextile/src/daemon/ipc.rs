@@ -19,6 +19,8 @@ pub enum Request {
     Ls,
     /// What `ls` gives, now and at each change, as bare lines instead of a reply.
     Subscribe,
+    /// Each event from now on, as bare lines.
+    Events,
     Show(String),
     Hide(String),
     /// Without a target, the last shown tab.
@@ -36,6 +38,8 @@ pub enum Request {
     Open(Open),
     /// The ports every pane's programs listen on.
     Ports,
+    /// What can be done, and to what.
+    Actions,
     /// The forwards the daemon keeps.
     Forwards,
     /// Stop the forward to this machine's port.
@@ -100,16 +104,6 @@ pub struct ListedPort {
     pub program: Option<String>,
 }
 
-/// A forward the daemon keeps, as `Forwards` lists it.
-#[derive(Debug, Deserialize, Serialize)]
-pub struct ListedForward {
-    /// The port on this machine.
-    pub local: u16,
-    /// The host it leads to, by label.
-    pub host: String,
-    pub port: u16,
-}
-
 /// A port that a program listens on.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Listener {
@@ -158,8 +152,9 @@ async fn open(request: &Request) -> Result<(Lines<BufReader<OwnedReadHalf>>, Own
 }
 
 /// Print the daemon's state now and at each change, a JSON line each, until it stops.
-pub async fn watch() -> Result<()> {
-    let (mut states, _write) = open(&Request::Subscribe).await?;
+/// Print each line the daemon sends for `request`, until it stops.
+pub async fn follow(request: &Request) -> Result<()> {
+    let (mut states, _write) = open(request).await?;
     while let Some(state) = states.next_line().await? {
         writeln!(std::io::stdout(), "{state}")?;
     }

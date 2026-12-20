@@ -24,6 +24,9 @@ pub struct Config {
     pub menu: String,
     /// Seconds a pane window may take to open before the daemon spawns it again.
     pub spawn_timeout_secs: u64,
+    /// Run through `sh -c` at each event, given it as JSON on stdin and its name in
+    /// `$REXTILE_EVENT`.
+    pub hook: Option<String>,
 }
 
 impl Default for Config {
@@ -34,6 +37,7 @@ impl Default for Config {
             rex: DEFAULT_REX.into(),
             menu: DEFAULT_MENU.into(),
             spawn_timeout_secs: DEFAULT_SPAWN_TIMEOUT_SECS,
+            hook: None,
         }
     }
 }
@@ -81,6 +85,7 @@ mod tests {
                 rex: DEFAULT_REX.into(),
                 menu: DEFAULT_MENU.into(),
                 spawn_timeout_secs: DEFAULT_SPAWN_TIMEOUT_SECS,
+                hook: None,
             }
         );
     }

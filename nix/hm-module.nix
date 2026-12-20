@@ -1,4 +1,4 @@
-# Home-manager module: the rextile daemon and sidebar as systemd user services in Hyprland's
+# Home-manager module: the rextile daemon as a systemd user service in Hyprland's
 # session, and the config file the daemon and the CLI share.
 { self }:
 {
@@ -23,7 +23,7 @@ in
     target = lib.mkOption {
       type = lib.types.str;
       default = "hyprland-session.target";
-      description = "The systemd user target that starts the daemon and the sidebar.";
+      description = "The systemd user target that starts the daemon.";
     };
   };
 
@@ -41,21 +41,6 @@ in
       };
       Service = {
         ExecStart = "${lib.getExe' cfg.package "rextile"} daemon";
-        Restart = "on-failure";
-        RestartSec = 2;
-      };
-      Install.WantedBy = [ cfg.target ];
-    };
-
-    systemd.user.services.rextile-sidebar = lib.mkIf cfg.sidebar.enable {
-      Unit = {
-        Description = "Sidebar of Rex sessions and tabs";
-        PartOf = [ cfg.target ];
-        After = [ cfg.target ];
-      };
-      Service = {
-        ExecStart = shared.sidebar.command;
-        Environment = lib.mapAttrsToList (name: value: "${name}=${value}") shared.sidebar.environment;
         Restart = "on-failure";
         RestartSec = 2;
       };

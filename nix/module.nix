@@ -1,4 +1,4 @@
-# NixOS module: the rextile daemon and sidebar as systemd user services in the graphical session.
+# NixOS module: the rextile daemon as a systemd user service in the graphical session.
 { self }:
 {
   config,
@@ -32,19 +32,6 @@ in
       enableDefaultPath = false;
       serviceConfig = {
         ExecStart = "${cfg.package}/bin/rextile daemon --config ${shared.configFile}";
-        Restart = "on-failure";
-        RestartSec = 2;
-      };
-    };
-
-    systemd.user.services.rextile-sidebar = lib.mkIf cfg.sidebar.enable {
-      description = "Sidebar of Rex sessions and tabs";
-      partOf = [ "graphical-session.target" ];
-      after = [ "graphical-session.target" ];
-      wantedBy = [ "graphical-session.target" ];
-      inherit (shared.sidebar) environment;
-      serviceConfig = {
-        ExecStart = shared.sidebar.command;
         Restart = "on-failure";
         RestartSec = 2;
       };

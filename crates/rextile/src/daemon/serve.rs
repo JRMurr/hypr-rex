@@ -7,15 +7,14 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 
 use super::Daemon;
 use super::arrange::{AFTER, BEFORE, direction_name};
 use super::ipc::{NewSession, Rename, Reply, Request, Side};
+use crate::actions;
 use crate::hypr;
-use crate::listing::{BlockEntry, HostEntry, Listing, Notice, SessionEntry, TabEntry, tab_name};
 use crate::model::{Direction, LOCAL, Session, Window, class_block, workspace};
-use crate::status::Status;
 
 const SHELL_FLAVOR: &str = "com.superlogical.terminal.shell";
 /// How long a CLI client may take to send its request.
@@ -75,6 +74,28 @@ async fn stream_state(
     }
 }
 
+/// Write each event, until the client leaves. A slow one misses what it fell behind by.
+async fn stream_events(
+    mut events: broadcast::Receiver<String>,
+    mut requests: Lines<BufReader<OwnedReadHalf>>,
+    mut client: OwnedWriteHalf,
+) {
+    loop {
+        let event = tokio::select! {
+            event = events.recv() => event,
+            _ = requests.next_line() => return,
+        };
+        let line = match event {
+            Ok(line) => line + "\n",
+            Err(broadcast::error::RecvError::Lagged(_)) => continue,
+            Err(broadcast::error::RecvError::Closed) => return,
+        };
+        if client.write_all(line.as_bytes()).await.is_err() {
+            return;
+        }
+    }
+}
+
 impl Daemon {
     pub(super) async fn serve(&mut self, stream: UnixStream) -> Result<()> {
         let (read, mut write) = stream.into_split();
@@ -87,6 +108,10 @@ impl Daemon {
         let reply = match serde_json::from_str::<Request>(&line) {
             Ok(Request::Subscribe) => {
                 tokio::spawn(stream_state(self.state.subscribe(), lines, write));
+                return Ok(());
+            }
+            Ok(Request::Events) => {
+                tokio::spawn(stream_events(self.events.subscribe(), lines, write));
                 return Ok(());
             }
             // Forwarding and copying take a while: the daemon goes on meanwhile.
@@ -110,7 +135,7 @@ impl Daemon {
                 self.look().await?;
                 Ok(self.list())
             }
-            Request::Subscribe => unreachable!("serve streams the state"),
+            Request::Subscribe | Request::Events => unreachable!("serve streams the state"),
             Request::Show(target) => self.set(Some(&target), Visibility::Shown).await,
             Request::Hide(target) => self.set(Some(&target), Visibility::Hidden).await,
             Request::Toggle(target) => self.set(target.as_deref(), Visibility::Flipped).await,
@@ -123,6 +148,10 @@ impl Daemon {
             Request::Close => self.close().await,
             Request::Open(_) => unreachable!("serve opens it apart"),
             Request::Ports => Ok(json!(self.ports().await)),
+            Request::Actions => {
+                let ports = self.ports().await;
+                Ok(json!(actions::of(&self.listing(), &ports)))
+            }
             Request::Forwards => Ok(json!(self.listed_forwards())),
             Request::AddHost(host) => {
                 let host = json!({"host": {"label": host.label, "endpoints": host.endpoints}});
@@ -347,68 +376,6 @@ impl Daemon {
             .values()
             .flat_map(|s| s.windows.iter().map(move |w| (s, w)))
             .find(|(s, w)| workspace(&s.id, &w.id) == name)
-    }
-
-    /// Every session, its tabs and their blocks: what `ls` and `watch` give.
-    pub(super) fn list(&self) -> Value {
-        let sessions = self.sessions.values().map(|s| self.list_session(s));
-        let hosts = self.hosts.hosts.values().filter_map(|host| {
-            Some(HostEntry {
-                label: host.label.clone()?,
-                connected: host.control.is_some(),
-            })
-        });
-        let listing = Listing::new(
-            self.rex(LOCAL).is_ok(),
-            hosts.collect(),
-            sessions.collect(),
-            self.last.get(),
-        );
-        json!(listing)
-    }
-
-    fn list_session(&self, session: &Session) -> SessionEntry {
-        // Where its programs run: the server holding it, or the one host it relays to.
-        let relayed = session.runs_on().filter(|_| session.host == LOCAL);
-        let host = relayed.unwrap_or(&session.host);
-        let windows = session.windows.iter().map(|w| self.list_tab(session, w));
-        SessionEntry {
-            session_id: session.id.clone(),
-            label: session.label.clone(),
-            host: self.hosts.hosts.get(host).and_then(|h| h.label.clone()),
-            relayed: relayed.is_some(),
-            windows: windows.collect(),
-        }
-    }
-
-    fn list_tab(&self, session: &Session, window: &Window) -> TabEntry {
-        let workspace = workspace(&session.id, &window.id);
-        let blocks: Vec<BlockEntry> = window.blocks.iter().map(|id| self.list_block(id)).collect();
-        let status = Status::of(blocks.iter().flat_map(|b| &b.records));
-        let mut reports = window.blocks.iter().filter_map(|id| self.reports.get(id));
-        let unseen_done = reports.any(|r| r.unseen_done);
-        TabEntry {
-            window_id: window.id.clone(),
-            label: window.label.clone(),
-            name: tab_name(&window.label, &blocks),
-            notice: Notice::of(status, unseen_done, &blocks),
-            blocks,
-            status,
-            active: session.active_window.as_ref() == Some(&window.id),
-            opened: self.opened.contains(&workspace),
-            shown: self.shown.contains(&workspace),
-            unseen_done,
-            workspace,
-        }
-    }
-
-    fn list_block(&self, id: &str) -> BlockEntry {
-        let reports = self.reports.get(id).cloned().unwrap_or_default();
-        BlockEntry {
-            block_id: id.into(),
-            title: reports.title,
-            records: reports.records.into_values().collect(),
-        }
     }
 }
 

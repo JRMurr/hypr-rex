@@ -1,63 +1,40 @@
 import QtQuick
 import qs.Widgets
 
-// A row's right-click menu. What ends programs asks first.
+// A row's right-click menu: the actions on its target. What ends programs asks first.
 DContextMenu {
     id: menu
 
     property var entry: ({})
-    property bool confirming: false
-    // Every pane's listening ports, as `rextile ports --json` gives them.
-    property var ports: []
-    // A `rextile` subcommand for the row's target.
-    signal picked(string command)
-    signal renameRequested
-    // One of `ports`, to open here.
-    signal portRequested(var port)
+    // `rextile actions --json`'s.
+    property var actions: []
+    // The action being asked about.
+    property var confirming: null
+    signal picked(var action)
 
-    readonly property bool isTab: entry.kind === "tab"
-    readonly property string ending: isTab ? "Close tab" : "Kill session"
-    readonly property var ownPorts: ports.filter(port => (isTab ? port.tab_id : port.session_id) === entry.target)
+    // A left click does it.
+    readonly property string showId: "show"
+    readonly property var own: actions.filter(a => a.target === entry.target && a.id !== showId)
+    // What ends programs last.
+    readonly property var ordered: [...own.filter(a => !a.confirm), ...own.filter(a => a.confirm)]
 
-    readonly property var actions: [...head, ...portItems, endItem]
-    readonly property var portItems: ownPorts.map(port => ({
+    readonly property var items: ordered.map(action => ({
                 type: "item",
-                icon: "open_in_browser",
-                text: `Open :${port.listener.port}${port.program ? " · " + port.program : ""}`,
-                action: () => menu.portRequested(port)
+                icon: action.icon,
+                text: (action.detail ? `${action.label} ${action.detail}` : action.label) + (action.confirm ? "…" : ""),
+                isDestructive: !!action.confirm,
+                keepOpen: !!action.confirm,
+                // Later: it replaces the item being clicked.
+                action: () => action.confirm ? Qt.callLater(() => menu.confirming = action) : menu.picked(action)
             }))
-    readonly property var head: [
-        {
-            type: "item",
-            icon: "edit",
-            text: "Rename",
-            action: () => menu.renameRequested()
-        },
-        {
-            type: "item",
-            icon: "add",
-            text: "New tab",
-            hidden: isTab,
-            action: () => menu.picked("new-tab")
-        }
-    ]
-    readonly property var endItem: ({
-            type: "item",
-            icon: "close",
-            text: `${ending}…`,
-            isDestructive: true,
-            keepOpen: true,
-            // Later: it replaces the item being clicked.
-            action: () => Qt.callLater(() => menu.confirming = true)
-        })
     // Shorter than the actions, so that a double click doesn't confirm.
     readonly property var confirmation: [
         {
             type: "item",
-            icon: "close",
-            text: `${ending} “${entry.name}”`,
+            icon: confirming?.icon ?? "",
+            text: confirming?.confirm ?? "",
             isDestructive: true,
-            action: () => menu.picked(menu.isTab ? "close-tab" : "kill")
+            action: () => menu.picked(menu.confirming)
         },
         {
             type: "item",
@@ -67,11 +44,11 @@ DContextMenu {
     ]
 
     layerNamespace: "rextile:menu"
-    menuItems: confirming ? confirmation : actions
+    menuItems: confirming ? confirmation : items
 
     function openFor(row, screen, x, y) {
         entry = row;
-        confirming = false;
+        confirming = null;
         open(screen, x, y, false);
     }
 }

@@ -1,5 +1,7 @@
+mod actions;
 mod config;
 mod daemon;
+mod events;
 mod hypr;
 mod input;
 mod listing;
@@ -20,6 +22,7 @@ use clap::{Parser, Subcommand};
 
 use config::Config;
 use daemon::ipc::{self, NewHost, NewSession, Open, Rename, Request, Side};
+use listing::ForwardEntry;
 use rex::{Server, control::Block};
 
 /// Rex blocks as Hyprland windows.
@@ -49,6 +52,8 @@ enum Command {
     },
     /// Print what `ls --json` gives, now and at each change, a line each.
     Watch,
+    /// Print each event from now on, such as a tab coming to need you, a JSON line each.
+    Events,
     /// Show a session's active tab, or a tab by ID.
     Show { target: String },
     /// Hide a session's active tab, or a tab by ID.
@@ -91,6 +96,11 @@ enum Command {
         #[arg(long)]
         block: String,
         url: String,
+    },
+    /// List what can be done, and to what, as `rextile` commands.
+    Actions {
+        #[arg(long)]
+        json: bool,
     },
     /// List the forwards the daemon keeps.
     Forwards {
@@ -136,7 +146,11 @@ async fn main() {
 async fn run(cli: Cli) -> Result<()> {
     let request = match cli.command {
         Command::Ls { json } => return print_list(ipc::send(&Request::Ls).await?, json),
-        Command::Watch => return ipc::watch().await,
+        Command::Actions { json } => {
+            return print_actions(ipc::send(&Request::Actions).await?, json);
+        }
+        Command::Watch => return ipc::follow(&Request::Subscribe).await,
+        Command::Events => return ipc::follow(&Request::Events).await,
         Command::Show { target } => Request::Show(target),
         Command::Hide { target } => Request::Hide(target),
         Command::Toggle { target } => Request::Toggle(target),
@@ -188,7 +202,7 @@ async fn run(cli: Cli) -> Result<()> {
                 exe: std::env::current_exe()?,
                 spawn_timeout: Duration::from_secs(config.spawn_timeout_secs),
             };
-            return daemon::run(endpoint, launcher).await;
+            return daemon::run(endpoint, launcher, config.hook).await;
         }
     };
     ipc::send(&request).await.map(drop)
@@ -220,12 +234,33 @@ fn print_ports(ports: serde_json::Value, json: bool) -> Result<()> {
     Ok(())
 }
 
+fn print_actions(actions: serde_json::Value, json: bool) -> Result<()> {
+    if json {
+        println!("{actions}");
+        return Ok(());
+    }
+    let actions: Vec<actions::Action> = serde_json::from_value(actions)?;
+    for action in actions {
+        let detail = action.detail.map(|d| format!(" {d}")).unwrap_or_default();
+        let subject = action
+            .subject
+            .map(|s| format!(" · {s}"))
+            .unwrap_or_default();
+        println!(
+            "{}{detail}{subject}  rextile {}",
+            action.label,
+            action.command.join(" ")
+        );
+    }
+    Ok(())
+}
+
 fn print_forwards(forwards: serde_json::Value, json: bool) -> Result<()> {
     if json {
         println!("{forwards}");
         return Ok(());
     }
-    let forwards: Vec<ipc::ListedForward> = serde_json::from_value(forwards)?;
+    let forwards: Vec<ForwardEntry> = serde_json::from_value(forwards)?;
     for forward in forwards {
         println!(
             "localhost:{}  →  {} on {}",

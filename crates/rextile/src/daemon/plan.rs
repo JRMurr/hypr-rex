@@ -1,13 +1,21 @@
-//! What the daemon asks of Hyprland so that its windows match Rex's blocks. Pure: the daemon
-//! gathers the state and runs the actions.
+//! What the daemon asks of the window manager so that its windows match Rex's blocks. Pure: the
+//! daemon gathers the state and runs the actions.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::hypr::{Client, special};
 use crate::model::{Session, class_block, workspace};
 
 /// Workspaces this client names start with it; see [`workspace`].
-const WORKSPACE_PREFIX: &str = "special:rex-";
+const WORKSPACE_PREFIX: &str = "rex-";
+
+/// A window, as the planner sees it.
+#[derive(Clone, Debug)]
+pub struct Placed {
+    pub address: String,
+    pub class: String,
+    /// The hidden workspace it sits in, by name; `None` on one the user sees as usual.
+    pub hidden: Option<String>,
+}
 
 /// Whether every host's sessions have been read since the daemon started.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -21,7 +29,7 @@ pub enum Known {
 pub struct World<'a> {
     pub sessions: &'a [Session],
     pub known: Known,
-    pub clients: &'a [Client],
+    pub windows: &'a [Placed],
     /// Workspaces shown at least once, which therefore hold their blocks' windows.
     pub opened: &'a BTreeSet<String>,
     /// Blocks whose window was asked for and has not opened yet.
@@ -59,11 +67,11 @@ pub fn plan(world: &World) -> Vec<Action> {
 
     let mut actions = Vec::new();
     let mut seen = BTreeSet::new();
-    for client in world.clients {
-        let Some(block) = class_block(&client.class) else {
+    for window in world.windows {
+        let Some(block) = class_block(&window.class) else {
             continue;
         };
-        let address = client.address.clone();
+        let address = window.address.clone();
 
         let Some((_, home)) = homes.get(&block) else {
             if world.known == Known::All {
@@ -73,8 +81,11 @@ pub fn plan(world: &World) -> Vec<Action> {
         };
 
         // A window the user moved out of our workspaces is theirs to place.
-        let current = &client.workspace.name;
-        let misplaced = current.starts_with(WORKSPACE_PREFIX) && *current != special(home);
+        let ours = window
+            .hidden
+            .as_ref()
+            .filter(|w| w.starts_with(WORKSPACE_PREFIX));
+        let misplaced = ours.is_some_and(|current| current != home);
         if misplaced && !world.opened.contains(home) {
             // It opens again when its new tab is shown.
             actions.push(Action::Close { address });
@@ -110,12 +121,12 @@ pub fn plan(world: &World) -> Vec<Action> {
 
 /// The workspaces that already hold one of our windows: shown before, such as by an earlier
 /// daemon.
-pub fn adopted(clients: &[Client]) -> BTreeSet<String> {
-    clients
+pub fn adopted(windows: &[Placed]) -> BTreeSet<String> {
+    windows
         .iter()
-        .filter(|c| class_block(&c.class).is_some())
-        .filter_map(|c| c.workspace.name.strip_prefix(WORKSPACE_PREFIX))
-        .map(|rest| format!("rex-{rest}"))
+        .filter(|w| class_block(&w.class).is_some())
+        .filter_map(|w| w.hidden.clone())
+        .filter(|w| w.starts_with(WORKSPACE_PREFIX))
         .collect()
 }
 
@@ -124,7 +135,7 @@ mod tests {
     use hegel::generators as gs;
 
     use super::*;
-    use crate::hypr::WorkspaceRef;
+    use crate::hypr::special;
     use crate::model::{Window, block_class};
 
     const SESSION: &str = "session:00000000-0000-0000-0000-00000000000a";
@@ -160,23 +171,22 @@ mod tests {
         workspace(SESSION, tab)
     }
 
-    fn client(address: &str, class: &str, workspace: &str) -> Client {
-        Client {
+    /// On `workspace`, by Hyprland's name for it.
+    fn client(address: &str, class: &str, workspace: &str) -> Placed {
+        Placed {
             address: address.into(),
             class: class.into(),
-            workspace: WorkspaceRef {
-                name: workspace.into(),
-            },
+            hidden: workspace.strip_prefix("special:").map(str::to_string),
         }
     }
 
-    fn pane_window(address: &str, n: usize, tab: &str) -> Client {
+    fn pane_window(address: &str, n: usize, tab: &str) -> Placed {
         client(address, &block_class(&block(n)), &special(&ws(tab)))
     }
 
     fn run(
         sessions: &[Session],
-        clients: &[Client],
+        clients: &[Placed],
         opened: &[String],
         spawning: &[String],
     ) -> Vec<Action> {
@@ -186,7 +196,7 @@ mod tests {
     fn run_knowing(
         known: Known,
         sessions: &[Session],
-        clients: &[Client],
+        clients: &[Placed],
         opened: &[String],
         spawning: &[String],
     ) -> Vec<Action> {
@@ -195,7 +205,7 @@ mod tests {
         let mut actions = plan(&World {
             sessions,
             known,
-            clients,
+            windows: clients,
             opened: &opened,
             spawning: &spawning,
         });
@@ -315,7 +325,7 @@ mod tests {
 
     /// A random world: one session, its tabs splitting a pool of blocks, and windows for blocks
     /// in and out of it, on our workspaces and others.
-    fn draw_world(tc: &hegel::TestCase) -> (Session, Vec<Client>, Vec<String>, Vec<String>) {
+    fn draw_world(tc: &hegel::TestCase) -> (Session, Vec<Placed>, Vec<String>, Vec<String>) {
         let tabs = [TAB_1, TAB_2];
         let blocks: Vec<usize> = tc.draw(
             gs::vecs(gs::integers::<usize>().min_value(1).max_value(6))
@@ -383,7 +393,7 @@ mod tests {
                 Action::Close { address } => clients.retain(|c| c.address != address),
                 Action::Move { address, workspace } => {
                     let moved = clients.iter_mut().find(|c| c.address == address).unwrap();
-                    moved.workspace.name = special(&workspace);
+                    moved.hidden = Some(workspace);
                 }
             }
         }

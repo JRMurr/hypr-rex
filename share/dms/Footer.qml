@@ -6,7 +6,7 @@ import qs.DCommon.Widgets
 Column {
     id: footer
 
-    // `rextile forwards --json`'s.
+    // The listing's `forwards`.
     property var forwards: []
     // `ls --json`'s: label and connected.
     property var hosts: []

@@ -10,6 +10,7 @@ mod launch;
 mod open;
 mod plan;
 mod serve;
+mod state;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
@@ -17,11 +18,13 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use tokio::net::UnixListener;
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 
 use crate::hypr::{self, Client, Event, Hypr};
+use crate::listing::Listing;
 use crate::model::{LOCAL, Session, Tree, View, class_block, workspace};
 use crate::rex::control::{Block, Control, Lost, refused, unless_lost};
+use crate::rex::event::Event as RexEvent;
 use crate::rex::link::Signal;
 use crate::status::{Report, Reports, Sight};
 use arrange::Intent;
@@ -29,10 +32,12 @@ use forwards::Forwards;
 use hosts::{Hosts, Listed};
 use last::Last;
 pub use launch::Launcher;
-use plan::{Action, Known, Pane, World, adopted, plan};
+use plan::{Action, Known, Pane, Placed, World, adopted, plan};
 
 const SESSION_NOT_FOUND: &str = "session_not_found";
 const TICK: Duration = Duration::from_secs(1);
+/// Events a slow follower may fall behind by before it misses some.
+const EVENT_BACKLOG: usize = 64;
 
 /// A pane window asked of Hyprland that hasn't opened yet.
 struct Spawn {
@@ -50,13 +55,18 @@ struct Daemon {
     sessions: BTreeMap<String, Session>,
     /// What programs report, by block.
     reports: BTreeMap<String, Reports>,
-    clients: Vec<Client>,
+    windows: Vec<Placed>,
     opened: BTreeSet<String>,
     spawning: BTreeMap<String, Spawn>,
     /// Tabs on screen now, by workspace.
     shown: BTreeSet<String>,
     /// The state as a JSON line, for the clients that follow it.
     state: watch::Sender<String>,
+    /// The state events were last told from.
+    told: Option<Listing>,
+    /// Each event as a JSON line, for the clients that follow them.
+    events: broadcast::Sender<String>,
+    hook: Option<String>,
     /// The tab last shown, which a toggle without a target acts on.
     last: Last,
     /// What the Lua layout was last told for each workspace, by Hyprland name.
@@ -64,7 +74,7 @@ struct Daemon {
 }
 
 /// Run against the Rex server at `endpoint`, and the hosts in its `hosts.list`.
-pub async fn run(endpoint: String, launcher: Launcher) -> Result<()> {
+pub async fn run(endpoint: String, launcher: Launcher, hook: Option<String>) -> Result<()> {
     let hypr = Hypr::from_env()?;
     let mut hypr_events = hypr.events().await?;
     let (hosts, mut signals) = Hosts::new(endpoint);
@@ -81,11 +91,14 @@ pub async fn run(endpoint: String, launcher: Launcher) -> Result<()> {
         launcher,
         sessions: BTreeMap::new(),
         reports: BTreeMap::new(),
-        clients: Vec::new(),
+        windows: Vec::new(),
         opened: BTreeSet::new(),
         spawning: BTreeMap::new(),
         shown: BTreeSet::new(),
         state: watch::Sender::default(),
+        told: None,
+        events: broadcast::Sender::new(EVENT_BACKLOG),
+        hook,
         last: Last::load()?,
         pushed: BTreeMap::new(),
     };
@@ -113,6 +126,8 @@ pub async fn run(endpoint: String, launcher: Launcher) -> Result<()> {
                     eprintln!("rextile: CLI request: {err:#}");
                 }
             }
+            // Published below.
+            _ = daemon.forwards.changed() => {}
             _ = tick.tick() => {
                 if daemon.expire() {
                     let handled = daemon.sync().await;
@@ -338,52 +353,23 @@ impl Daemon {
             .collect()
     }
 
-    /// Send the state to the clients that follow it, if it changed.
-    fn publish(&self) {
-        let state = self.list().to_string();
-        self.state.send_if_modified(|held| {
-            let changed = *held != state;
-            *held = state;
-            changed
-        });
-    }
-
     async fn rex_event(&mut self, host: &str, event: Value) -> Result<()> {
-        let payload = &event["payload"];
-        match event["type"].as_str() {
-            Some("hosts_changed") if host == LOCAL => {
-                self.read_hosts().await?;
-            }
-            Some("session_created") => {
-                let Some(id) = payload["session"]["session_id"].as_str() else {
-                    return Ok(());
-                };
-                self.refresh(host, id).await?;
-            }
-            Some("session_destroyed") => {
-                let Some(id) = payload["session_id"].as_str() else {
-                    return Ok(());
-                };
+        match RexEvent::of(&event) {
+            RexEvent::HostsChanged if host == LOCAL => self.read_hosts().await?,
+            RexEvent::SessionCreated(id) => self.refresh(host, id).await?,
+            RexEvent::SessionDestroyed(id) => {
                 self.sessions.remove(id);
             }
-            Some("session_event") => {
-                let Some(id) = payload["session_id"].as_str() else {
-                    return Ok(());
-                };
-                let inner = &payload["event"];
-                if inner["type"] == "block_event" {
-                    self.report(&inner["payload"]);
-                    return Ok(());
-                }
-                if inner["type"] != "session_view_changed" {
-                    return Ok(());
-                }
-                let revision = inner["payload"]["revision"].as_u64().unwrap_or(u64::MAX);
-                let held = self.sessions.get(id).map(|s| s.revision);
+            RexEvent::Block { block, .. } => {
+                self.report(block.raw);
+                return Ok(());
+            }
+            RexEvent::ViewChanged { session, revision } => {
+                let held = self.sessions.get(session).map(|s| s.revision);
                 if held.is_some_and(|held| revision <= held) {
                     return Ok(());
                 }
-                self.refresh(host, id).await?;
+                self.refresh(host, session).await?;
             }
             _ => return Ok(()),
         }
@@ -417,11 +403,11 @@ impl Daemon {
     /// Read Hyprland's windows and bring them in line with Rex. A host that is away is taken to
     /// hold what it last said.
     async fn sync(&mut self) -> Result<()> {
-        self.clients = self.hypr.clients().await?;
-        self.opened.extend(adopted(&self.clients));
+        self.windows = self.hypr.clients().await?.iter().map(placed).collect();
+        self.opened.extend(adopted(&self.windows));
 
         let open: BTreeSet<_> = self
-            .clients
+            .windows
             .iter()
             .filter_map(|c| class_block(&c.class))
             .collect();
@@ -437,7 +423,7 @@ impl Daemon {
         let actions = plan(&World {
             sessions: &sessions,
             known,
-            clients: &self.clients,
+            windows: &self.windows,
             opened: &self.opened,
             spawning: &spawning,
         });
@@ -527,4 +513,12 @@ async fn read_reports(control: &Control, block: &Block) -> Result<Reports> {
     let title: Value = control.terminal(block, "title", json!({})).await?;
     let status: Value = control.terminal(block, "program_status", json!({})).await?;
     Ok(Reports::read(&title, &status))
+}
+
+fn placed(client: &Client) -> Placed {
+    Placed {
+        address: client.address.clone(),
+        class: client.class.clone(),
+        hidden: hypr::special_name(&client.workspace.name),
+    }
 }

@@ -24,6 +24,7 @@ use crate::{
         apc::{Piece, Splitter},
         control::{Block, Control, Lost, Refusal, lost, unless_lost},
         data::{Next, Resume, Stream},
+        event::Event as RexEvent,
         link::{Signal, link},
     },
     screen, title, tty,
@@ -405,21 +406,17 @@ enum Change {
 }
 
 fn change(event: &Value, block: &Block) -> Option<Change> {
-    let payload = &event["payload"];
-    if event["type"] != "session_event" || payload["session_id"] != block.session.as_str() {
-        return None;
-    }
-
-    let inner = &payload["event"];
-    match inner["type"].as_str()? {
-        "session_view_changed" => Some(Change::Labels),
-        "block_event" => {
-            let event = &inner["payload"];
-            if event["block_id"] != block.id.as_str() || event["name"] != TITLE_CHANGED {
+    match RexEvent::of(event) {
+        RexEvent::ViewChanged { session, .. } if session == block.session => Some(Change::Labels),
+        RexEvent::Block {
+            session,
+            block: event,
+        } if session == block.session => {
+            if event.block != block.id || event.name != TITLE_CHANGED {
                 return None;
             }
             Some(Change::Program(
-                event["payload"]["title"].as_str()?.to_string(),
+                event.payload["title"].as_str()?.to_string(),
             ))
         }
         _ => None,
@@ -476,14 +473,18 @@ struct Call {
 
 impl Call {
     fn of(event: &Value) -> Option<Self> {
-        if event["type"] != "client_perform_requested" {
+        let RexEvent::Perform {
+            call_id,
+            action,
+            args,
+        } = RexEvent::of(event)
+        else {
             return None;
-        }
-        let payload = &event["payload"];
+        };
         Some(Call {
-            id: payload["call_id"].as_str()?.into(),
-            action: payload["action"].as_str()?.into(),
-            args: payload["args"].clone(),
+            id: call_id.into(),
+            action: action.into(),
+            args: args.clone(),
         })
     }
 
