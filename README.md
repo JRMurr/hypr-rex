@@ -14,6 +14,8 @@ Rex terminal blocks as Ghostty windows tiled by Hyprland, one special workspace 
 | `rextile new [label] [--host H]` | Creates a session with one shell, on host `H` if given, and shows it |
 | `rextile new-tab <session>` | Opens a tab with one shell, and shows it |
 | `rextile kill <session>` | Destroys a session |
+| `rextile close-tab <tab>` | Closes a tab by ID, ending its programs |
+| `rextile rename <target> [label]` | Renames a session, or a tab by ID; without a label, back to Rex's own |
 | `rextile split [left\|right\|up\|down]` | Opens a shell beside the focused pane, right by default |
 | `rextile menu` | Picks a session, tab or action in rofi |
 
@@ -80,7 +82,8 @@ quickshell ipc -p "$rextile/share/rextile/sidebar" call sidebar toggle
 `share/rextile/dms` in the package is a [DankMaterialShell](https://github.com/duxlabs-dev/dux-shell)
 (2.1) bar widget: the shown tab, and counts of the tabs that need you (`!`), failed (`×`), are
 working (`●`) or finished unseen (`✓`). Its popout lists every session, those that need you first;
-click one to show it. With its home-manager module:
+click a row to show it, right-click to rename or close it or open a tab. With its home-manager
+module:
 
 ```nix
 programs.dank-material-shell = {
@@ -105,7 +108,7 @@ when the last one is gone, bind `rextile toggle || dms ipc call widget toggle re
 | --- | --- |
 | `current` | The shown tab: `session`, `tab`, `target`; or null |
 | `counts` | Tabs per level: `needs_user`, `error`, `working`, `done` |
-| `rows` | The list: `kind` (`host`, `session`, `tab`), `name`, `detail`, `host`, `target`, `shown`, `away`, `notice`, `app`, `message` |
+| `rows` | The list: `kind` (`host`, `session`, `tab`), `name`, `host`, `target`, `shown`, `away`, `notice`, `app`, `message` |
 
 A `notice` has a `text` and a `level` to colour it by: one of the above, or `quiet`. Clicking a row
 runs `rextile show <target>`; headers have none. `away` rows are on a disconnected server. `app` is

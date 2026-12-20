@@ -79,6 +79,7 @@ in
 
     MONITOR_WIDTH = 1280
     QEMU_LEFT_BUTTON = 1
+    QEMU_RIGHT_BUTTON = 2
 
     def rex(args):
         return machine.succeed(f"as-user rex -S ${rexSocket} --autostart=false {args}")

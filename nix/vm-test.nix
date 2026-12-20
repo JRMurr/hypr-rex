@@ -147,8 +147,6 @@ pkgs.testers.runNixOSTest {
           machine.succeed(f"as-user sh -c \"printf '%s\\n' {lines} > /tmp/picks\"")
           rextile("--config ${menuConfig} menu")
 
-      QEMU_RIGHT_BUTTON = 2
-
       def block_class(block):
           return "dev.rextile.b" + block.removeprefix("block:")
 
@@ -582,6 +580,31 @@ pkgs.testers.runNixOSTest {
           machine.succeed("as-user systemctl --user stop rextile-sidebar")
           rex("kill aside")
           wait_panes(0)
+
+      with subtest("renames sessions and tabs, and closes tabs"):
+          rex("new before")
+          machine.wait_until_succeeds("as-user rextile ls | grep -q before", timeout=10 * SLOW)
+          given = tab("before")["label"]
+          rextile("rename before after")
+          rextile(f"rename {tab('after')['window_id']} 'my tab'")
+          assert tab("after")["label"] == "my tab", rextile("ls")
+          # Without a label, Rex's own.
+          rextile(f"rename {tab('after')['window_id']}")
+          assert tab("after")["label"] == given, rextile("ls")
+
+          rextile("new-tab after")
+          wait_panes(1)
+          opened = next(w for w in json.loads(rextile("ls --json"))["sessions"] if w["label"] == "after")["windows"]
+          assert len(opened) == 2, opened
+          rextile(f"close-tab {next(w['window_id'] for w in opened if w['shown'])}")
+          wait_panes(0)
+          assert not tab("after")["shown"], rextile("ls")
+          machine.fail("as-user rextile close-tab after")
+
+          rextile(f"close-tab {tab('after')['window_id']}")
+          print("after its last tab closed:", rextile("ls"))
+          machine.execute("as-user rextile kill after")
+          machine.wait_until_fails("as-user rextile ls | grep -q after", timeout=10 * SLOW)
 
       with subtest("the menu creates a session and shows it"):
           menu("New session", "made-by-menu")

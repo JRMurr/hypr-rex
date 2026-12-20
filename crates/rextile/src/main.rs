@@ -19,7 +19,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
 use config::Config;
-use daemon::ipc::{self, NewSession, Request, Side};
+use daemon::ipc::{self, NewSession, Rename, Request, Side};
 use rex::{Server, control::Block};
 
 /// Rex blocks as Hyprland windows.
@@ -66,6 +66,14 @@ enum Command {
     NewTab { session: String },
     /// Destroy a session and every block in it.
     Kill { session: String },
+    /// Close a tab by ID and every block in it, ending their programs.
+    CloseTab { tab: String },
+    /// Rename a session, or a tab by ID; without a label, back to Rex's own.
+    Rename {
+        target: String,
+        #[arg(default_value = "")]
+        label: String,
+    },
     /// Open a shell beside the focused pane, and focus it.
     Split {
         #[arg(value_enum, default_value_t)]
@@ -109,6 +117,8 @@ async fn run(cli: Cli) -> Result<()> {
         Command::New { label, host } => Request::New(NewSession { label, host }),
         Command::NewTab { session } => Request::NewTab(session),
         Command::Kill { session } => Request::Kill(session),
+        Command::CloseTab { tab } => Request::CloseTab(tab),
+        Command::Rename { target, label } => Request::Rename(Rename { target, label }),
         Command::Split { side } => Request::Split(side),
         Command::Close => Request::Close,
         Command::Menu => {

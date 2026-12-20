@@ -11,11 +11,18 @@ Rectangle {
     required property var levelColor
     // A folder of `<app>.png`; empty for none.
     required property string icons
+    // The name being typed; null when not renaming this row.
+    property var draft: null
     signal picked
+    // A right click, at a point in the row.
+    signal menuRequested(real x, real y)
+    signal edited(string text)
+    signal renamed
+    signal renameCancelled
 
     readonly property bool isTab: entry.kind === "tab"
     readonly property bool isHost: entry.kind === "host"
-    readonly property bool hasTab: entry.target?.startsWith("window:") ?? false
+    readonly property bool renaming: draft !== null
     readonly property bool working: entry.notice?.level === "working"
     // A program names itself: only a plain name becomes a path.
     readonly property bool plainApp: /^[a-z0-9-]+$/.test(entry.app ?? "")
@@ -24,6 +31,8 @@ Rectangle {
     readonly property int appRowHeight: 44
     readonly property int iconSize: 20
     readonly property real awayOpacity: 0.5
+    // Rex's limit.
+    readonly property int maxNameLength: 128
 
     height: entry.app ? appRowHeight : rowHeight
     radius: Theme.cornerRadius
@@ -38,7 +47,7 @@ Rectangle {
             leftMargin: Theme.spacingS + (row.isTab ? Theme.spacingL : 0)
             verticalCenter: parent.verticalCenter
         }
-        visible: row.hasTab
+        visible: row.isTab
         width: visible ? row.iconSize : 0
         height: row.iconSize
 
@@ -64,12 +73,13 @@ Rectangle {
 
         anchors {
             left: icon.right
-            leftMargin: row.hasTab ? Theme.spacingS : 0
+            leftMargin: row.isTab ? Theme.spacingS : 0
+            right: notice.left
+            rightMargin: Theme.spacingS
             verticalCenter: parent.verticalCenter
             verticalCenterOffset: message.visible ? -message.height / 2 : 0
         }
-        // A session's tab gets at least half the row.
-        width: Math.min(implicitWidth, row.entry.detail ? row.width / 2 - x : notice.x - Theme.spacingS - x)
+        visible: !row.renaming
         text: row.entry.name ?? ""
         textFormat: Text.PlainText
         elide: Text.ElideRight
@@ -81,22 +91,6 @@ Rectangle {
     }
 
     StyledText {
-        anchors {
-            left: name.right
-            leftMargin: Theme.spacingS
-            right: notice.left
-            rightMargin: Theme.spacingS
-            verticalCenter: name.verticalCenter
-        }
-        text: row.entry.detail ?? ""
-        textFormat: Text.PlainText
-        elide: Text.ElideRight
-        wrapMode: Text.NoWrap
-        color: Theme.surfaceVariantText
-        font.pixelSize: Theme.fontSizeMedium
-    }
-
-    StyledText {
         id: message
 
         anchors {
@@ -105,7 +99,7 @@ Rectangle {
             rightMargin: Theme.spacingS
             top: name.bottom
         }
-        visible: text !== ""
+        visible: text !== "" && !row.renaming
         text: row.entry.message ?? ""
         textFormat: Text.PlainText
         elide: Text.ElideRight
@@ -146,8 +140,45 @@ Rectangle {
         anchors.fill: parent
         // A host's header shows nothing.
         enabled: !!row.entry.target
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
-        onClicked: row.picked()
+        onClicked: event => {
+            if (event.button === Qt.LeftButton)
+                return row.picked();
+            // Its server couldn't be told.
+            if (!row.entry.away)
+                row.menuRequested(event.x, event.y);
+        }
+    }
+
+    Loader {
+        anchors {
+            left: icon.right
+            leftMargin: name.anchors.leftMargin
+            right: notice.left
+            rightMargin: Theme.spacingS
+            verticalCenter: parent.verticalCenter
+        }
+        active: row.renaming
+
+        sourceComponent: DTextField {
+            height: row.rowHeight
+            topPadding: 0
+            bottomPadding: 0
+            maximumLength: row.maxNameLength
+            // What an empty name gives.
+            placeholderText: "Default name"
+            hidePlaceholderOnFocus: false
+            onAccepted: row.renamed()
+            Keys.onEscapePressed: row.renameCancelled()
+
+            Component.onCompleted: {
+                text = row.draft;
+                textEdited.connect(() => row.edited(text));
+                forceActiveFocus();
+                selectAll();
+            }
+        }
     }
 }

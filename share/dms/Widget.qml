@@ -22,6 +22,10 @@ PluginComponent {
     // DMS's window for the list, once it has opened.
     property var popout: null
 
+    // The row being renamed, as it was, and the name typed so far. The rows can move meanwhile.
+    property var renaming: null
+    property string draft: ""
+
     property var overview: null
     readonly property bool online: overview !== null
     readonly property var counts: overview?.counts ?? ({})
@@ -66,9 +70,56 @@ PluginComponent {
         }
     }
 
+    function run(command, target) {
+        Quickshell.execDetached([root.bin, command, target]);
+    }
+
     function show(target) {
-        Quickshell.execDetached([root.bin, "show", target]);
+        root.run("show", target);
         root.closePopout();
+    }
+
+    function rename(entry) {
+        root.draft = entry.name;
+        root.renaming = entry;
+    }
+
+    function finishRename() {
+        // Unchanged, an unnamed tab keeps going by its program.
+        if (root.draft !== root.renaming.name)
+            Quickshell.execDetached([root.bin, "rename", "--", root.renaming.target, root.draft]);
+        root.renaming = null;
+    }
+
+    // Only a rename takes the keyboard. With it, closing would refocus the window from before,
+    // which hides the tab just shown: it is on a special workspace.
+    function updateFocus() {
+        if (!root.popout)
+            return;
+        root.popout.customKeyboardFocus = root.renaming ? null : WlrKeyboardFocus.None;
+        root.popout.hoverDismissSuspended = root.renaming !== null;
+    }
+
+    onPopoutChanged: updateFocus()
+    onRenamingChanged: updateFocus()
+
+    Connections {
+        target: root.popout
+
+        function onShouldBeVisibleChanged() {
+            if (!root.popout.shouldBeVisible)
+                root.renaming = null;
+        }
+    }
+
+    // A point of an item in a layer, on its screen. Qt takes a layer to be at its screen's corner.
+    function onScreen(item, x, y) {
+        const layer = item.QsWindow.window;
+        const { anchors, margins, screen } = layer;
+        const left = anchors.left ? margins.left : anchors.right ? screen.width - margins.right - layer.width : 0;
+        const top = anchors.top ? margins.top : anchors.bottom ? screen.height - margins.bottom - layer.height : 0;
+        const point = item.mapToItem(null, x, y);
+        return { screen, x: left + point.x, y: top + point.y };
     }
 
     // A click on a popout that hovering opened keeps it, instead of closing it.
@@ -162,12 +213,19 @@ PluginComponent {
 
     popoutContent: Component {
         PopoutComponent {
-            // With the keyboard, closing would refocus the window from before, which hides the
-            // tab just shown: it is on a special workspace.
-            onParentPopoutChanged: {
-                root.popout = parentPopout;
-                if (parentPopout)
-                    parentPopout.customKeyboardFocus = WlrKeyboardFocus.None;
+            onParentPopoutChanged: root.popout = parentPopout
+
+            RowMenu {
+                id: menu
+
+                transientSurfaceTracker: root.popout?.transientSurfaceTracker ?? null
+                onRenameRequested: root.rename(entry)
+                onPicked: command => {
+                    root.run(command, entry.target);
+                    // It shows the new tab.
+                    if (command === "new-tab")
+                        root.closePopout();
+                }
             }
 
             Flickable {
@@ -194,13 +252,23 @@ PluginComponent {
                         model: root.overview?.rows.length ?? 0
 
                         SessionRow {
+                            id: row
+
                             required property int index
 
                             width: list.width
                             entry: root.overview?.rows[index] ?? ({})
                             levelColor: root.levelColor
                             icons: root.pluginData.icons ?? ""
+                            draft: root.renaming && root.renaming.target === entry.target ? root.draft : null
                             onPicked: root.show(entry.target)
+                            onMenuRequested: (x, y) => {
+                                const at = root.onScreen(row, x, y);
+                                menu.openFor(entry, at.screen, at.x, at.y);
+                            }
+                            onEdited: text => root.draft = text
+                            onRenamed: root.finishRename()
+                            onRenameCancelled: root.renaming = null
                         }
                     }
                 }

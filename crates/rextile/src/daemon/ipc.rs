@@ -29,6 +29,9 @@ pub enum Request {
     NewTab(String),
     /// Destroy a session.
     Kill(String),
+    /// Close a tab and every block in it.
+    CloseTab(String),
+    Rename(Rename),
     /// A new shell beside the focused window's block, focused.
     Split(Side),
     /// Close the focused window's block.
@@ -41,6 +44,14 @@ pub struct NewSession {
     pub label: Option<String>,
     /// The host to create it on, by label; `None` for the configured server.
     pub host: Option<String>,
+}
+
+/// A new label for a session or a tab.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct Rename {
+    pub target: String,
+    /// Empty for Rex's own.
+    pub label: String,
 }
 
 /// Where a split puts the new block, beside its anchor.

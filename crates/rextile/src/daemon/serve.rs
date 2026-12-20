@@ -11,7 +11,7 @@ use tokio::sync::watch;
 
 use super::Daemon;
 use super::arrange::{AFTER, BEFORE, direction_name};
-use super::ipc::{NewSession, Reply, Request, Side};
+use super::ipc::{NewSession, Rename, Reply, Request, Side};
 use crate::hypr;
 use crate::listing::{BlockEntry, HostEntry, Listing, Notice, SessionEntry, TabEntry, tab_name};
 use crate::model::{Direction, LOCAL, Session, Window, class_block, workspace};
@@ -105,6 +105,8 @@ impl Daemon {
             Request::New(new) => self.create(new).await,
             Request::NewTab(target) => self.new_tab(&target).await,
             Request::Kill(target) => self.kill(&target).await,
+            Request::CloseTab(tab) => self.close_tab(&tab).await,
+            Request::Rename(rename) => self.rename(rename).await,
             Request::Split(side) => self.split(side).await,
             Request::Close => self.close().await,
         }
@@ -203,6 +205,47 @@ impl Daemon {
         Ok(json!({"session_id": session}))
     }
 
+    /// Close a tab and its blocks, ending their programs.
+    async fn close_tab(&mut self, tab: &str) -> Result<Value> {
+        let sessions: Vec<&Session> = self.sessions.values().collect();
+        let session = tab_session(&sessions, tab)
+            .with_context(|| format!("no tab {tab}"))?
+            .id
+            .clone();
+        let closed: Value = self
+            .rex_for(&session)?
+            .call(
+                "session.close_window",
+                json!({"session_id": session, "window_id": tab}),
+            )
+            .await?;
+        // As for a split: Rex's event for this revision would be skipped.
+        self.refresh(&self.host_of(&session), &session).await?;
+        self.sync().await?;
+        Ok(closed)
+    }
+
+    /// Label a tab, if the target is one's ID, or else a session.
+    async fn rename(&mut self, Rename { target, label }: Rename) -> Result<Value> {
+        let session = self.session_of(&target)?;
+        let sessions: Vec<&Session> = self.sessions.values().collect();
+        let (method, args) = if tab_session(&sessions, &target).is_some() {
+            (
+                "session.set_window_label",
+                json!({"session_id": session, "window_id": target, "label": label}),
+            )
+        } else {
+            (
+                "session.set_label",
+                json!({"session_id": session, "label": label}),
+            )
+        };
+
+        let renamed: Value = self.rex_for(&session)?.call(method, args).await?;
+        self.refresh(&self.host_of(&session), &session).await?;
+        Ok(renamed)
+    }
+
     /// Open a shell beside the focused window's block, on the host it runs on.
     async fn split(&mut self, side: Side) -> Result<Value> {
         let (session, block) = self.focused_block().await?;
@@ -256,8 +299,9 @@ impl Daemon {
     /// The ID of the session a target names, or of the tab's session.
     fn session_of(&self, target: &str) -> Result<String> {
         let sessions: Vec<&Session> = self.sessions.values().collect();
-        let (session, _) =
-            find_tab(&sessions, target).ok_or_else(|| anyhow!("no session or tab {target}"))?;
+        let session = tab_session(&sessions, target)
+            .or_else(|| find_session(&sessions, target))
+            .ok_or_else(|| anyhow!("no session or tab {target}"))?;
         Ok(session.id.clone())
     }
 
@@ -356,21 +400,34 @@ fn resolve(sessions: &[&Session], target: Option<&str>, last: Option<&str>) -> R
 
 /// A target's tab: a tab by ID, or a session by ID or label, through its active tab.
 fn find_tab<'a>(sessions: &[&'a Session], target: &str) -> Option<(&'a Session, &'a Window)> {
-    for session in sessions {
-        if let Some(window) = session.windows.iter().find(|w| w.id == target) {
-            return Some((session, window));
-        }
+    if let Some(session) = tab_session(sessions, target) {
+        let window = session.windows.iter().find(|w| w.id == target)?;
+        return Some((session, window));
     }
 
-    let session = sessions
-        .iter()
-        .find(|s| s.id == target)
-        .or_else(|| sessions.iter().find(|s| s.label == target))?;
+    let session = find_session(sessions, target)?;
     let active = session
         .windows
         .iter()
         .find(|w| Some(&w.id) == session.active_window.as_ref());
     Some((session, active.or(session.windows.first())?))
+}
+
+/// The session holding the tab with this ID.
+fn tab_session<'a>(sessions: &[&'a Session], tab: &str) -> Option<&'a Session> {
+    sessions
+        .iter()
+        .find(|s| s.windows.iter().any(|w| w.id == tab))
+        .copied()
+}
+
+/// A session by ID or label.
+fn find_session<'a>(sessions: &[&'a Session], target: &str) -> Option<&'a Session> {
+    sessions
+        .iter()
+        .find(|s| s.id == target)
+        .or_else(|| sessions.iter().find(|s| s.label == target))
+        .copied()
 }
 
 /// `session.new_split`'s arguments: a shell on `side` of `block`, focused.

@@ -113,7 +113,6 @@ pub struct Counts {
 pub enum RowKind {
     /// A server's header.
     Host,
-    /// A session; with `detail`, also the one tab the row stands for.
     Session,
     /// A tab of the session above.
     Tab,
@@ -123,8 +122,6 @@ pub enum RowKind {
 pub struct Row {
     pub kind: RowKind,
     pub name: String,
-    /// The tab's name, on a session's row that stands for a tab.
-    pub detail: Option<String>,
     pub host: Option<String>,
     /// What `rextile show` takes; `None` for a header.
     pub target: Option<String>,
@@ -158,17 +155,13 @@ impl Listing {
 
     fn overview(&self, last: Option<&str>) -> Overview {
         let mut counts = Counts::default();
-        let mut urgent = Vec::new();
-        for session in self.sessions.iter().filter(|s| !self.away(s)) {
-            for tab in &session.windows {
-                counts.add(tab);
-                if tab.needs_user() {
-                    urgent.push(Row::merged(session, tab));
-                }
-            }
+        let reachable = self.sessions.iter().filter(|s| !self.away(s));
+        for tab in reachable.flat_map(|s| &s.windows) {
+            counts.add(tab);
         }
 
-        let mut rows = urgent;
+        let urgent = self.sessions.iter().filter(|s| self.urgent(s));
+        let mut rows: Vec<Row> = urgent.flat_map(|s| rows_of(s, false)).collect();
         rows.extend(self.grouped());
         Overview {
             current: self.current(last),
@@ -195,7 +188,7 @@ impl Listing {
         })
     }
 
-    /// Every session's rows. With other hosts they go under a header per server, the configured
+    /// The rows of every session not put first. With other hosts they go under a header per server, the configured
     /// one first; a reachable one with nothing to list has none.
     fn grouped(&self) -> Vec<Row> {
         if self.hosts.is_empty() {
@@ -221,10 +214,13 @@ impl Listing {
         rows
     }
 
-    /// The rows of a host's sessions, without the tabs put first. `header` is what the header
-    /// above them says.
+    /// The rows of a host's sessions, without those put first. `header` is what the header above
+    /// them says.
     fn session_rows(&self, host: Option<&str>, header: Reach) -> Vec<Row> {
-        let held = self.sessions.iter().filter(|s| s.host.as_deref() == host);
+        let held = self
+            .sessions
+            .iter()
+            .filter(|s| s.host.as_deref() == host && !self.urgent(s));
         held.flat_map(|session| {
             let away = self.away(session);
             let mut rows = rows_of(session, away);
@@ -237,6 +233,11 @@ impl Listing {
             rows
         })
         .collect()
+    }
+
+    /// Whether the session goes first: a tab of it needs the user, who can reach it.
+    fn urgent(&self, session: &SessionEntry) -> bool {
+        !self.away(session) && session.windows.iter().any(TabEntry::needs_user)
     }
 
     /// Whether a server the session needs is unreachable.
@@ -262,24 +263,10 @@ impl Reach {
     }
 }
 
-/// A session's row and its tabs', without the tabs put first.
+/// A session's row and its tabs'.
 fn rows_of(session: &SessionEntry, away: bool) -> Vec<Row> {
-    let left: Vec<&TabEntry> = session
-        .windows
-        .iter()
-        .filter(|tab| away || !tab.needs_user())
-        .collect();
-    if left.is_empty() && !session.windows.is_empty() {
-        return Vec::new();
-    }
-
-    let mut rows = match left[..] {
-        [tab] => vec![Row::merged(session, tab)],
-        _ => {
-            let tabs = left.iter().map(|tab| Row::tab(session, tab));
-            std::iter::once(Row::session(session)).chain(tabs).collect()
-        }
-    };
+    let tabs = session.windows.iter().map(|tab| Row::tab(session, tab));
+    let mut rows: Vec<Row> = std::iter::once(Row::session(session)).chain(tabs).collect();
     for row in &mut rows {
         row.away = away;
         if away {
@@ -295,7 +282,6 @@ impl Row {
         Row {
             kind: RowKind::Host,
             name: label.into(),
-            detail: None,
             host: None,
             target: None,
             shown: false,
@@ -310,7 +296,6 @@ impl Row {
         Row {
             kind: RowKind::Session,
             name: session.label.clone(),
-            detail: None,
             host: session.host.clone(),
             target: Some(session.session_id.clone()),
             shown: false,
@@ -332,16 +317,6 @@ impl Row {
             app: report.and_then(|r| r.app.clone()),
             message: report.and_then(|r| one_line(r.msg.as_deref()?)),
             ..Row::session(session)
-        }
-    }
-
-    /// One row for a session and a tab of it.
-    fn merged(session: &SessionEntry, tab: &TabEntry) -> Self {
-        Row {
-            kind: RowKind::Session,
-            name: session.label.clone(),
-            detail: tab.own_name(),
-            ..Row::tab(session, tab)
         }
     }
 }
@@ -515,13 +490,10 @@ mod tests {
         Listing::new(connected, hosts, sessions, None).overview
     }
 
-    /// Each row's name and detail.
-    fn lines(overview: &Overview) -> Vec<(&str, Option<&str>)> {
-        let line = |row| -> (&str, Option<&str>) {
-            let row: &Row = row;
-            (&row.name, row.detail.as_deref())
-        };
-        overview.rows.iter().map(line).collect()
+    /// Each row's kind and name.
+    fn lines(overview: &Overview) -> Vec<(RowKind, &str)> {
+        let rows = overview.rows.iter();
+        rows.map(|row| (row.kind, row.name.as_str())).collect()
     }
 
     fn text(notice: &Option<Notice>) -> Option<(Level, &str)> {
@@ -627,7 +599,7 @@ mod tests {
             let row = overview
                 .rows
                 .into_iter()
-                .find(|r| r.name == "work")
+                .find(|r| r.kind == RowKind::Tab)
                 .unwrap();
             (row.app, row.message)
         };
@@ -645,16 +617,16 @@ mod tests {
     }
 
     #[test]
-    fn a_session_with_one_tab_is_one_row() {
+    fn a_session_is_a_row_above_its_tabs() {
         let sessions = vec![
             session("tix", None, vec![tab("window:1", "Big rearch", vec![])]),
-            session("plain", None, vec![tab("window:2", "Shell", vec![])]),
+            session("empty", None, vec![]),
             session(
                 "pair",
                 None,
                 vec![
-                    tab("window:3", "left", vec![]),
-                    tab("window:4", "right", vec![]),
+                    tab("window:2", "left", vec![]),
+                    tab("window:3", "right", vec![]),
                 ],
             ),
         ];
@@ -662,28 +634,30 @@ mod tests {
         assert_eq!(
             lines(&overview),
             [
-                ("tix", Some("Big rearch")),
-                ("plain", None),
-                ("pair", None),
-                ("left", None),
-                ("right", None),
+                (RowKind::Session, "tix"),
+                (RowKind::Tab, "Big rearch"),
+                (RowKind::Session, "empty"),
+                (RowKind::Session, "pair"),
+                (RowKind::Tab, "left"),
+                (RowKind::Tab, "right"),
             ]
         );
         let targets: Vec<_> = overview.rows.iter().map(|r| r.target.as_deref()).collect();
         assert_eq!(
             targets,
             [
+                Some("session:tix"),
                 Some("window:1"),
-                Some("window:2"),
+                Some("session:empty"),
                 Some("session:pair"),
+                Some("window:2"),
                 Some("window:3"),
-                Some("window:4"),
             ]
         );
     }
 
     #[test]
-    fn tabs_that_need_the_user_come_first() {
+    fn sessions_that_need_the_user_come_first() {
         let sessions = vec![
             session(
                 "quiet",
@@ -696,21 +670,22 @@ mod tests {
                 vec![
                     reporting("window:2", "b", State::Idle),
                     reporting("window:3", "c", State::Blocked),
-                    reporting("window:4", "d", State::Idle),
                 ],
             ),
+            session("other", Some(ATTIC), vec![]),
         ];
         let overview = overview(true, attic(true), sessions);
         assert_eq!(
             lines(&overview),
             [
-                ("mixed", Some("c")),
-                ("local", None),
-                ("quiet", Some("a")),
-                (ATTIC, None),
-                ("mixed", None),
-                ("b", None),
-                ("d", None),
+                (RowKind::Session, "mixed"),
+                (RowKind::Tab, "b"),
+                (RowKind::Tab, "c"),
+                (RowKind::Host, "local"),
+                (RowKind::Session, "quiet"),
+                (RowKind::Tab, "a"),
+                (RowKind::Host, ATTIC),
+                (RowKind::Session, "other"),
             ]
         );
         assert_eq!(overview.rows[0].host.as_deref(), Some(ATTIC));
@@ -731,16 +706,18 @@ mod tests {
         assert_eq!(
             lines(&host_away),
             [
-                ("here", Some("stuck")),
-                (ATTIC, None),
-                ("there", Some("stuck")),
+                (RowKind::Session, "here"),
+                (RowKind::Tab, "stuck"),
+                (RowKind::Host, ATTIC),
+                (RowKind::Session, "there"),
+                (RowKind::Tab, "stuck"),
             ]
         );
         assert_eq!(host_away.counts.needs_user, 1);
         let away: Vec<_> = host_away.rows.iter().map(|r| r.away).collect();
-        assert_eq!(away, [false, true, true]);
+        assert_eq!(away, [false, false, true, true, true]);
         assert_eq!(
-            text(&host_away.rows[1].notice),
+            text(&host_away.rows[2].notice),
             Some((Level::Quiet, "Disconnected"))
         );
 
@@ -818,7 +795,7 @@ mod tests {
     }
 
     #[hegel::test]
-    fn every_tab_has_one_row(tc: hegel::TestCase) {
+    fn every_session_has_one_row_and_its_tabs_follow(tc: hegel::TestCase) {
         let sessions = draw_sessions(&tc);
         let hosts = match tc.draw(integers::<u8>().max_value(2)) {
             0 => attic(false),
@@ -826,32 +803,47 @@ mod tests {
         };
         let overview = overview(true, hosts, sessions.clone());
 
-        let mut rows: Vec<&str> = overview
-            .rows
+        let mut listed: Vec<Vec<&str>> = Vec::new();
+        for row in &overview.rows {
+            let target = row.target.as_deref();
+            match row.kind {
+                RowKind::Host => {}
+                RowKind::Session => listed.push(vec![target.unwrap()]),
+                RowKind::Tab => listed.last_mut().unwrap().push(target.unwrap()),
+            }
+        }
+        let mut held: Vec<Vec<&str>> = sessions
             .iter()
-            .filter_map(|r| r.target.as_deref())
-            .filter(|t| t.starts_with("window:"))
+            .map(|s| {
+                let tabs = s.windows.iter().map(|w| w.window_id.as_str());
+                std::iter::once(s.session_id.as_str()).chain(tabs).collect()
+            })
             .collect();
-        let mut tabs: Vec<&str> = sessions
-            .iter()
-            .flat_map(|s| &s.windows)
-            .map(|w| w.window_id.as_str())
-            .collect();
-        rows.sort();
-        tabs.sort();
-        assert_eq!(rows, tabs);
+        listed.sort();
+        held.sort();
+        assert_eq!(listed, held);
     }
 
     #[hegel::test]
-    fn the_first_rows_are_the_tabs_that_need_the_user(tc: hegel::TestCase) {
-        let overview = overview(true, attic(true), draw_sessions(&tc));
-        let needs = |row: &Row| {
-            row.notice
-                .as_ref()
-                .is_some_and(|n| n.level == Level::NeedsUser)
+    fn no_session_that_needs_the_user_is_below_one_that_does_not(tc: hegel::TestCase) {
+        let sessions = draw_sessions(&tc);
+        let overview = overview(true, attic(true), sessions.clone());
+
+        let needs = |row: &&Row| {
+            let held = sessions
+                .iter()
+                .find(|s| Some(&s.session_id) == row.target.as_ref());
+            held.unwrap().windows.iter().any(TabEntry::needs_user)
         };
-        let first = overview.rows.iter().take_while(|r| needs(r)).count();
-        assert_eq!(first, overview.counts.needs_user);
-        assert!(!overview.rows[first..].iter().any(needs));
+        let order: Vec<bool> = overview
+            .rows
+            .iter()
+            .filter(|r| r.kind == RowKind::Session)
+            .map(|r| needs(&r))
+            .collect();
+        assert!(
+            order.is_sorted_by(|above, below| above >= below),
+            "{order:?}"
+        );
     }
 }

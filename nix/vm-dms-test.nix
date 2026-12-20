@@ -78,6 +78,10 @@ pkgs.testers.runNixOSTest {
       # SessionRow.qml's.
       ROW_HEIGHT = 32
       APP_ROW_HEIGHT = 44
+      # DMS's.
+      MENU_PADDING = 4
+      MENU_ITEM_HEIGHT = 40
+      MENU_GAP = 2
       PILL = (30, 23)
       AWAY = (900, 600)
 
@@ -99,20 +103,44 @@ pkgs.testers.runNixOSTest {
           """The open popout's rectangle, with its shadow."""
           return layer_of("dms:plugins:rextile")
 
-      def click():
-          machine.send_monitor_command(f"mouse_button {QEMU_LEFT_BUTTON}")
+      def click(button=QEMU_LEFT_BUTTON):
+          machine.send_monitor_command(f"mouse_button {button}")
           machine.send_monitor_command("mouse_button 0")
 
-      def click_row(name):
-          """Clicks a row of the open popout, whose rows are centered in it."""
+      def click_row(name, button=QEMU_LEFT_BUTTON):
+          """Clicks a row of the open popout, whose rows are centered in it. Returns where."""
           rows = overview()["rows"]
           heights = [APP_ROW_HEIGHT if row["app"] else ROW_HEIGHT for row in rows]
           index = [row["name"] for row in rows].index(name)
           x, y, width, height = popout()
           top = y + (height - sum(heights)) // 2
-          point(x + width // 2, top + sum(heights[:index]) + heights[index] // 2)
+          at = (x + width // 2, top + sum(heights[:index]) + heights[index] // 2)
+          point(*at)
+          time.sleep(1)
+          click(button)
+          return at
+
+      def click_item(corner, index):
+          """Clicks an item of the row menu opened at `corner`."""
+          x, y = corner
+          point(x + 40, y + MENU_PADDING + index * (MENU_ITEM_HEIGHT + MENU_GAP) + MENU_ITEM_HEIGHT // 2)
           time.sleep(1)
           click()
+          time.sleep(1)
+
+      def open_menu(name):
+          corner = click_row(name, QEMU_RIGHT_BUTTON)
+          wait_for(lambda: layer_of("rextile:menu"), "the menu")
+          time.sleep(1)
+          return corner
+
+      def reopen_popout():
+          point(*AWAY)
+          wait_for(lambda: popout() is None, "the popout to close")
+          open_popout()
+
+      def sessions():
+          return {s["label"]: s["windows"] for s in listing()["sessions"]}
 
       def icon_pixels(screenshot):
           """How much of a screenshot is in the icon's colour."""
@@ -154,7 +182,7 @@ pkgs.testers.runNixOSTest {
 
       with subtest("resting on the pill opens the popout, and leaving closes it"):
           open_popout()
-          assert overview()["rows"][0]["message"] == "Run the tests?", overview()
+          assert overview()["rows"][1]["message"] == "Run the tests?", overview()
           machine.screenshot("popout")
           assert icon_pixels("popout") > 0, "no icon"
           point(*AWAY)
@@ -183,7 +211,7 @@ pkgs.testers.runNixOSTest {
           point(*AWAY)
           time.sleep(1)
 
-      with subtest("the tab that needs the user is first, and a click shows it"):
+      with subtest("the session that needs the user is first, and a click shows it"):
           assert overview()["rows"][0]["name"] == "agent", overview()
           open_popout()
           click_row("agent")
@@ -259,11 +287,81 @@ pkgs.testers.runNixOSTest {
           _, _, _, before = popout()
           rex_rows = len(overview()["rows"])
           rextile(f"new-tab {next(s['session_id'] for s in listing()['sessions'] if s['label'] == 'quiet')}")
-          # One row for the session became a row for it and each of its two tabs.
-          wait_for(lambda: len(overview()["rows"]) == rex_rows + 2, "the new rows")
-          wait_for(lambda: popout() and popout()[3] == before + 2 * ROW_HEIGHT, "the popout to grow")
+          wait_for(lambda: len(overview()["rows"]) == rex_rows + 1, "the new row")
+          wait_for(lambda: popout() and popout()[3] == before + ROW_HEIGHT, "the popout to grow")
           time.sleep(1)
           machine.screenshot("tabs")
+
+      with subtest("a right click renames a session and a tab"):
+          point(*AWAY)
+          wait_for(lambda: popout() is None, "the popout to close")
+          shown = overview()["current"]["target"]
+
+          open_popout()
+          corner = open_menu("quiet")
+          machine.screenshot("menu")
+          click_item(corner, 0)
+          # Hovering away no longer closes it.
+          point(*AWAY)
+          time.sleep(2)
+          machine.screenshot("rename")
+          machine.send_chars("calm one\n")
+          wait_for(lambda: "calm one" in sessions(), "the session's new name")
+
+          window = sessions()["calm one"][1]["window_id"]
+          rextile(f"rename {window} draft")
+          open_popout()
+          click_item(open_menu("draft"), 0)
+          machine.send_chars("notes\n")
+          wait_for(lambda: sessions()["calm one"][1]["label"] == "notes", "the tab's new name")
+          assert sessions()["calm one"][1]["window_id"] == window
+
+          # Escape keeps the name, and the popout open.
+          open_popout()
+          click_item(open_menu("notes"), 0)
+          machine.send_chars("scrapped")
+          machine.send_key("esc")
+          time.sleep(1)
+          assert popout(), "escape closed the popout"
+          assert sessions()["calm one"][1]["label"] == "notes", sessions()
+          point(*AWAY)
+          wait_for(lambda: popout() is None, "the popout to close")
+          time.sleep(2)
+          assert overview()["current"]["target"] == shown, "the shown tab changed"
+          rextile("rename 'calm one' quiet")
+
+      with subtest("a right click opens and closes tabs, and kills after asking"):
+          open_popout()
+          click_item(open_menu("quiet"), 1)
+          wait_for(lambda: len(sessions()["quiet"]) == 3, "the new tab")
+          wait_for(lambda: popout() is None, "the popout to close")
+          point(*AWAY)
+
+          rextile("rename " + sessions()["quiet"][2]["window_id"] + " extra")
+          open_popout()
+          corner = open_menu("extra")
+          click_item(corner, 1)
+          machine.screenshot("confirm")
+          assert len(sessions()["quiet"]) == 3, "closed without asking"
+          # Cancel.
+          click_item(corner, 1)
+          wait_for(lambda: layer_of("rextile:menu") is None, "the menu to close")
+          assert len(sessions()["quiet"]) == 3, "closed though cancelled"
+          reopen_popout()
+          corner = open_menu("extra")
+          click_item(corner, 1)
+          click_item(corner, 0)
+          wait_for(lambda: len(sessions()["quiet"]) == 2, "the tab to close")
+
+          rex("new doomed")
+          wait_for(lambda: "doomed" in sessions(), "the session")
+          reopen_popout()
+          corner = open_menu("doomed")
+          click_item(corner, 2)
+          assert "doomed" in sessions(), "killed without asking"
+          click_item(corner, 0)
+          wait_for(lambda: "doomed" not in sessions(), "the session to go")
+          rextile("show quiet")
 
       with subtest("the widget's IPC toggles the popout, for a key"):
           point(*AWAY)
@@ -305,7 +403,7 @@ pkgs.testers.runNixOSTest {
           wait_for(lambda: overview()["current"]["session"] == "quiet", "the clicked session")
 
       journal = machine.succeed("as-user journalctl --user -u shell -o cat")
-      ours = [line for line in journal.splitlines() if "plugins/rextile" in line or "SessionRow" in line]
+      ours = [line for line in journal.splitlines() if "plugins/rextile" in line or "SessionRow" in line or "RowMenu" in line]
       assert not ours, ours
     '';
 }
