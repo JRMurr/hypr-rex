@@ -25,6 +25,12 @@ use plan::{Action, Pane, World, adopted, plan};
 const SESSION_NOT_FOUND: &str = "session_not_found";
 const TICK: Duration = Duration::from_secs(1);
 
+/// A pane window asked of Hyprland that hasn't opened yet.
+struct Spawn {
+    at: Instant,
+    command: String,
+}
+
 struct Daemon {
     control: Control,
     hypr: Hypr,
@@ -32,7 +38,7 @@ struct Daemon {
     sessions: BTreeMap<String, Session>,
     clients: Vec<Client>,
     opened: BTreeSet<String>,
-    spawning: BTreeMap<String, Instant>,
+    spawning: BTreeMap<String, Spawn>,
     /// The tab last shown, which a toggle without a target acts on.
     last: Option<String>,
     /// What the Lua layout was last told for each workspace, by Hyprland name.
@@ -247,7 +253,11 @@ impl Daemon {
         self.hypr
             .dispatch(&hypr::exec_silent(&command, &pane.workspace))
             .await?;
-        self.spawning.insert(pane.block, Instant::now());
+        let spawn = Spawn {
+            at: Instant::now(),
+            command,
+        };
+        self.spawning.insert(pane.block, spawn);
         Ok(())
     }
 
@@ -255,7 +265,17 @@ impl Daemon {
     fn expire(&mut self) -> bool {
         let timeout = self.launcher.spawn_timeout;
         let before = self.spawning.len();
-        self.spawning.retain(|_, at| at.elapsed() < timeout);
+        self.spawning.retain(|block, spawn| {
+            if spawn.at.elapsed() < timeout {
+                return true;
+            }
+            eprintln!(
+                "hypr-rex: {block}'s window didn't open in {}s; ran: {}",
+                timeout.as_secs(),
+                spawn.command
+            );
+            false
+        });
         self.spawning.len() != before
     }
 }

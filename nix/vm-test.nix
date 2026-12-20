@@ -106,8 +106,8 @@ pkgs.testers.runNixOSTest {
         };
       };
 
+      # No Ghostty on PATH: the module gives the daemon its package's path.
       environment.systemPackages = [
-        pkgs.ghostty
         pkgs.jq
         rex
         rexServer
@@ -228,8 +228,10 @@ pkgs.testers.runNixOSTest {
       machine.succeed("as-user systemd-run --user --unit=rex-server rex-server")
       machine.wait_until_succeeds("test -S ${runtimeDir}/rex.sock", timeout=30 * SLOW)
 
-      # What Hyprland's systemd integration does in a real session.
-      machine.succeed("as-user systemctl --user import-environment WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE")
+      # Without HYPRLAND_INSTANCE_SIGNATURE in the systemd environment, as when the
+      # session target is reached before Hyprland's environment is imported: the daemon
+      # finds the instance itself.
+      machine.succeed("as-user systemctl --user unset-environment HYPRLAND_INSTANCE_SIGNATURE")
       machine.succeed("as-user systemctl --user start hypr-rex")
       machine.wait_until_succeeds("as-user hypr-rex ls --json", timeout=30 * SLOW)
 
@@ -479,5 +481,18 @@ pkgs.testers.runNixOSTest {
           elapsed = time.monotonic() - started
           assert elapsed < 5 * SLOW, elapsed
           assert "Rex offline" in machine.succeed("cat /tmp/menu-entries")
+
+      with subtest("a pane window that never opens is logged with its command"):
+          machine.succeed(
+              "printf 'server = \"${rexSocket}\"\\nterminal = \"no-such-terminal\"\\nspawn_timeout_secs = 2\\n' > /tmp/broken.toml"
+          )
+          machine.succeed("as-user systemd-run --user --unit=broken hypr-rex daemon --config /tmp/broken.toml")
+          machine.wait_until_succeeds("as-user hypr-rex ls --json", timeout=30 * SLOW)
+          hypr_rex("new never-opens")
+          machine.wait_until_succeeds(
+              "as-user journalctl --user -u broken -o cat | grep \"window didn't open\" | grep -q no-such-terminal",
+              timeout=30 * SLOW,
+          )
+          machine.succeed("as-user systemctl --user stop broken")
     '';
 }

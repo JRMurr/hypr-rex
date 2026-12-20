@@ -2,7 +2,7 @@
 //!
 //! Targets Hyprland 0.57, where `dispatch` takes Lua dispatcher expressions only.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -75,10 +75,14 @@ pub enum Event {
 impl Hypr {
     pub fn from_env() -> Result<Self> {
         let runtime = std::env::var("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is not set")?;
-        let instance = std::env::var("HYPRLAND_INSTANCE_SIGNATURE")
-            .context("HYPRLAND_INSTANCE_SIGNATURE is not set; is Hyprland running?")?;
+        let hypr = PathBuf::from(runtime).join("hypr");
+        // A systemd service can start before Hyprland's environment is imported.
+        let instance = match std::env::var("HYPRLAND_INSTANCE_SIGNATURE") {
+            Ok(instance) => instance,
+            Err(_) => running(&hypr)?,
+        };
         Ok(Self {
-            dir: PathBuf::from(runtime).join("hypr").join(instance),
+            dir: hypr.join(instance),
         })
     }
 
@@ -273,6 +277,30 @@ pub fn lua_string(text: &str) -> String {
     out
 }
 
+/// The newest Hyprland instance in `hypr` whose command socket answers.
+fn running(hypr: &Path) -> Result<String> {
+    let entries = std::fs::read_dir(hypr).with_context(|| {
+        format!(
+            "no Hyprland instances in {}; is Hyprland running?",
+            hypr.display()
+        )
+    })?;
+
+    let mut live = Vec::new();
+    for entry in entries.flatten() {
+        if std::os::unix::net::UnixStream::connect(entry.path().join(COMMAND_SOCKET)).is_err() {
+            continue;
+        }
+        let modified = entry.metadata().and_then(|meta| meta.modified()).ok();
+        live.push((modified, entry.file_name().to_string_lossy().into_owned()));
+    }
+
+    live.into_iter()
+        .max()
+        .map(|(_, instance)| instance)
+        .with_context(|| format!("no running Hyprland in {}", hypr.display()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -357,6 +385,25 @@ mod tests {
             move_silent("0x55e6", "rex-a"),
             r#"hl.dsp.window.move({ workspace = "special:rex-a", follow = false, window = "address:0x55e6" })"#
         );
+    }
+
+    /// Without HYPRLAND_INSTANCE_SIGNATURE, the instance whose socket answers; a newer one
+    /// left behind by a crashed Hyprland doesn't.
+    #[test]
+    fn finds_the_running_instance() {
+        let hypr = std::env::temp_dir().join(format!("hypr-rex-instances-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&hypr);
+        let live = hypr.join("live");
+        let stale = hypr.join("stale");
+        std::fs::create_dir_all(&live).unwrap();
+        let _listener = std::os::unix::net::UnixListener::bind(live.join(COMMAND_SOCKET)).unwrap();
+        std::fs::create_dir_all(&stale).unwrap();
+        drop(std::os::unix::net::UnixListener::bind(stale.join(COMMAND_SOCKET)).unwrap());
+
+        assert_eq!(running(&hypr).unwrap(), "live");
+
+        std::fs::remove_dir_all(&hypr).unwrap();
+        assert!(running(&hypr).is_err());
     }
 
     /// A request Hyprland dropped unread, as it does under load, is sent again.
