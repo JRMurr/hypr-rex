@@ -4,6 +4,7 @@
 mod arrange;
 mod hosts;
 pub mod ipc;
+mod last;
 mod launch;
 mod plan;
 mod serve;
@@ -23,6 +24,7 @@ use crate::rex::link::Signal;
 use crate::status::{Report, Reports, Sight};
 use arrange::Intent;
 use hosts::{Hosts, Listed};
+use last::Last;
 pub use launch::Launcher;
 use plan::{Action, Known, Pane, World, adopted, plan};
 
@@ -52,7 +54,7 @@ struct Daemon {
     /// The state as a JSON line, for the clients that follow it.
     state: watch::Sender<String>,
     /// The tab last shown, which a toggle without a target acts on.
-    last: Option<String>,
+    last: Last,
     /// What the Lua layout was last told for each workspace, by Hyprland name.
     pushed: BTreeMap<String, String>,
 }
@@ -79,7 +81,7 @@ pub async fn run(endpoint: String, launcher: Launcher) -> Result<()> {
         spawning: BTreeMap::new(),
         shown: BTreeSet::new(),
         state: watch::Sender::default(),
-        last: None,
+        last: Last::load()?,
         pushed: BTreeMap::new(),
     };
     daemon.install().await?;
@@ -397,7 +399,7 @@ impl Daemon {
                 self.look().await?;
                 // A tab shown some other way, such as by hand, gets its windows too.
                 if let Some(name) = name.filter(|n| self.tab_of(n).is_some()) {
-                    self.last = Some(name.clone());
+                    self.last.set(&name);
                     self.opened.insert(name);
                 }
             }

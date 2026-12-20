@@ -248,6 +248,18 @@ pkgs.testers.runNixOSTest {
           rex(f"split -b {first}")
           wait_panes(2)
 
+      with subtest("the last tab outlasts the daemon and its windows, as over a reboot"):
+          rextile("hide work")
+          machine.succeed("as-user systemctl --user stop rextile")
+          for window, _ in panes():
+              dispatch(f'hl.dsp.window.close({{ window = "class:{window}" }})')
+          wait_panes(0)
+          machine.succeed("as-user systemctl --user start rextile")
+          machine.wait_until_succeeds("as-user rextile ls | grep -q work", timeout=30 * SLOW)
+          rextile("toggle")
+          assert shown_special() == "special:" + tab("work")["workspace"], shown_special()
+          wait_panes(2)
+
       with subtest("split opens a shell below the focused window, focused"):
           before = set(geometry())
           focus(first)
@@ -604,7 +616,8 @@ pkgs.testers.runNixOSTest {
           block = tab("counted")["blocks"][0]
           # Outside Ghostty, so that everything the pane writes is kept.
           pane = f"stty cols 100 rows 30; rextile --server unix://{PROXY} pane {session_id('counted')} {block}"
-          machine.succeed(f"as-user systemd-run --user --unit=bare-pane script -qfc '{pane}' /tmp/pane.out")
+          # `script` types Ctrl-D once its input ends, which would exit the block's shell.
+          machine.succeed(f"as-user systemd-run --user --unit=bare-pane sh -c \"sleep infinity | script -qfc '{pane}' /tmp/pane.out\"")
           machine.wait_until_succeeds("test -s /tmp/pane.out", timeout=10 * SLOW)
 
           rex(f"send -b {block} --submit 'for i in $(seq 1 {COUNTED}); do echo counted-$i; sleep 0.005; done; echo all-$((6*7))'")

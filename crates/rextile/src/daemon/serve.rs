@@ -131,7 +131,7 @@ impl Daemon {
             self.hypr.dispatch(&hypr::toggle_special(&target)).await?;
         }
         if show {
-            self.last = Some(target.clone());
+            self.last.set(&target);
             self.opened.insert(target.clone());
             self.sync().await?;
         }
@@ -263,7 +263,7 @@ impl Daemon {
 
     fn target(&self, target: Option<&str>) -> Result<String> {
         let sessions: Vec<&Session> = self.sessions.values().collect();
-        resolve(&sessions, target, self.last.as_deref())
+        resolve(&sessions, target, self.last.get())
     }
 
     /// The tab whose workspace is `name`.
@@ -287,7 +287,7 @@ impl Daemon {
             self.rex(LOCAL).is_ok(),
             hosts.collect(),
             sessions.collect(),
-            self.last.as_deref(),
+            self.last.get(),
         );
         json!(listing)
     }

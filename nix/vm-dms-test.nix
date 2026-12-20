@@ -249,6 +249,20 @@ pkgs.testers.runNixOSTest {
           machine.succeed("as-user dms ipc call widget toggle rextile")
           wait_for(lambda: popout() is None, "the popout to close")
 
+      with subtest("a toggle whose tab is gone can open the popout instead"):
+          machine.succeed("as-user systemctl --user stop rextile")
+          machine.succeed("as-user sh -c 'echo -n rex-gone > ~/.local/state/rextile/last-tab'")
+          machine.succeed("as-user systemctl --user start rextile")
+          machine.wait_until_succeeds("as-user rextile ls | grep -q quiet", timeout=30)
+          machine.succeed("as-user sh -c 'rextile toggle || dms ipc call widget toggle rextile'")
+          wait_for(popout, "the popout")
+          # It opens empty, and fills once the widget has reached the new daemon.
+          time.sleep(4)
+          click_row("quiet")
+          wait_for(lambda: (overview()["current"] or {}).get("session") == "quiet", "the clicked session")
+          machine.succeed("as-user rextile toggle")
+          wait_for(lambda: overview()["current"] is None or not any(r["shown"] for r in overview()["rows"]), "the tab to hide")
+
       with subtest("the widget outlasts the daemon"):
           machine.succeed("as-user systemctl --user stop rextile")
           open_popout()

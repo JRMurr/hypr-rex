@@ -10,7 +10,7 @@ Rex terminal blocks as Ghostty windows tiled by Hyprland, one special workspace 
 | `rextile ls [--json]` | Lists sessions and tabs |
 | `rextile watch` | Prints what `ls --json` gives, now and at each change, a line each |
 | `rextile show/hide/toggle <target>` | A session by label or ID (its active tab), or a tab by ID |
-| `rextile toggle` | Toggles the tab shown last |
+| `rextile toggle` | Toggles the tab shown last, also after a reboot; fails if it is gone |
 | `rextile new [label] [--host H]` | Creates a session with one shell, on host `H` if given, and shows it |
 | `rextile new-tab <session>` | Opens a tab with one shell, and shows it |
 | `rextile kill <session>` | Destroys a session |
@@ -92,7 +92,8 @@ programs.dank-material-shell = {
 };
 ```
 
-`dms ipc call widget toggle rextile` opens or closes the popout, to bind to a key.
+`dms ipc call widget toggle rextile` opens or closes the popout, to bind to a key. To pick a tab
+when the last one is gone, bind `rextile toggle || dms ipc call widget toggle rextile`.
 
 ## Other bars and shells
 
