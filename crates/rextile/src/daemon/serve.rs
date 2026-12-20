@@ -125,13 +125,15 @@ impl Daemon {
             Visibility::Hidden => false,
             Visibility::Flipped => !visible,
         };
+        // Before its windows open: Hyprland gives the focus back to the tab on screen when they
+        // were started, which would show that one again.
+        if show != visible {
+            self.hypr.dispatch(&hypr::toggle_special(&target)).await?;
+        }
         if show {
             self.last = Some(target.clone());
             self.opened.insert(target.clone());
             self.sync().await?;
-        }
-        if show != visible {
-            self.hypr.dispatch(&hypr::toggle_special(&target)).await?;
         }
         Ok(json!({"workspace": target, "shown": show}))
     }

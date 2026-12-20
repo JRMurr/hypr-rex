@@ -87,6 +87,10 @@ pkgs.testers.runNixOSTest {
           """The open popout's rectangle, with its shadow."""
           return layer_of("dms:plugins:rextile")
 
+      def click():
+          machine.send_monitor_command(f"mouse_button {QEMU_LEFT_BUTTON}")
+          machine.send_monitor_command("mouse_button 0")
+
       def click_row(name):
           """Clicks a row of the open popout, whose rows are centered in it."""
           names = [row["name"] for row in overview()["rows"]]
@@ -94,8 +98,7 @@ pkgs.testers.runNixOSTest {
           top = y + (height - ROW_HEIGHT * len(names)) // 2
           point(x + width // 2, top + ROW_HEIGHT * names.index(name) + ROW_HEIGHT // 2)
           time.sleep(1)
-          machine.send_monitor_command(f"mouse_button {QEMU_LEFT_BUTTON}")
-          machine.send_monitor_command("mouse_button 0")
+          click()
 
       def open_popout():
           point(*PILL)
@@ -133,6 +136,29 @@ pkgs.testers.runNixOSTest {
           point(*AWAY)
           wait_for(lambda: popout() is None, "the popout to close")
 
+      with subtest("a click keeps the popout that hovering opened, and another closes it"):
+          # Back on the pill from the list, the popout still closes by itself.
+          open_popout()
+          point(PILL[0], 100)
+          time.sleep(1)
+          point(*PILL)
+          time.sleep(1)
+          point(*AWAY)
+          wait_for(lambda: popout() is None, "the popout to close")
+
+          open_popout()
+          click()
+          time.sleep(1)
+          assert popout(), "the click closed it"
+          point(*AWAY)
+          time.sleep(2)
+          assert popout(), "leaving closed it"
+          point(*PILL)
+          click()
+          wait_for(lambda: popout() is None, "the second click to close it")
+          point(*AWAY)
+          time.sleep(1)
+
       with subtest("the tab that needs the user is first, and a click shows it"):
           assert overview()["rows"][0]["name"] == "agent", overview()
           open_popout()
@@ -142,6 +168,66 @@ pkgs.testers.runNixOSTest {
           assert overview()["current"]["session"] == "agent", overview()
           time.sleep(1)
           machine.screenshot("shown")
+
+      with subtest("a clicked tab stays shown over a regular window"):
+          rextile("hide agent")
+          wait_for(lambda: not tab("agent")["shown"], "the tab to hide")
+          point(*AWAY)
+          machine.succeed("as-user systemd-run --user --unit=regular -E WAYLAND_DISPLAY ${pkgs.foot}/bin/foot --app-id regular")
+          machine.wait_until_succeeds("as-user hyprctl activewindow -j | jq -e '.class == \"regular\"'", timeout=30 * SLOW)
+
+          def by_click():
+              point(*PILL)
+              click()
+
+          def by_key():
+              machine.succeed("as-user dms ipc call widget toggle rextile")
+
+          failed = []
+          for opened in [open_popout, by_click, by_key]:
+              opened()
+              wait_for(popout, "the popout")
+              time.sleep(1)
+              click_row("agent")
+              # Past the popout's closing, when DMS gives focus back to the window before.
+              time.sleep(3)
+              if not tab("agent")["shown"]:
+                  failed.append(opened.__name__)
+              rextile("hide agent")
+              wait_for(lambda: not tab("agent")["shown"], "the tab to hide")
+              point(*AWAY)
+              time.sleep(1)
+          assert not failed, failed
+
+          by_key()
+          wait_for(popout, "the popout")
+          time.sleep(1)
+          point(*AWAY)
+          click()
+          wait_for(lambda: popout() is None, "a click elsewhere to close the popout")
+
+          machine.succeed("as-user systemctl --user stop regular")
+          rextile("show agent")
+
+      with subtest("with a tab shown, a click on another switches to it"):
+          failed = []
+          for opened, name, other in [
+              (open_popout, "quiet", "agent"),
+              (by_click, "agent", "quiet"),
+              (by_key, "quiet", "agent"),
+          ]:
+              point(*AWAY)
+              time.sleep(1)
+              opened()
+              wait_for(popout, "the popout")
+              time.sleep(1)
+              click_row(name)
+              time.sleep(3)
+              if not tab(name)["shown"] or tab(other)["shown"]:
+                  failed.append((opened.__name__, name))
+                  rextile(f"show {name}")
+                  time.sleep(1)
+          assert not failed, failed
 
       with subtest("an open popout follows new tabs"):
           point(*AWAY)

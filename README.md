@@ -85,6 +85,7 @@ click one to show it. With its home-manager module:
 ```nix
 programs.dank-material-shell = {
   plugins.rextile.src = "${config.services.rextile.package}/share/rextile/dms";
+  managePluginSettings = true; # enables it
   # And in a bar of settings.barConfigs:
   #   leftWidgets = [ { id = "rextile"; } ];
   #   hoverPopouts = true; # open the popout on hover, not only on a click

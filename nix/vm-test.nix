@@ -208,6 +208,7 @@ pkgs.testers.runNixOSTest {
           wait_panes(1)
           assert shown_special() == workspace, shown_special()
           assert panes()[0][1] == workspace, panes()
+          wait_for(lambda: json.loads(machine.succeed("as-user hyprctl activewindow -j")).get("class") == block_class(first), "the pane to take focus")
 
       with subtest("a split opens a window in the same workspace"):
           started = time.monotonic()

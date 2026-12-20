@@ -3,6 +3,7 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import Quickshell.Wayland
 import qs.Common
 import qs.DCommon.Widgets
 import qs.Modules.Plugins
@@ -17,6 +18,9 @@ PluginComponent {
     // The popout's share of the screen's height before it scrolls.
     readonly property real maxListShare: 0.7
     readonly property real offlineOpacity: 0.5
+
+    // DMS's window for the list, once it has opened.
+    property var popout: null
 
     property var overview: null
     readonly property bool online: overview !== null
@@ -66,6 +70,9 @@ PluginComponent {
         Quickshell.execDetached([root.bin, "show", target]);
         root.closePopout();
     }
+
+    // A click on a popout that hovering opened keeps it, instead of closing it.
+    pillClickAction: popout?.shouldBeVisible && popout.hoverDismissEnabled ? () => popout.hoverDismissEnabled = false : null
 
     layerNamespacePlugin: "rextile"
     popoutWidth: 460
@@ -155,6 +162,14 @@ PluginComponent {
 
     popoutContent: Component {
         PopoutComponent {
+            // With the keyboard, closing would refocus the window from before, which hides the
+            // tab just shown: it is on a special workspace.
+            onParentPopoutChanged: {
+                root.popout = parentPopout;
+                if (parentPopout)
+                    parentPopout.customKeyboardFocus = WlrKeyboardFocus.None;
+            }
+
             Flickable {
                 width: parent.width
                 height: Math.min(list.height, (root.parentScreen?.height ?? Infinity) * root.maxListShare)
