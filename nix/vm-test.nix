@@ -355,10 +355,14 @@ pkgs.testers.runNixOSTest {
         def layout_of():
             workspaces = json.loads(machine.succeed("as-user hyprctl workspaces -j"))
             return next(w["tiledLayout"] for w in workspaces if w["name"] == mirrored_workspace)
+        def layout_loads():
+            log = machine.succeed("journalctl -o cat")
+            return log.count("loaded the Lua layout")
         assert layout_of() == "lua:hyprrex", layout_of()
+        loads = layout_loads()
         hyprctl("reload")
-        # Hyprland forgets the layout at once; the daemon loads it again.
-        assert layout_of() == "dwindle", layout_of()
+        # Hyprland forgets the layout; the daemon loads it again, often before we can look.
+        wait_for(lambda: layout_loads() > loads, "the daemon to load the layout again")
         wait_for(lambda: layout_of() == "lua:hyprrex", "the layout to load again")
         wait_for(lambda: geometry() == arranged, "the arrangement")
 
