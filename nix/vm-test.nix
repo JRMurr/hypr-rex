@@ -356,6 +356,21 @@ pkgs.testers.runNixOSTest {
           machine.wait_until_succeeds("test -e /tmp/other", timeout=10 * SLOW)
           assert len(panes()) == before + 1, panes()
 
+      with subtest("a pane's window closes unasked, and its program lives on"):
+          rex(f"send -b {first} --submit 'sleep 4242'")
+          machine.wait_until_succeeds("pgrep -f '^sleep 4242'", timeout=10 * SLOW)
+
+          def address():
+              clients = json.loads(machine.succeed("as-user hyprctl clients -j"))
+              return next((c["address"] for c in clients if c["class"] == block_class(first)), None)
+
+          # By address: the daemon may open the block again in a new window.
+          closing = address()
+          dispatch(f'hl.dsp.window.close({{ window = "address:{closing}" }})')
+          wait_for(lambda: address() != closing, "the window to close")
+          machine.succeed("pgrep -f '^sleep 4242'")
+          assert first in tab("work")["blocks"], tab("work")
+
       with subtest("killing the session leaves no windows"):
           rex("kill work")
           wait_panes(0)

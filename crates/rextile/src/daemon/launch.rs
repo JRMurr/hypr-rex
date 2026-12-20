@@ -30,8 +30,9 @@ impl Launcher {
         ]
         .map(quote)
         .join(" ");
+        // No confirmation: closing the window only detaches, the program runs on in Rex.
         format!(
-            "{} --class={} -e {bridge}",
+            "{} --class={} --confirm-close-surface=false -e {bridge}",
             self.terminal,
             quote(&block_class(&pane.block))
         )
@@ -76,6 +77,7 @@ mod tests {
             [
                 "ghostty",
                 "--class=dev.rextile.b01a2-b",
+                "--confirm-close-surface=false",
                 "-e",
                 "/nix/store/x-rextile/bin/rextile",
                 "--server",
