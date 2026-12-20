@@ -19,6 +19,8 @@ pub enum Signal {
     Event(Value),
     /// The connection dropped. Calls on the last `Up`'s control fail until the next `Up`.
     Down,
+    /// Connecting failed, for a reason other than the last one given.
+    Unreachable(String),
 }
 
 pub type Signals = mpsc::UnboundedReceiver<Signal>;
@@ -28,17 +30,25 @@ pub fn link(server: Server) -> Signals {
     let (sender, signals) = mpsc::unbounded_channel();
     tokio::spawn(async move {
         let mut delay = FIRST_RETRY;
+        let mut said = String::new();
         loop {
             let (control, mut events) = match Control::subscribe(&server).await {
                 Ok(connected) => connected,
-                Err(_) if sender.is_closed() => return,
-                Err(_) => {
+                Err(err) => {
+                    let reason = format!("{err:#}");
+                    if reason != said {
+                        if sender.send(Signal::Unreachable(reason.clone())).is_err() {
+                            return;
+                        }
+                        said = reason;
+                    }
                     sleep(delay).await;
                     delay = (delay * 2).min(LONGEST_RETRY);
                     continue;
                 }
             };
             delay = FIRST_RETRY;
+            said.clear();
 
             if sender.send(Signal::Up(control)).is_err() {
                 return;
@@ -122,6 +132,16 @@ mod tests {
             .expect("the link to keep running")
     }
 
+    /// The next signal that isn't a reason Rex is unreachable.
+    async fn next_change(signals: &mut Signals) -> Signal {
+        loop {
+            match next(signals).await {
+                Signal::Unreachable(_) => continue,
+                signal => return signal,
+            }
+        }
+    }
+
     fn server(path: &Path) -> Server {
         Server::parse(path.to_str().unwrap())
     }
@@ -132,18 +152,20 @@ mod tests {
         // Nothing listens yet: the link keeps trying.
         let mut signals = link(server(&path));
         sleep(FIRST_RETRY * 3).await;
-        assert!(signals.try_recv().is_err());
+        while let Ok(signal) = signals.try_recv() {
+            assert!(matches!(signal, Signal::Unreachable(_)));
+        }
 
         let listener = UnixListener::bind(&path).unwrap();
         for event in ["first", "second"] {
             let served = serve_once(&listener, event);
-            let ((), up) = tokio::join!(served, next(&mut signals));
+            let ((), up) = tokio::join!(served, next_change(&mut signals));
             assert!(matches!(up, Signal::Up(_)));
-            match next(&mut signals).await {
+            match next_change(&mut signals).await {
                 Signal::Event(payload) => assert_eq!(payload["type"], event),
                 _ => panic!("expected the event"),
             }
-            assert!(matches!(next(&mut signals).await, Signal::Down));
+            assert!(matches!(next_change(&mut signals).await, Signal::Down));
         }
     }
 
@@ -155,7 +177,20 @@ mod tests {
 
         let server = Server::any([dead.to_str().unwrap(), path.to_str().unwrap()]);
         let mut signals = link(server);
-        let ((), up) = tokio::join!(serve_once(&listener, "hello"), next(&mut signals));
+        let ((), up) = tokio::join!(serve_once(&listener, "hello"), next_change(&mut signals));
         assert!(matches!(up, Signal::Up(_)));
+    }
+
+    #[tokio::test]
+    async fn says_why_rex_is_unreachable_once_per_reason() {
+        let path = socket("unreachable");
+        let mut signals = link(server(&path));
+        match next(&mut signals).await {
+            Signal::Unreachable(reason) => assert!(reason.contains("rex.sock"), "{reason}"),
+            _ => panic!("expected the reason"),
+        }
+        // The same failure again says nothing new.
+        sleep(FIRST_RETRY * 4).await;
+        assert!(signals.try_recv().is_err());
     }
 }

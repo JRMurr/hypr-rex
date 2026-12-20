@@ -134,6 +134,8 @@ impl Pane {
                 self.control.send_replace(None);
             }
             Signal::Event(event) => self.event(&event).await,
+            // The title says it's disconnected; the reason is the daemon's to log.
+            Signal::Unreachable(_) => {}
         }
         self.show_state().await
     }

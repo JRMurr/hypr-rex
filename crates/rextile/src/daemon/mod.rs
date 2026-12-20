@@ -155,6 +155,10 @@ impl Daemon {
                 }
                 Ok(())
             }
+            Signal::Unreachable(reason) => {
+                eprintln!("rextile: can't reach {}: {reason}", self.name(host));
+                Ok(())
+            }
             Signal::Up(control) => {
                 let Some(followed) = self.hosts.hosts.get_mut(host) else {
                     return Ok(());

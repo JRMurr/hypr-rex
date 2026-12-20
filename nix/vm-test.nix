@@ -763,6 +763,17 @@ pkgs.testers.runNixOSTest {
           wait_for(lambda: hosts() == {"attic": True}, "the host to connect")
           assert "upstairs @ attic" in rextile("ls"), rextile("ls")
 
+          # A block the local server runs on the host comes through the local server.
+          rex("new relayed --host attic")
+          wait_for(lambda: listed("relayed") is not None, "the relayed session", 30)
+          assert listed("relayed")["host"] is None, listed("relayed")
+          rextile("show relayed")
+          relayed = listed("relayed")["windows"][0]["blocks"][0]["block_id"]
+          wait_for(lambda: relayed in our_clients("address"), "the relayed pane", 30)
+          wait_for(lambda: not our_clients("title")[relayed].startswith(DISCONNECTED), "the relayed pane to connect", 30)
+          rex("kill relayed")
+          wait_for(lambda: relayed not in our_clients("address"), "the relayed pane to close")
+
           rextile("show upstairs")
           block = listed("upstairs")["windows"][0]["blocks"][0]["block_id"]
           wait_for(lambda: block in our_clients("address"), "the host's pane", 30)
@@ -774,6 +785,7 @@ pkgs.testers.runNixOSTest {
           wait_for(lambda: our_clients("title")[block].startswith(DISCONNECTED), "the host's pane to show it's disconnected")
           wait_for(lambda: hosts() == {"attic": False}, "the daemon to notice")
           assert connected(), "the local server is still there"
+          machine.wait_until_succeeds("as-user journalctl --user -u rextile -o cat | grep -q \"can't reach attic\"", timeout=10 * SLOW)
 
           # Started again while the host is away, the daemon keeps the host's window.
           machine.succeed("as-user systemctl --user restart rextile")
