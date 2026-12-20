@@ -1,6 +1,8 @@
 -- Hyprland config for `dev nest`, after a generated `local hypr_rex = "<binary>"`.
 -- No systemd or D-Bus environment import: the nest must not touch the host session.
 -- ALT, not SUPER: the host compositor takes SUPER first.
+-- Scale 1: left to itself, Hyprland picks 2 for the nest's window.
+hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1 })
 hl.config({
     general = { layout = "dwindle" },
     animations = { enabled = false },
