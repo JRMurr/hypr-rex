@@ -54,9 +54,10 @@ let
       REXTILE_VERSION = fullVersion;
       # Tests run in checks.tests.
       doCheck = false;
-      # Lua helpers for Hyprland configs.
+      # Lua helpers for Hyprland configs, and the Quickshell sidebar.
       postInstall = ''
         install -Dm644 ${../share/binds.lua} $out/share/rextile/binds.lua
+        cp -r --no-preserve=mode ${../share/sidebar} $out/share/rextile/sidebar
       '';
     }
   );

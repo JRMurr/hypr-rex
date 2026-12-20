@@ -112,6 +112,7 @@ pkgs.testers.runNixOSTest {
         rex
         rexServer
         asUser
+        pkgs.quickshell
         (pkgs.python3.withPackages (ps: [ ps.websockets ]))
       ];
     };
@@ -538,6 +539,75 @@ pkgs.testers.runNixOSTest {
 
           rex("kill streamed")
           wait_for(lambda: streamed("streamed") is None, "the session to go")
+          wait_panes(0)
+
+      SIDEBAR = "${nodes.machine.services.rextile.package}/share/rextile/sidebar"
+      # Its Theme.qml's sizes.
+      SIDEBAR_WIDTH, EDGE_WIDTH, PADDING, SESSION_HEIGHT, TAB_HEIGHT = 260, 6, 8, 30, 26
+      QEMU_LEFT_BUTTON = 1
+
+      def sidebar():
+          """The sidebar's width, and the width it reserves."""
+          layers = json.loads(machine.succeed("as-user hyprctl layers -j"))
+          widths = [
+              layer["w"]
+              for monitor in layers.values()
+              for level in monitor["levels"].values()
+              for layer in level
+              if layer["namespace"] == "rextile-sidebar"
+          ]
+          reserved = json.loads(machine.succeed("as-user hyprctl monitors -j"))[0]["reserved"]
+          return (widths[0] if widths else None, reserved[0])
+
+      def point(x, y):
+          dispatch(f"hl.dsp.cursor.move({{ x = {x}, y = {y} }})")
+          # The compositor tells clients of real motion only.
+          machine.send_monitor_command("mouse_move 1 0")
+
+      with subtest("the sidebar docks, and a click on a tab shows it"):
+          rex("new aside")
+          machine.wait_until_succeeds("as-user rextile ls | grep -q aside", timeout=10 * SLOW)
+          rex(f"send -b {tab('aside')['blocks'][0]} --submit 'sh ${./vm/report-blocked.sh}'")
+          machine.succeed(
+              f"as-user systemd-run --user --unit=sidebar --setenv=WAYLAND_DISPLAY=wayland-1 quickshell -p {SIDEBAR}"
+          )
+          wait_for(lambda: sidebar() == (SIDEBAR_WIDTH, SIDEBAR_WIDTH), "the docked sidebar", 30)
+          wait_for(lambda: tab("aside")["status"]["state"] == "blocked", "the report")
+
+          y = PADDING
+          for session in json.loads(rextile("ls --json"))["sessions"]:
+              y += SESSION_HEIGHT
+              if session["label"] == "aside":
+                  break
+              y += TAB_HEIGHT * len(session["windows"])
+          point(SIDEBAR_WIDTH // 2, y + TAB_HEIGHT // 2)
+          time.sleep(1)
+          machine.screenshot("sidebar")
+          machine.send_monitor_command(f"mouse_button {QEMU_LEFT_BUTTON}")
+          machine.send_monitor_command("mouse_button 0")
+          wait_for(lambda: tab("aside")["shown"], "the clicked tab")
+          wait_panes(1)
+          x, _, width, _ = geometry()[tab("aside")["blocks"][0]]
+          assert x >= SIDEBAR_WIDTH and x + width <= MONITOR_WIDTH, (x, width)
+          machine.screenshot("sidebar-shown")
+
+      with subtest("hidden, the sidebar gives its space back and peeks at the edge"):
+          point(MONITOR_WIDTH // 2, 400)
+          machine.succeed(f"as-user quickshell ipc -p {SIDEBAR} call sidebar toggle")
+          wait_for(lambda: sidebar() == (EDGE_WIDTH, 0), "the sidebar to hide")
+
+          point(1, 400)
+          wait_for(lambda: sidebar() == (SIDEBAR_WIDTH, 0), "the sidebar to peek")
+          point(MONITOR_WIDTH // 2, 400)
+          wait_for(lambda: sidebar() == (EDGE_WIDTH, 0), "the sidebar to hide again")
+
+          machine.succeed(f"as-user quickshell ipc -p {SIDEBAR} call sidebar toggle")
+          wait_for(lambda: sidebar() == (SIDEBAR_WIDTH, SIDEBAR_WIDTH), "the sidebar to dock")
+
+          journal = machine.succeed("as-user journalctl --user -u sidebar -o cat")
+          assert "WARN scene" not in journal and "ERROR" not in journal, journal
+          machine.succeed("as-user systemctl --user stop sidebar")
+          rex("kill aside")
           wait_panes(0)
 
       with subtest("the menu creates a session and shows it"):
