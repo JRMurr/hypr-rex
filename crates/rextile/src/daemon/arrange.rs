@@ -198,7 +198,10 @@ impl Daemon {
             return;
         };
         let (method, args) = intent.request(&session.id);
-        if let Err(err) = self.control.call::<Value>(method, args).await {
+        let Ok(control) = self.rex() else {
+            return;
+        };
+        if let Err(err) = control.call::<Value>(method, args).await {
             eprintln!("rextile: {method}: {err:#}");
         }
     }

@@ -143,7 +143,7 @@ impl Daemon {
         if let Some(label) = label {
             params["label"] = json!(label);
         }
-        let created: Created = self.control.call("session.create", params).await?;
+        let created: Created = self.rex()?.call("session.create", params).await?;
         let window = created
             .initial_windows
             .first()
@@ -159,7 +159,7 @@ impl Daemon {
     async fn new_tab(&mut self, target: &str) -> Result<Value> {
         let session = self.session_of(target)?;
         let created: NewWindow = self
-            .control
+            .rex()?
             .call(
                 "session.new_window",
                 json!({"session_id": session, "layout": shell()}),
@@ -177,7 +177,7 @@ impl Daemon {
     /// Destroy a session; its windows close when Rex reports it gone.
     async fn kill(&mut self, target: &str) -> Result<Value> {
         let session = self.session_of(target)?;
-        self.control
+        self.rex()?
             .call::<Value>("session.destroy", json!({"session_id": session}))
             .await?;
         Ok(json!({"session_id": session}))
@@ -187,7 +187,7 @@ impl Daemon {
     async fn split(&mut self, side: Side) -> Result<Value> {
         let (session, block) = self.focused_block().await?;
         let split: Value = self
-            .control
+            .rex()?
             .call("session.new_split", split_args(&session, &block, side))
             .await?;
         // Now, not on Rex's event: that names the revision refresh just took, so it's skipped.
@@ -200,7 +200,7 @@ impl Daemon {
     async fn close(&mut self) -> Result<Value> {
         let (session, block) = self.focused_block().await?;
         let closed: Value = self
-            .control
+            .rex()?
             .call(
                 "block.close",
                 json!({"session_id": session, "block_id": block}),
@@ -284,7 +284,7 @@ impl Daemon {
                 json!({"session_id": session.id, "label": session.label, "windows": windows})
             })
             .collect();
-        json!({"sessions": sessions})
+        json!({"connected": self.control.is_some(), "sessions": sessions})
     }
 
     fn list_block(&self, id: &str) -> Value {

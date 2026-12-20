@@ -11,6 +11,9 @@ const TITLE_COMMANDS: [&[u8]; 3] = [b"0", b"1", b"2"];
 /// Longest OSC command number held while deciding whether it sets a title.
 const LONGEST_COMMAND: usize = 4;
 
+/// Starts the title of a pane that isn't live.
+pub const DISCONNECTED: &str = "[disconnected] ";
+
 /// The window title for a block's labels and its program's title.
 pub fn compose(session: &str, tab: &str, block: &str, program: &str) -> String {
     let mut title = [session, tab, block]

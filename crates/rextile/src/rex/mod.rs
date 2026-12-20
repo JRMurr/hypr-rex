@@ -3,6 +3,7 @@
 pub mod apc;
 pub mod control;
 pub mod data;
+pub mod link;
 pub mod wire;
 
 use std::path::PathBuf;

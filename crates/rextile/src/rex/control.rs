@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -77,8 +77,8 @@ impl Control {
                         next_id += 1;
                         let id = next_id.to_string();
                         let message = json!({"type": "request", "id": id, "method": method, "payload": payload});
-                        if let Err(err) = websocket.send(Message::text(message.to_string())).await {
-                            let _ = reply.send(Err(err.into()));
+                        if websocket.send(Message::text(message.to_string())).await.is_err() {
+                            let _ = reply.send(Err(Lost.into()));
                             break;
                         }
                         pending.insert(id, reply);
@@ -104,7 +104,7 @@ impl Control {
             }
 
             for (_, reply) in pending {
-                let _ = reply.send(Err(anyhow!("control connection closed")));
+                let _ = reply.send(Err(Lost.into()));
             }
         });
 
@@ -121,11 +121,9 @@ impl Control {
         self.requests
             .send((method.to_string(), payload, reply))
             .await
-            .map_err(|_| anyhow!("control connection closed"))?;
+            .map_err(|_| Lost)?;
 
-        let value = response
-            .await
-            .map_err(|_| anyhow!("control connection closed"))??;
+        let value = response.await.map_err(|_| Lost)??;
         serde_json::from_value(value).with_context(|| format!("reading {method} result"))
     }
 
@@ -139,6 +137,32 @@ impl Control {
         let payload = json!({"session_id": block.session, "block_id": block.id, "args": args});
         self.call(&format!("{TERMINAL_METHODS}.{method}"), payload)
             .await
+    }
+}
+
+/// The connection closed: the call may or may not have run.
+#[derive(Debug)]
+pub struct Lost;
+
+impl std::fmt::Display for Lost {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "control connection closed")
+    }
+}
+
+impl std::error::Error for Lost {}
+
+/// Whether `err` came from the connection closing, rather than from the server or the caller.
+pub fn lost(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<Lost>().is_some()
+}
+
+/// `result`, unless it failed only because the connection closed: a reconnect follows, and the
+/// caller redoes what it needs then.
+pub fn unless_lost(result: Result<()>) -> Result<()> {
+    match result {
+        Err(err) if lost(&err) => Ok(()),
+        other => other,
     }
 }
 

@@ -18,7 +18,8 @@ use tokio::sync::watch;
 use crate::hypr::{self, Client, Event, Hypr};
 use crate::model::{Session, Tree, View, class_block, workspace};
 use crate::rex::Server;
-use crate::rex::control::{Block, Control, refused};
+use crate::rex::control::{Block, Control, Lost, refused, unless_lost};
+use crate::rex::link::{Signal, link};
 use crate::status::{Report, Reports, Sight};
 use arrange::Intent;
 pub use launch::Launcher;
@@ -34,7 +35,8 @@ struct Spawn {
 }
 
 struct Daemon {
-    control: Control,
+    /// `None` while Rex is away. What it last said is kept, windows and all, until it is back.
+    control: Option<Control>,
     hypr: Hypr,
     launcher: Launcher,
     sessions: BTreeMap<String, Session>,
@@ -56,7 +58,7 @@ struct Daemon {
 pub async fn run(server: Server, launcher: Launcher) -> Result<()> {
     let hypr = Hypr::from_env()?;
     let mut hypr_events = hypr.events().await?;
-    let (control, mut rex_events) = Control::subscribe(&server).await?;
+    let mut signals = link(server);
 
     let path = ipc::socket()?;
     let _ = std::fs::remove_file(&path);
@@ -64,7 +66,7 @@ pub async fn run(server: Server, launcher: Launcher) -> Result<()> {
         UnixListener::bind(&path).with_context(|| format!("binding {}", path.display()))?;
 
     let mut daemon = Daemon {
-        control,
+        control: None,
         hypr,
         launcher,
         sessions: BTreeMap::new(),
@@ -78,22 +80,22 @@ pub async fn run(server: Server, launcher: Launcher) -> Result<()> {
         pushed: BTreeMap::new(),
     };
     daemon.install().await?;
-    daemon.load().await?;
-    daemon.sync().await?;
-    daemon.look().await?;
     daemon.publish();
-    eprintln!("rextile: daemon ready, {} sessions", daemon.sessions.len());
 
     let mut tick = tokio::time::interval(TICK);
     loop {
         tokio::select! {
-            event = rex_events.recv() => {
-                let event = event.context("lost the Rex server")?;
-                daemon.rex_event(event).await?;
+            // Rex going away mid-request is no error: a `Down` follows, then an `Up`, which
+            // reads everything again.
+            signal = signals.recv() => {
+                let signal = signal.context("the Rex link stopped")?;
+                let handled = daemon.signal(signal).await;
+                unless_lost(handled)?;
             }
             event = hypr_events.next() => {
                 let event = event?.context("lost Hyprland")?;
-                daemon.hypr_event(event).await?;
+                let handled = daemon.hypr_event(event).await;
+                unless_lost(handled)?;
             }
             accepted = listener.accept() => {
                 let (stream, _) = accepted?;
@@ -103,7 +105,8 @@ pub async fn run(server: Server, launcher: Launcher) -> Result<()> {
             }
             _ = tick.tick() => {
                 if daemon.expire() {
-                    daemon.sync().await?;
+                    let handled = daemon.sync().await;
+                    unless_lost(handled)?;
                 }
             }
         }
@@ -112,21 +115,55 @@ pub async fn run(server: Server, launcher: Launcher) -> Result<()> {
 }
 
 impl Daemon {
-    /// Start receiving every session's events, then read each session.
+    /// The connection to Rex; a [`Lost`] error while it is away.
+    fn rex(&self) -> Result<&Control> {
+        Ok(self.control.as_ref().ok_or(Lost)?)
+    }
+
+    async fn signal(&mut self, signal: Signal) -> Result<()> {
+        match signal {
+            Signal::Event(event) => self.rex_event(event).await,
+            Signal::Down => {
+                eprintln!("rextile: lost Rex; keeping the windows until it is back");
+                self.control = None;
+                Ok(())
+            }
+            Signal::Up(control) => {
+                self.control = Some(control);
+                self.load().await?;
+                self.sync().await?;
+                self.look().await?;
+                eprintln!(
+                    "rextile: connected to Rex, {} sessions",
+                    self.sessions.len()
+                );
+                Ok(())
+            }
+        }
+    }
+
+    /// Start receiving every session's events, then read each session, anew: sessions that
+    /// ended while Rex was away are dropped.
     async fn load(&mut self) -> Result<()> {
         #[derive(serde::Deserialize)]
         struct Listed {
             sessions: Option<Vec<Value>>,
         }
         let listed: Listed = self
-            .control
+            .rex()?
             .call("session.attach_all", json!({"event_scope": "all"}))
             .await?;
 
-        for session in listed.sessions.unwrap_or_default() {
-            let Some(id) = session["session_id"].as_str() else {
-                continue;
-            };
+        let ids: BTreeSet<String> = listed
+            .sessions
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|s| s["session_id"].as_str().map(str::to_string))
+            .collect();
+        self.sessions.retain(|id, _| ids.contains(id));
+        // Programs may have changed what they report, or restarted.
+        self.reports.clear();
+        for id in &ids {
             self.refresh(id).await?;
         }
         Ok(())
@@ -134,7 +171,7 @@ impl Daemon {
 
     async fn refresh(&mut self, session: &str) -> Result<()> {
         let view = self
-            .control
+            .rex()?
             .call::<View>("session.view", json!({"session_id": session}));
         let view = match view.await {
             Ok(view) => view,
@@ -172,7 +209,10 @@ impl Daemon {
                 session: session.to_string(),
                 id: id.clone(),
             };
-            match read_reports(&self.control, &block).await {
+            let Ok(control) = self.rex() else {
+                return;
+            };
+            match read_reports(control, &block).await {
                 Ok(reports) => {
                     self.reports.insert(block.id, reports);
                 }
@@ -290,8 +330,12 @@ impl Daemon {
         self.sync().await
     }
 
-    /// Read Hyprland's windows and bring them in line with Rex.
+    /// Read Hyprland's windows and bring them in line with Rex. Not while Rex is away: what it
+    /// last said may be out of date.
     async fn sync(&mut self) -> Result<()> {
+        if self.control.is_none() {
+            return Ok(());
+        }
         self.clients = self.hypr.clients().await?;
         self.opened.extend(adopted(&self.clients));
 

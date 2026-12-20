@@ -1,0 +1,143 @@
+//! A control connection that comes back: it reconnects, with backoff, whenever Rex goes away.
+
+use std::time::Duration;
+
+use serde_json::Value;
+use tokio::{sync::mpsc, time::sleep};
+
+use super::{Server, control::Control};
+
+const FIRST_RETRY: Duration = Duration::from_millis(100);
+const LONGEST_RETRY: Duration = Duration::from_secs(5);
+
+/// What the link reports, in order.
+pub enum Signal {
+    /// Connected, for the first time or again. Attachments made on an earlier connection are
+    /// gone and must be made again.
+    Up(Control),
+    /// A server event on the current connection.
+    Event(Value),
+    /// The connection dropped. Calls on the last `Up`'s control fail until the next `Up`.
+    Down,
+}
+
+pub type Signals = mpsc::UnboundedReceiver<Signal>;
+
+/// Keep a control connection to `server` until the signals are dropped.
+pub fn link(server: Server) -> Signals {
+    let (sender, signals) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let mut delay = FIRST_RETRY;
+        loop {
+            let (control, mut events) = match Control::subscribe(&server).await {
+                Ok(connected) => connected,
+                Err(_) if sender.is_closed() => return,
+                Err(_) => {
+                    sleep(delay).await;
+                    delay = (delay * 2).min(LONGEST_RETRY);
+                    continue;
+                }
+            };
+            delay = FIRST_RETRY;
+
+            if sender.send(Signal::Up(control)).is_err() {
+                return;
+            }
+            while let Some(event) = events.recv().await {
+                if sender.send(Signal::Event(event)).is_err() {
+                    return;
+                }
+            }
+            if sender.send(Signal::Down).is_err() {
+                return;
+            }
+        }
+    });
+    signals
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use futures_util::{SinkExt, StreamExt};
+    use serde_json::json;
+    use tokio::net::UnixListener;
+    use tokio::time::timeout;
+    use tokio_tungstenite::tungstenite::{
+        Message,
+        handshake::server::{Request, Response},
+        http::header::SEC_WEBSOCKET_PROTOCOL,
+    };
+
+    use super::*;
+
+    const PATIENCE: Duration = Duration::from_secs(10);
+
+    fn socket(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("rextile-link-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("rex.sock")
+    }
+
+    /// A Rex server that welcomes one client, sends it `event`, then hangs up.
+    async fn serve_once(listener: &UnixListener, event: &str) {
+        let (stream, _) = listener.accept().await.unwrap();
+        let echo_protocol = |request: &Request, mut response: Response| {
+            let protocol = request.headers()[SEC_WEBSOCKET_PROTOCOL].clone();
+            response
+                .headers_mut()
+                .insert(SEC_WEBSOCKET_PROTOCOL, protocol);
+            Ok(response)
+        };
+        let mut websocket = tokio_tungstenite::accept_hdr_async(stream, echo_protocol)
+            .await
+            .unwrap();
+
+        websocket.next().await.unwrap().unwrap();
+        let welcome = json!({"type": "welcome"});
+        websocket
+            .send(Message::text(welcome.to_string()))
+            .await
+            .unwrap();
+        let event = json!({"type": "event", "payload": {"type": event}});
+        websocket
+            .send(Message::text(event.to_string()))
+            .await
+            .unwrap();
+        websocket.close(None).await.unwrap();
+    }
+
+    async fn next(signals: &mut Signals) -> Signal {
+        timeout(PATIENCE, signals.recv())
+            .await
+            .expect("a signal in time")
+            .expect("the link to keep running")
+    }
+
+    fn server(path: &Path) -> Server {
+        Server::parse(path.to_str().unwrap())
+    }
+
+    #[tokio::test]
+    async fn connects_once_rex_is_up_and_again_after_it_drops() {
+        let path = socket("reconnect");
+        // Nothing listens yet: the link keeps trying.
+        let mut signals = link(server(&path));
+        sleep(FIRST_RETRY * 3).await;
+        assert!(signals.try_recv().is_err());
+
+        let listener = UnixListener::bind(&path).unwrap();
+        for event in ["first", "second"] {
+            let served = serve_once(&listener, event);
+            let ((), up) = tokio::join!(served, next(&mut signals));
+            assert!(matches!(up, Signal::Up(_)));
+            match next(&mut signals).await {
+                Signal::Event(payload) => assert_eq!(payload["type"], event),
+                _ => panic!("expected the event"),
+            }
+            assert!(matches!(next(&mut signals).await, Signal::Down));
+        }
+    }
+}

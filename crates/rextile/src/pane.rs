@@ -1,4 +1,6 @@
-//! `rextile pane`: one Rex terminal block in the local terminal.
+//! `rextile pane`: one Rex terminal block in the local terminal. It outlives its connection:
+//! while Rex is away it shows that it is disconnected, drops what is typed, and picks up where
+//! it left off once Rex is back.
 
 use std::time::Duration;
 
@@ -7,8 +9,9 @@ use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, Stdout},
     signal::unix::{SignalKind, signal},
+    sync::watch,
     task::JoinHandle,
-    time::{Instant, sleep},
+    time::{Instant, sleep_until},
 };
 
 use crate::{
@@ -18,8 +21,9 @@ use crate::{
     rex::{
         Server,
         apc::{Piece, Splitter},
-        control::{Block, Control},
+        control::{Block, Control, Lost, Refusal, lost, unless_lost},
         data::{Next, Resume, Stream},
+        link::{Signal, link},
     },
     screen, title, tty,
 };
@@ -29,8 +33,6 @@ const RESET: &[u8] = b"\x1bc";
 const STDIN_BUFFER: usize = 4096;
 const TITLE_CHANGED: &str = "title_changed";
 
-/// How long Rex keeps a dropped stream for a resume.
-const RESUME_WINDOW: Duration = Duration::from_secs(60);
 const FIRST_RETRY: Duration = Duration::from_millis(100);
 const LONGEST_RETRY: Duration = Duration::from_secs(5);
 
@@ -45,80 +47,209 @@ pub enum End {
 
 /// Show `block` here until it closes or the pane is told to stop.
 pub async fn run(server: Server, block: Block) -> Result<End> {
-    let (control, mut events) = Control::subscribe(&server).await?;
-    control
-        .call::<Value>("session.attach", json!({"session_id": block.session}))
-        .await?;
-    claim(&control, &block).await?;
-
     let _raw = tty::RawMode::enable()?;
-    let mut out = tokio::io::stdout();
-    let mut stream = Stream::open(&server, &control, &block).await?;
-    let mut splitter = attach(&mut stream, &mut out).await?;
-    let mut filter = title::Filter::default();
-
-    let mut title = Title {
-        labels: labels(&control, &block).await?,
-        program: program_title(&control, &block).await?,
-        written: String::new(),
+    let mut signals = link(server.clone());
+    let (control, typed_to) = watch::channel(None);
+    let mut pane = Pane {
+        server,
+        block: block.clone(),
+        out: tokio::io::stdout(),
+        control,
+        stream: None,
+        resume: None,
+        splitter: Splitter::new(0),
+        filter: title::Filter::default(),
+        title: Title::default(),
+        retry_at: Instant::now(),
+        delay: FIRST_RETRY,
     };
-    title.write(&mut out).await?;
+    pane.show_state().await?;
 
     // Outside Hyprland there is no focus to follow.
     let mut focus = Focus::follow(&block).await;
 
-    let mut input = spawn_input(control.clone(), block.clone());
+    let mut input = spawn_input(typed_to, block);
     let mut winch = signal(SignalKind::window_change())?;
     let mut hangup = signal(SignalKind::hangup())?;
     let mut terminate = signal(SignalKind::terminate())?;
 
     loop {
         tokio::select! {
-            next = stream.next() => match next {
-                Next::Bytes(bytes) => relay(&mut splitter, &mut filter, &bytes, &mut out).await?,
-                Next::BlockClosed => return Ok(End::BlockClosed),
-                Next::Ended => {
-                    stream = Stream::open(&server, &control, &block).await?;
-                    splitter = attach(&mut stream, &mut out).await?;
-                    filter = title::Filter::default();
-                    title.rewrite(&mut out).await?;
+            signal = signals.recv() => {
+                pane.signal(signal.context("the Rex link stopped")?).await?;
+            }
+            next = read(&mut pane.stream) => {
+                if let Some(end) = pane.next(next).await? {
+                    return Ok(end);
                 }
-                Next::Lost => {
-                    let resume = stream.resume_point();
-                    stream = match reconnect(&server, resume).await? {
-                        Some(resumed) => resumed,
-                        None => {
-                            let mut fresh = Stream::open(&server, &control, &block).await?;
-                            splitter = attach(&mut fresh, &mut out).await?;
-                            filter = title::Filter::default();
-                            title.rewrite(&mut out).await?;
-                            fresh
-                        }
-                    };
-                }
-            },
+            }
+            _ = sleep_until(pane.retry_at), if pane.wants_stream() => pane.reopen().await?,
             ended = &mut input => {
                 ended.context("input task")??;
                 return Ok(End::StdinClosed);
             }
-            Some(event) = events.recv() => {
-                match change(&event, &block) {
-                    // Keep the old labels if the view is gone, as when the session closes.
-                    Some(Change::Labels) => {
-                        if let Ok(labels) = labels(&control, &block).await {
-                            title.labels = labels;
-                        }
-                    }
-                    Some(Change::Program(program)) => title.program = program,
-                    None => continue,
-                }
-                title.write(&mut out).await?;
-            }
-            _ = winch.recv() => claim(&control, &block).await?,
-            _ = focus.gained() => claim(&control, &block).await?,
+            _ = winch.recv() => pane.claim().await?,
+            _ = focus.gained() => pane.claim().await?,
             _ = hangup.recv() => return Ok(End::Hangup),
             _ = terminate.recv() => return Ok(End::Hangup),
         }
+    }
+}
+
+struct Pane {
+    server: Server,
+    block: Block,
+    out: Stdout,
+    /// The connection to Rex; `None` while it is away. Shared with the input task.
+    control: watch::Sender<Option<Control>>,
+    stream: Option<Stream>,
+    /// Where the dropped stream picks up; `None` when a new one is needed.
+    resume: Option<Resume>,
+    splitter: Splitter,
+    filter: title::Filter,
+    title: Title,
+    /// When to try for a stream next.
+    retry_at: Instant,
+    delay: Duration,
+}
+
+impl Pane {
+    fn rex(&self) -> Result<Control> {
+        Ok(self.control.borrow().clone().ok_or(Lost)?)
+    }
+
+    fn wants_stream(&self) -> bool {
+        self.stream.is_none() && self.control.borrow().is_some()
+    }
+
+    async fn signal(&mut self, signal: Signal) -> Result<()> {
+        match signal {
+            Signal::Up(control) => {
+                self.control.send_replace(Some(control));
+                unless_lost(self.attach().await)?;
+                self.retry_at = Instant::now();
+                self.delay = FIRST_RETRY;
+            }
+            Signal::Down => {
+                self.control.send_replace(None);
+            }
+            Signal::Event(event) => self.event(&event).await,
+        }
+        self.show_state().await
+    }
+
+    /// Follow the block's session, own the block, and read its title anew.
+    async fn attach(&mut self) -> Result<()> {
+        let control = self.rex()?;
+        control
+            .call::<Value>("session.attach", json!({"session_id": self.block.session}))
+            .await?;
+        claim(&control, &self.block).await?;
+
+        // Kept as they were if unreadable now.
+        if let Ok(labels) = labels(&control, &self.block).await {
+            self.title.labels = labels;
+        }
+        if let Ok(program) = program_title(&control, &self.block).await {
+            self.title.program = program;
+        }
+        Ok(())
+    }
+
+    async fn claim(&mut self) -> Result<()> {
+        let Ok(control) = self.rex() else {
+            return Ok(());
+        };
+        unless_lost(claim(&control, &self.block).await)
+    }
+
+    async fn event(&mut self, event: &Value) {
+        let Ok(control) = self.rex() else {
+            return;
+        };
+        match change(event, &self.block) {
+            // Keep the old labels if the view is gone, as when the session closes.
+            Some(Change::Labels) => {
+                if let Ok(labels) = labels(&control, &self.block).await {
+                    self.title.labels = labels;
+                }
+            }
+            Some(Change::Program(program)) => self.title.program = program,
+            None => {}
+        }
+    }
+
+    /// Act on what the stream gave. `Some` when the pane is done.
+    async fn next(&mut self, next: Next) -> Result<Option<End>> {
+        match next {
+            Next::Bytes(bytes) => {
+                relay(&mut self.splitter, &mut self.filter, &bytes, &mut self.out).await?;
+                return Ok(None);
+            }
+            Next::BlockClosed => return Ok(Some(End::BlockClosed)),
+            Next::Ended => self.resume = None,
+            Next::Lost => self.resume = self.stream.as_ref().map(Stream::resume_point),
+        }
+        self.stream = None;
+        self.retry_at = Instant::now();
+        self.show_state().await?;
+        Ok(None)
+    }
+
+    /// Get a stream again: resume the dropped one, or start anew. A failure that may pass is
+    /// tried again later.
+    async fn reopen(&mut self) -> Result<()> {
+        match self.open().await {
+            Ok(()) => self.delay = FIRST_RETRY,
+            Err(err) if err.downcast_ref::<Refusal>().is_some() => {
+                return Err(err.context("opening the stream"));
+            }
+            Err(err) => {
+                if !lost(&err) {
+                    eprintln!("rextile: opening the stream: {err:#}");
+                }
+                self.retry_at = Instant::now() + self.delay;
+                self.delay = (self.delay * 2).min(LONGEST_RETRY);
+            }
+        }
+        self.show_state().await
+    }
+
+    async fn open(&mut self) -> Result<()> {
+        if let Some(resume) = self.resume.take() {
+            match Stream::resume(&self.server, resume).await {
+                Ok(Ok(stream)) => {
+                    self.stream = Some(stream);
+                    return Ok(());
+                }
+                // Rex no longer has it, as after a restart: start anew.
+                Ok(Err(_refused)) => {}
+                Err(err) => {
+                    self.resume = Some(resume);
+                    return Err(err);
+                }
+            }
+        }
+
+        let mut stream = Stream::open(&self.server, &self.rex()?, &self.block).await?;
+        self.splitter = paint(&mut stream, &mut self.out).await?;
+        self.filter = title::Filter::default();
+        self.stream = Some(stream);
+        self.title.rewrite(&mut self.out).await
+    }
+
+    /// Show in the title whether the pane is live.
+    async fn show_state(&mut self) -> Result<()> {
+        self.title.connected = self.stream.is_some() && self.control.borrow().is_some();
+        self.title.write(&mut self.out).await
+    }
+}
+
+/// The stream's next message; never, without a stream.
+async fn read(stream: &mut Option<Stream>) -> Next {
+    match stream {
+        Some(stream) => stream.next().await,
+        None => std::future::pending().await,
     }
 }
 
@@ -172,7 +303,7 @@ impl Focus {
 
 /// Read the stream until its snapshot is whole, paint it over a reset terminal, and relay what
 /// followed it.
-async fn attach(stream: &mut Stream, out: &mut Stdout) -> Result<Splitter> {
+async fn paint(stream: &mut Stream, out: &mut Stdout) -> Result<Splitter> {
     let mut received = Vec::new();
     loop {
         match stream.next().await {
@@ -213,19 +344,28 @@ async fn relay(
 }
 
 /// The local window's title, kept to the block's labels and its program's title.
+#[derive(Default)]
 struct Title {
     labels: Option<Labels>,
     program: String,
+    /// Whether the pane is live; marked in the title when it isn't.
+    connected: bool,
     /// What the local terminal was last given.
     written: String,
 }
 
 impl Title {
     fn text(&self) -> String {
-        let Some(labels) = &self.labels else {
-            return title::compose("", "", "", &self.program);
+        let text = match &self.labels {
+            Some(labels) => {
+                title::compose(&labels.session, &labels.tab, &labels.block, &self.program)
+            }
+            None => title::compose("", "", "", &self.program),
         };
-        title::compose(&labels.session, &labels.tab, &labels.block, &self.program)
+        if self.connected {
+            return text;
+        }
+        format!("{}{text}", title::DISCONNECTED)
     }
 
     /// Set the title, if it changed.
@@ -289,28 +429,9 @@ async fn program_title(control: &Control, block: &Block) -> Result<String> {
     Ok(answer["title"].as_str().unwrap_or_default().to_string())
 }
 
-/// Resume a dropped stream, retrying with backoff while Rex keeps it. `None` if Rex refused,
-/// and a new stream is needed.
-async fn reconnect(server: &Server, resume: Resume) -> Result<Option<Stream>> {
-    let deadline = Instant::now() + RESUME_WINDOW;
-    let mut delay = FIRST_RETRY;
-    loop {
-        match Stream::resume(server, resume).await {
-            Ok(Ok(stream)) => return Ok(Some(stream)),
-            Ok(Err(_refused)) => return Ok(None),
-            Err(err) if Instant::now() >= deadline => {
-                return Err(err.context("resuming the stream"));
-            }
-            Err(_) => {}
-        }
-
-        sleep(delay).await;
-        delay = (delay * 2).min(LONGEST_RETRY);
-    }
-}
-
-/// Type stdin into the block, in order, until stdin closes.
-fn spawn_input(control: Control, block: Block) -> JoinHandle<Result<()>> {
+/// Type stdin into the block, in order, until stdin closes. What is typed while Rex is away is
+/// dropped: held, it would land in whatever runs once Rex is back.
+fn spawn_input(control: watch::Receiver<Option<Control>>, block: Block) -> JoinHandle<Result<()>> {
     tokio::spawn(async move {
         let mut stdin = tokio::io::stdin();
         let mut buffer = vec![0; STDIN_BUFFER];
@@ -325,9 +446,13 @@ fn spawn_input(control: Control, block: Block) -> JoinHandle<Result<()>> {
             if text.is_empty() {
                 continue;
             }
-            control
+            let Some(control) = control.borrow().clone() else {
+                continue;
+            };
+            let written = control
                 .terminal::<Value>(&block, "write", json!({"data": text}))
-                .await?;
+                .await;
+            unless_lost(written.map(drop))?;
         }
     })
 }

@@ -22,12 +22,12 @@ let
     exec ${pkgs.util-linux}/bin/runuser -u ${user} --preserve-environment -- "$@"
   '';
 
-  # The throwaway Rex server, like `dev rex`.
+  # The throwaway Rex server, like `dev rex`, but restoring its sessions when restarted.
   rexServer = pkgs.writeShellScriptBin "rex-server" ''
     mkdir -p /tmp/rex/state
     : > /tmp/rex/init.lua
     exec rex server run --listen "${rexSocket}" --state-dir /tmp/rex/state \
-      --restore=false --config /tmp/rex/init.lua
+      --config /tmp/rex/init.lua
   '';
 
   # A stand-in for rofi: answers each prompt from the next line of /tmp/picks, picking the first
@@ -627,6 +627,59 @@ pkgs.testers.runNixOSTest {
           assert "made-by-menu" not in rextile("ls")
 
       machine.succeed("as-user systemctl --user is-active rextile")
+
+      DISCONNECTED = "[disconnected] "
+
+      def our_clients(field):
+          """A field of each of our windows, by block."""
+          clients = json.loads(machine.succeed("as-user hyprctl clients -j"))
+          return {
+              "block:" + c["class"].removeprefix("dev.rextile.b"): c[field]
+              for c in clients
+              if c["class"].startswith("dev.rextile.b")
+          }
+
+      def daemon_pid():
+          return machine.succeed("as-user systemctl --user show -p MainPID --value rextile").strip()
+
+      def connected():
+          return json.loads(rextile("ls --json"))["connected"]
+
+      with subtest("a Rex restart keeps the daemon and its windows, and the panes come back"):
+          rex("new survivor")
+          machine.wait_until_succeeds("as-user rextile ls | grep -q survivor", timeout=10 * SLOW)
+          rextile("show survivor")
+          block = tab("survivor")["blocks"][0]
+          wait_for(lambda: block in our_clients("address"), "the pane", 30)
+          windows, daemon = our_clients("address"), daemon_pid()
+
+          machine.succeed("as-user systemctl --user stop rex-server")
+          wait_for(lambda: our_clients("title")[block].startswith(DISCONNECTED), "the pane to show it's disconnected")
+          wait_for(lambda: not connected(), "the daemon to notice")
+          assert "survivor" in rextile("ls")
+          assert our_clients("address") == windows, (our_clients("address"), windows)
+          # Typed while away: dropped, not held for whatever runs once Rex is back.
+          focus(block)
+          machine.send_chars("echo typed-while-away\n")
+
+          machine.succeed("as-user systemd-run --user --unit=rex-server rex-server")
+          wait_for(connected, "the daemon to reconnect", 30)
+          wait_for(lambda: not our_clients("title")[block].startswith(DISCONNECTED), "the pane to reconnect", 30)
+          assert our_clients("address") == windows, (our_clients("address"), windows)
+          assert daemon_pid() == daemon, (daemon_pid(), daemon)
+          # It claimed its block again, so its size applies.
+          size = rex_call("com.superlogical.terminal.size", {
+              "session_id": session_id("survivor"), "block_id": block, "args": {},
+          })
+          assert size.get("owner"), size
+
+          focus(block)
+          machine.send_chars("echo typed-once-back\n")
+          machine.wait_until_succeeds(f"as-user rex -S ${rexSocket} --autostart=false capture -b {block} | grep -q '^typed-once-back'", timeout=10 * SLOW)
+          assert "typed-while-away" not in rex(f"capture -b {block}")
+
+          rex("kill survivor")
+          wait_for(lambda: block not in our_clients("address"), "the pane to close")
 
       with subtest("without the daemon the menu says offline at once"):
           machine.succeed("as-user systemctl --user stop rextile")
