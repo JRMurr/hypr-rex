@@ -72,6 +72,17 @@ let
   menuConfig = pkgs.writeText "menu.toml" ''
     menu = "${stubPicker}"
   '';
+
+  # Opens the given pane 40 times, typing into each from the start.
+  typeWhileConnecting = pkgs.writeText "type-while-connecting" ''
+    for batch in 1 2 3 4; do
+      for pane in $(seq 10); do
+        while sleep 0.001 && echo 2> /dev/null; do :; done |
+          timeout 1 script -qfc "stty cols 100 rows 30; $1" /tmp/typed-$batch-$pane.out > /dev/null &
+      done
+      wait
+    done
+  '';
 in
 pkgs.testers.runNixOSTest {
   name = "rextile-vm";
@@ -605,10 +616,22 @@ pkgs.testers.runNixOSTest {
           return json.loads(rextile("ls --json"))["connected"]
 
       PROXY = "${runtimeDir}/proxy.sock"
-      COUNTED = 1000
+      PANE_OUT = "/tmp/pane.out"
+      # Full reset: what a pane starts a repaint with.
+      RESET = "\x1bc"
 
-      with subtest("a pane resumes a dropped stream with nothing lost"):
-          # Panes reach Rex through a proxy, whose connections drop as a network's would.
+      def shown(marker, timeout=10):
+          machine.wait_until_succeeds(f"grep -q '{marker}' {PANE_OUT}", timeout=timeout * SLOW)
+
+      def drop(signal):
+          """Cut the pane's connections, as a network's would be."""
+          proxy = machine.succeed("as-user systemctl --user show -p MainPID --value proxy").strip()
+          machine.succeed(f"pkill -{signal} -P {proxy}")
+
+      def counted(text):
+          return [int(n) for n in re.findall(r"counted-(\d+)", text)]
+
+      with subtest("a pane outlasts dropped connections with nothing lost"):
           machine.succeed(f"as-user systemd-run --user --unit=proxy socat UNIX-LISTEN:{PROXY},fork UNIX-CONNECT:${runtimeDir}/rex.sock")
           machine.wait_until_succeeds(f"test -S {PROXY}", timeout=10 * SLOW)
           rex("new counted")
@@ -616,22 +639,50 @@ pkgs.testers.runNixOSTest {
           block = tab("counted")["blocks"][0]
           # Outside Ghostty, so that everything the pane writes is kept.
           pane = f"stty cols 100 rows 30; rextile --server unix://{PROXY} pane {session_id('counted')} {block}"
-          # `script` types Ctrl-D once its input ends, which would exit the block's shell.
-          machine.succeed(f"as-user systemd-run --user --unit=bare-pane sh -c \"sleep infinity | script -qfc '{pane}' /tmp/pane.out\"")
-          machine.wait_until_succeeds("test -s /tmp/pane.out", timeout=10 * SLOW)
+          # `script` types Ctrl-D once its input ends, which ends the pane or the block's shell.
+          machine.succeed(f"as-user systemd-run --user --unit=bare-pane sh -c \"sleep infinity | script -qfc '{pane}' {PANE_OUT}\"")
+          machine.wait_until_succeeds(f"test -s {PANE_OUT}", timeout=10 * SLOW)
 
-          rex(f"send -b {block} --submit 'for i in $(seq 1 {COUNTED}); do echo counted-$i; sleep 0.005; done; echo all-$((6*7))'")
-          machine.wait_until_succeeds("grep -q 'counted-100' /tmp/pane.out", timeout=10 * SLOW)
-          proxy = machine.succeed("as-user systemctl --user show -p MainPID --value proxy").strip()
-          machine.succeed(f"pkill -P {proxy}")
+          # Counts to 100, and on to 1000 once told to.
+          rex(f"send -b {block} --submit 'for i in $(seq 1 1000); do echo counted-$i; sleep 0.005; until [ $i != 100 ] || [ -e /tmp/go ]; do sleep 0.1; done; done; echo all-$((6*7))'")
+          shown("counted-100")
+          time.sleep(1)
 
-          machine.wait_until_succeeds("grep -q 'all-42' /tmp/pane.out", timeout=60 * SLOW)
-          out = machine.succeed("cat /tmp/pane.out")
-          assert "[disconnected]" in out, "the drop went unseen"
-          counted = [int(n) for n in re.findall(r"counted-(\d+)", out)]
-          assert counted == list(range(1, COUNTED + 1)), counted
+          # Dropped while quiet, the stream resumes: what is written while away follows, once.
+          before = len(machine.succeed(f"cat {PANE_OUT}"))
+          drop("KILL")
+          machine.succeed("touch /tmp/go")
+          shown("counted-200", timeout=30)
+          out = machine.succeed(f"cat {PANE_OUT}")
+          assert "[disconnected]" in out[before:], "the drop went unseen"
+          assert RESET not in out[before:], "repainted instead of resuming"
+          numbers = counted(out)
+          assert numbers == list(range(1, len(numbers) + 1)), numbers
+
+          # Dropped with output on its way, which Rex doesn't send again: repainted, whole.
+          drop("STOP")
+          time.sleep(0.5)
+          drop("KILL")
+          shown("all-42", timeout=60)
+          out = machine.succeed(f"cat {PANE_OUT}")
+          assert RESET in out[before:], "resumed despite the loss"
+          repainted = counted(out[out.rindex(RESET):])
+          assert repainted == list(range(1, 1001)), repainted
           machine.succeed("as-user systemctl --user stop bare-pane proxy")
           rex("kill counted")
+
+      with subtest("typing while a pane connects doesn't end it"):
+          rex("new typed -- sh -c 'stty -echo; exec cat > /dev/null'")
+          machine.wait_until_succeeds("as-user rextile ls | grep -q typed", timeout=10 * SLOW)
+          pane = f"rextile --server ${rexSocket} pane {session_id('typed')} {tab('typed')['blocks'][0]}"
+          # Many, for a key to land in the moment between connecting and attaching.
+          machine.succeed(
+              f"as-user sh ${typeWhileConnecting} '{pane}'",
+              timeout=60 * SLOW,
+          )
+          refused = machine.succeed("cat /tmp/typed-*.out | grep -a '^rextile:' | sort | uniq -c || true")
+          assert not refused, refused
+          rex("kill typed")
 
       def sidebar_rows():
           """The rows it shows; none while it starts."""

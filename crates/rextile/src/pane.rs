@@ -125,8 +125,9 @@ impl Pane {
     async fn signal(&mut self, signal: Signal) -> Result<()> {
         match signal {
             Signal::Up(control) => {
+                unless_lost(self.attach(&control).await)?;
+                // Only now: Rex refuses what is typed before the session is attached.
                 self.control.send_replace(Some(control));
-                unless_lost(self.attach().await)?;
                 self.retry_at = Instant::now();
                 self.delay = FIRST_RETRY;
             }
@@ -141,18 +142,17 @@ impl Pane {
     }
 
     /// Follow the block's session, own the block, and read its title anew.
-    async fn attach(&mut self) -> Result<()> {
-        let control = self.rex()?;
+    async fn attach(&mut self, control: &Control) -> Result<()> {
         control
             .call::<Value>("session.attach", json!({"session_id": self.block.session}))
             .await?;
-        claim(&control, &self.block).await?;
+        claim(control, &self.block).await?;
 
         // Kept as they were if unreadable now.
-        if let Ok(labels) = labels(&control, &self.block).await {
+        if let Ok(labels) = labels(control, &self.block).await {
             self.title.labels = labels;
         }
-        if let Ok(program) = program_title(&control, &self.block).await {
+        if let Ok(program) = program_title(control, &self.block).await {
             self.title.program = program;
         }
         Ok(())
