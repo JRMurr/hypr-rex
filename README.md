@@ -17,7 +17,7 @@ Rex terminal blocks as Ghostty windows tiled by Hyprland, one special workspace 
 | `rextile close-tab <tab>` | Closes a tab by ID, ending its programs |
 | `rextile rename <target> [label]` | Renames a session, or a tab by ID; without a label, back to Rex's own |
 | `rextile split [left\|right\|up\|down]` | Opens a shell beside the focused pane, right by default |
-| `rextile menu` | Picks a session, tab or action in rofi |
+| `rextile menu` | Picks a session or tab in rofi, or an action: new session or tab, rename, close tab, kill, open a pane's port here, stop a forward, add or remove a host |
 
 ## Config
 
@@ -92,8 +92,9 @@ quickshell ipc -p "$rextile/share/rextile/sidebar" call sidebar toggle
 `share/rextile/dms` in the package is a [DankMaterialShell](https://github.com/duxlabs-dev/dux-shell)
 (2.1) bar widget: the shown tab, and counts of the tabs that need you (`!`), failed (`×`), are
 working (`●`) or finished unseen (`✓`). Its popout lists every session, those that need you first;
-click a row to show it, right-click to rename or close it or open a tab. With its home-manager
-module:
+click a row to show it, right-click to rename or close it, open a tab, or open a port its programs
+listen on here (forwarded first from another host). Below the sessions it lists the daemon's
+forwards, to open or stop, and the hosts, to add or remove. With its home-manager module:
 
 ```nix
 programs.dank-material-shell = {

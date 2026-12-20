@@ -122,6 +122,24 @@ impl Daemon {
             Request::Split(side) => self.split(side).await,
             Request::Close => self.close().await,
             Request::Open(_) => unreachable!("serve opens it apart"),
+            Request::Ports => Ok(json!(self.ports().await)),
+            Request::Forwards => Ok(json!(self.listed_forwards())),
+            Request::AddHost(host) => {
+                let host = json!({"host": {"label": host.label, "endpoints": host.endpoints}});
+                self.rex(LOCAL)?.call("hosts.put", host).await
+            }
+            Request::RemoveHost(label) => {
+                let id = self
+                    .hosts
+                    .find(&label)
+                    .with_context(|| format!("no host {label}"))?;
+                let id = json!({"id": id});
+                self.rex(LOCAL)?.call("hosts.remove", id).await
+            }
+            Request::Unforward(local) => {
+                self.forwards.stop(local)?;
+                Ok(Value::Null)
+            }
         }
     }
 

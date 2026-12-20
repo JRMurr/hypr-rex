@@ -13,7 +13,7 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 
 const SOCKET: &str = "rextile.sock";
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
 #[serde(tag = "command", content = "target", rename_all = "snake_case")]
 pub enum Request {
     Ls,
@@ -34,6 +34,16 @@ pub enum Request {
     Rename(Rename),
     /// Open what a program in a pane asked to, with `rex open`.
     Open(Open),
+    /// The ports every pane's programs listen on.
+    Ports,
+    /// The forwards the daemon keeps.
+    Forwards,
+    /// Stop the forward to this machine's port.
+    Unforward(u16),
+    /// Add a host to the configured server's list.
+    AddHost(NewHost),
+    /// Remove the host with this label from the configured server's list.
+    RemoveHost(String),
     /// A new shell beside the focused window's block, focused.
     Split(Side),
     /// Close the focused window's block.
@@ -49,7 +59,7 @@ pub struct NewSession {
 }
 
 /// A new label for a session or a tab.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
 pub struct Rename {
     pub target: String,
     /// Empty for Rex's own.
@@ -57,13 +67,47 @@ pub struct Rename {
 }
 
 /// A link or file to open on this machine.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
 pub struct Open {
     /// The block of the program that asked.
     pub block: String,
     pub url: String,
     /// Where the page the link leads to will come back to, as a sign-in does.
     pub back: Option<Listener>,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Serialize)]
+pub struct NewHost {
+    pub label: String,
+    /// Its addresses, in the order to try.
+    pub endpoints: Vec<String>,
+}
+
+/// A port a pane's program listens on, as `Ports` lists it.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ListedPort {
+    pub block: String,
+    pub session: String,
+    pub session_id: String,
+    pub tab: String,
+    pub tab_id: String,
+    /// The host it runs on; `None` on the configured server.
+    pub host: Option<String>,
+    pub listener: Listener,
+    /// Where a browser reaches it, on the pane's machine.
+    pub url: String,
+    /// The name of the program holding it.
+    pub program: Option<String>,
+}
+
+/// A forward the daemon keeps, as `Forwards` lists it.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ListedForward {
+    /// The port on this machine.
+    pub local: u16,
+    /// The host it leads to, by label.
+    pub host: String,
+    pub port: u16,
 }
 
 /// A port that a program listens on.

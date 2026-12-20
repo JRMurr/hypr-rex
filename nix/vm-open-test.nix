@@ -1,4 +1,5 @@
-# NixOS VM test: `rex open` in panes of this machine and of another. Run with
+# NixOS VM test: `rex open` in panes of this machine and of another, and the menu's forwards and
+# hosts. Run with
 # `nix build .#checks.x86_64-linux.vm-open -L`.
 {
   pkgs,
@@ -7,23 +8,7 @@
 }:
 let
   base = import ./vm/base.nix { inherit pkgs rex module; };
-  atticSocket = "unix://${base.runtimeDir}/attic.sock";
-
-  # A second Rex server with its own loopback, as on another machine.
-  atticServer = pkgs.writeShellScriptBin "attic-server" ''
-    mkdir -p /tmp/attic/state
-    : > /tmp/attic/init.lua
-    exec ${pkgs.util-linux}/bin/unshare -rn ${pkgs.writeShellScript "attic-inside" ''
-      ${pkgs.iproute2}/bin/ip link set lo up
-      exec rex server run --listen "${atticSocket}" --state-dir /tmp/attic/state \
-        --config /tmp/attic/init.lua
-    ''}
-  '';
-
-  # Stands in for the browser and every other app.
-  xdgOpen = pkgs.writeShellScriptBin "xdg-open" ''
-    printf '%s\n' "$1" >> /tmp/opened
-  '';
+  inherit (base) atticSocket;
 in
 pkgs.testers.runNixOSTest {
   name = "rextile-vm-open";
@@ -37,11 +22,7 @@ pkgs.testers.runNixOSTest {
         spawn_timeout_secs = 300;
       };
     };
-    environment.systemPackages = [
-      atticServer
-      (pkgs.lib.hiPrio xdgOpen)
-      pkgs.python3
-    ];
+    environment.systemPackages = [ pkgs.python3 ];
   };
 
   testScript = ''
@@ -50,6 +31,9 @@ pkgs.testers.runNixOSTest {
     ${base.prelude}
     start_session()
     machine.wait_until_succeeds("as-user rextile ls --json", timeout=30 * SLOW)
+
+    def rex_call(method, args):
+        return json.loads(rex(f"api call {method} '{json.dumps(args)}'"))
 
     def attic(args):
         return machine.succeed(f"as-user rex -S ${atticSocket} --autostart=false {args}")
@@ -107,7 +91,7 @@ pkgs.testers.runNixOSTest {
         for target in ["https://example.com/a?b='c'&d=$(id)", "http://localhost:3000/"]:
             assert rex_open(rex, "${base.rexSocket}", block, target) == ("0", "", target), target
 
-    machine.succeed("as-user systemd-run --user --unit=attic attic-server")
+    machine.succeed("as-user systemd-run --user --unit=attic attic-isolated")
     machine.wait_until_succeeds("test -S ${base.runtimeDir}/attic.sock", timeout=30 * SLOW)
     put = json.dumps({"host": {"label": "attic", "endpoints": ["${atticSocket}"]}})
     rex(f"api call hosts.put '{put}'")
@@ -158,12 +142,45 @@ pkgs.testers.runNixOSTest {
         rex("new relayed --host attic")
         relayed = show("relayed")
         type_in(rex, relayed, SERVE.format(port=6000))
-        # The flake's rex finds no owner for a relayed block by itself; later ones do.
+        # Rex finds no owner here for a relayed block's program, though it does outside the VM.
         size = json.dumps({"session_id": listed("relayed")["session_id"], "block_id": relayed, "args": {}})
         pane = json.loads(rex(f"api call com.superlogical.terminal.size '{size}'"))["owner"]
         code, said, opened = rex_open(rex, f"${base.rexSocket} -C {pane}", relayed, "http://localhost:6000/")
         assert (code, opened) == ("0", "http://localhost:6000/"), said
         assert page(opened) == "from-the-attic"
+
+    with subtest("the menu opens a pane's port here, and stops its forward"):
+        type_in(attic, upstairs, SERVE.format(port=7000))
+        ports = json.dumps({"session_id": listed("upstairs")["session_id"], "block_id": upstairs, "args": {}})
+        listening = lambda: any(p["port"] == 7000 for p in json.loads(attic(f"api call com.superlogical.terminal.ports '{ports}'"))["ports"] or [])
+        wait_for(listening, "the pane's program to listen")
+        machine.fail("curl -sS --max-time 5 http://localhost:7000/")
+        machine.succeed("rm -f /tmp/opened")
+        menu("Open a pane", "7000")
+        machine.wait_until_succeeds("test -s /tmp/opened", timeout=20 * SLOW)
+        assert machine.succeed("cat /tmp/opened").strip() == "http://localhost:7000/"
+        assert page("http://localhost:7000/index.html") == "from-the-attic"
+
+        menu("Forwards", "localhost:7000", "No")
+        assert page("http://localhost:7000/index.html") == "from-the-attic"
+        menu("Forwards", "localhost:7000", "Yes")
+        machine.wait_until_fails("curl -sS --max-time 5 http://localhost:7000/", timeout=20 * SLOW)
+
+    with subtest("the menu adds and removes hosts, and says which are connected"):
+        def labels():
+            return [h["label"] for h in rex_call("hosts.list", {})["hosts"]]
+
+        def connected(label):
+            return any(h["label"] == label and h["connected"] for h in json.loads(rextile("ls --json"))["hosts"])
+
+        menu("Hosts", "Add host", "den", "${atticSocket}")
+        assert "den" in labels(), labels()
+        wait_for(lambda: connected("den"), "the daemon to follow den")
+        menu("Hosts", "")
+        entries = machine.succeed("cat /tmp/menu-entries")
+        assert "den  ·  connected" in entries, entries
+        menu("Hosts", "den", "Yes")
+        assert "den" not in labels(), labels()
 
     with subtest("forwards end with the daemon"):
         machine.succeed("as-user systemctl --user stop rextile")

@@ -52,6 +52,7 @@ pkgs.testers.runNixOSTest {
     environment.systemPackages = [
       pkgs.dux-shell
       pkgs.quickshell
+      pkgs.python3
     ];
     fonts.packages = [ pkgs.dejavu_fonts ];
   };
@@ -107,13 +108,25 @@ pkgs.testers.runNixOSTest {
           machine.send_monitor_command(f"mouse_button {button}")
           machine.send_monitor_command("mouse_button 0")
 
-      def click_row(name, button=QEMU_LEFT_BUTTON):
-          """Clicks a row of the open popout, whose rows are centered in it. Returns where."""
+      # Footer.qml's, with its hosts collapsed: the hosts' line, and the forwards under a header.
+      def footer_rows():
+          forwards = json.loads(rextile("forwards --json"))
+          return 1 + (1 + len(forwards) if forwards else 0)
+
+      def content_top(expanded=0):
+          """The top of the open popout's content, which is centered in it, and its rows' heights.
+          `expanded` is how many lines the hosts' line shows under it."""
           rows = overview()["rows"]
           heights = [APP_ROW_HEIGHT if row["app"] else ROW_HEIGHT for row in rows]
+          x, y, width, height = popout()
+          return y + (height - sum(heights) - (footer_rows() + expanded) * ROW_HEIGHT) // 2, heights
+
+      def click_row(name, button=QEMU_LEFT_BUTTON):
+          """Clicks a row of the open popout. Returns where."""
+          rows = overview()["rows"]
           index = [row["name"] for row in rows].index(name)
           x, y, width, height = popout()
-          top = y + (height - sum(heights)) // 2
+          top, heights = content_top()
           at = (x + width // 2, top + sum(heights[:index]) + heights[index] // 2)
           point(*at)
           time.sleep(1)
@@ -362,6 +375,82 @@ pkgs.testers.runNixOSTest {
           click_item(corner, 0)
           wait_for(lambda: "doomed" not in sessions(), "the session to go")
           rextile("show quiet")
+
+      # Footer.qml's: a line's buttons, from its right.
+      BUTTON = 28
+      BUTTON_GAP = 4
+      # Widget.qml's, and DMS's padding around it, between 16 and 20: the middle is within reach.
+      POPOUT_WIDTH = 460
+      CONTENT_PADDING = 18
+
+      def click_footer(line, button=None, expanded=0):
+          """Clicks a footer line, or its `button`th button from the right."""
+          x, _, width, _ = popout()
+          top, heights = content_top(expanded)
+          right = x + width // 2 + POPOUT_WIDTH // 2 - CONTENT_PADDING - BUTTON_GAP
+          at_x = x + width // 2 if button is None else right - BUTTON // 2 - button * (BUTTON + BUTTON_GAP)
+          point(at_x, top + sum(heights) + line * ROW_HEIGHT + ROW_HEIGHT // 2)
+          time.sleep(1)
+          click()
+          time.sleep(1)
+
+      def hosts():
+          return {h["label"]: h["connected"] for h in listing()["hosts"]}
+
+      def attic(args):
+          return machine.succeed(f"as-user rex -S ${base.atticSocket} --autostart=false {args}")
+
+      with subtest("the footer adds a host, a right click opens a port of its pane here, and both go again"):
+          machine.succeed("as-user systemd-run --user --unit=attic attic-isolated")
+          machine.wait_until_succeeds("test -S ${base.runtimeDir}/attic.sock", timeout=30 * SLOW)
+          point(*AWAY)
+          wait_for(lambda: popout() is None, "the popout to close")
+
+          open_popout()
+          # Expanded: the hosts' line, and the one to add a host, as there are none.
+          click_footer(footer_rows() - 1)
+          click_footer(footer_rows(), expanded=1)
+          machine.screenshot("add-host")
+          machine.send_chars("attic\n")
+          machine.send_chars("${base.atticSocket}\n")
+          wait_for(lambda: hosts() == {"attic": True}, "the host", 30)
+
+          attic("new upstairs")
+          wait_for(lambda: "upstairs" in sessions(), "the host's session", 30)
+          block = tab("upstairs")["blocks"][0]["block_id"]
+          machine.succeed("as-user sh -c 'mkdir -p /tmp/web && echo from-the-attic > /tmp/web/index.html'")
+          attic(f"send -b {block} --submit 'cd /tmp/web && python3 -m http.server 7000 --bind 127.0.0.1'")
+          wait_for(lambda: "7000" in rextile("ports"), "the pane's program to listen", 30)
+          machine.fail("curl -sS --max-time 5 http://localhost:7000/")
+
+          reopen_popout()
+          corner = open_menu("upstairs")
+          machine.screenshot("port-menu")
+          machine.succeed("rm -f /tmp/opened")
+          # After Rename and New tab.
+          click_item(corner, 2)
+          machine.wait_until_succeeds("test -s /tmp/opened", timeout=20 * SLOW)
+          assert machine.succeed("cat /tmp/opened").strip() == "http://localhost:7000/"
+          assert machine.succeed("curl -sS --max-time 5 http://localhost:7000/index.html").strip() == "from-the-attic"
+
+          reopen_popout()
+          wait_for(lambda: footer_rows() == 3, "the forward")
+          time.sleep(1)
+          machine.screenshot("forward")
+          # Under the forwards' header.
+          click_footer(1, button=0)
+          wait_for(lambda: json.loads(rextile("forwards --json")) == [], "the forward to stop")
+          machine.fail("curl -sS --max-time 5 http://localhost:7000/")
+
+          reopen_popout()
+          click_footer(0)
+          # The host, and the line to add one. Asks first.
+          click_footer(1, button=0, expanded=2)
+          assert hosts() == {"attic": True}, "removed without asking"
+          machine.screenshot("remove-host")
+          click_footer(1, button=1, expanded=2)
+          wait_for(lambda: hosts() == {}, "the host to go")
+          machine.succeed("as-user systemctl --user stop attic")
 
       with subtest("the widget's IPC toggles the popout, for a key"):
           point(*AWAY)

@@ -28,9 +28,43 @@ let
     exec rex server run --listen "${rexSocket}" --state-dir /tmp/rex/state \
       --config /tmp/rex/init.lua
   '';
+  stubPicker = pkgs.writeShellScript "stub-picker" ''
+    want=$(head -1 /tmp/picks)
+    sed -i 1d /tmp/picks
+    entries=$(cat)
+    printf '%s\n' "$entries" >> /tmp/menu-entries
+    printf '%s\n' "$entries" | grep -F -m1 -- "$want" || printf '%s\n' "$want"
+  '';
+  # Picks what /tmp/picks says, one line each time.
+  menuConfig = pkgs.writeText "menu.toml" ''
+    menu = "${stubPicker}"
+    server = "${rexSocket}"
+  '';
+  atticSocket = "unix://${runtimeDir}/attic.sock";
+
+  # A second Rex server with its own loopback, as on another machine.
+  isolatedAttic = pkgs.writeShellScriptBin "attic-isolated" ''
+    mkdir -p /tmp/attic/state
+    : > /tmp/attic/init.lua
+    exec ${pkgs.util-linux}/bin/unshare -rn ${pkgs.writeShellScript "attic-inside" ''
+      ${pkgs.iproute2}/bin/ip link set lo up
+      exec rex server run --listen "${atticSocket}" --state-dir /tmp/attic/state \
+        --config /tmp/attic/init.lua
+    ''}
+  '';
+
+  # Stands in for the browser and every other app.
+  xdgOpen = pkgs.writeShellScriptBin "xdg-open" ''
+    printf '%s\n' "$1" >> /tmp/opened
+  '';
 in
 {
-  inherit runtimeDir rexSocket;
+  inherit
+    runtimeDir
+    rexSocket
+    menuConfig
+    atticSocket
+    ;
 
   machine = {
     imports = [ module ];
@@ -64,6 +98,8 @@ in
       rex
       rexServer
       asUser
+      isolatedAttic
+      (pkgs.lib.hiPrio xdgOpen)
     ];
   };
 
@@ -86,6 +122,12 @@ in
 
     def rextile(args):
         return machine.succeed(f"as-user rextile {args}")
+
+    def menu(*picks):
+        """Runs the menu with a picker that picks each line of `picks` in turn."""
+        lines = " ".join(f"'{p}'" for p in picks)
+        machine.succeed(f"as-user sh -c \"printf '%s\\n' {lines} > /tmp/picks; : > /tmp/menu-entries\"")
+        rextile("--config ${menuConfig} menu")
 
     def wait_for(check, what, timeout=10):
         deadline = time.monotonic() + timeout * SLOW

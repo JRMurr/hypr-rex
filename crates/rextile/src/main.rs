@@ -19,7 +19,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
 use config::Config;
-use daemon::ipc::{self, NewSession, Rename, Request, Side};
+use daemon::ipc::{self, NewHost, NewSession, Open, Rename, Request, Side};
 use rex::{Server, control::Block};
 
 /// Rex blocks as Hyprland windows.
@@ -81,6 +81,32 @@ enum Command {
     },
     /// Close the focused pane's block, ending its program.
     Close,
+    /// List the ports panes' programs listen on.
+    Ports {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Open a URL here, as a program in the block would with `rex open`.
+    Open {
+        #[arg(long)]
+        block: String,
+        url: String,
+    },
+    /// List the forwards the daemon keeps.
+    Forwards {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Stop the forward to this machine's port.
+    Unforward { port: u16 },
+    /// Add a host to the configured server's list.
+    AddHost {
+        label: String,
+        #[arg(required = true)]
+        endpoints: Vec<String>,
+    },
+    /// Remove a host from the configured server's list.
+    RemoveHost { label: String },
     /// Pick a session or an action in rofi, or the configured picker.
     Menu,
     /// Show one terminal block in this terminal, taking ownership of it.
@@ -121,12 +147,24 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Rename { target, label } => Request::Rename(Rename { target, label }),
         Command::Split { side } => Request::Split(side),
         Command::Close => Request::Close,
+        Command::Ports { json } => return print_ports(ipc::send(&Request::Ports).await?, json),
+        Command::Open { block, url } => Request::Open(Open {
+            block,
+            url,
+            back: None,
+        }),
+        Command::Forwards { json } => {
+            return print_forwards(ipc::send(&Request::Forwards).await?, json);
+        }
+        Command::Unforward { port } => Request::Unforward(port),
+        Command::AddHost { label, endpoints } => Request::AddHost(NewHost { label, endpoints }),
+        Command::RemoveHost { label } => Request::RemoveHost(label),
         Command::Menu => {
             let config = Config::load(cli.config.as_deref())?;
-            return menu::run(&mut menu::Picker {
+            let mut picker = menu::Picker {
                 command: config.menu,
-            })
-            .await;
+            };
+            return menu::run(&mut picker).await;
         }
         Command::Pane {
             endpoints,
@@ -163,6 +201,38 @@ fn settings(server: Option<String>, path: Option<PathBuf>) -> Result<(String, Co
         .or(config.server.clone())
         .context("no Rex server: pass --server, set REX_SERVER or set server in the config")?;
     Ok((endpoint, config))
+}
+
+fn print_ports(ports: serde_json::Value, json: bool) -> Result<()> {
+    if json {
+        println!("{ports}");
+        return Ok(());
+    }
+    let ports: Vec<ipc::ListedPort> = serde_json::from_value(ports)?;
+    for port in ports {
+        let at = port.host.map(|h| format!(" @ {h}")).unwrap_or_default();
+        let program = port.program.unwrap_or_default();
+        println!(
+            "{}  {program}  {} › {}{at}  {}",
+            port.listener.port, port.session, port.tab, port.block
+        );
+    }
+    Ok(())
+}
+
+fn print_forwards(forwards: serde_json::Value, json: bool) -> Result<()> {
+    if json {
+        println!("{forwards}");
+        return Ok(());
+    }
+    let forwards: Vec<ipc::ListedForward> = serde_json::from_value(forwards)?;
+    for forward in forwards {
+        println!(
+            "localhost:{}  →  {} on {}",
+            forward.local, forward.port, forward.host
+        );
+    }
+    Ok(())
 }
 
 fn print_list(list: serde_json::Value, json: bool) -> Result<()> {

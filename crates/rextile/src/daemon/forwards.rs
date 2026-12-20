@@ -90,6 +90,21 @@ impl Forwards {
         Ok(local)
     }
 
+    /// Each forward's port here, and its route.
+    pub fn list(&self) -> Vec<(u16, Route)> {
+        let held = self.held();
+        held.values().map(|h| (h.local, h.route.clone())).collect()
+    }
+
+    /// Stop the forward to this machine's `local` port.
+    pub fn stop(&self, local: u16) -> Result<()> {
+        // Its task stops it once the sender is gone.
+        self.held()
+            .remove(&local)
+            .map(drop)
+            .with_context(|| format!("no forward to port {local}"))
+    }
+
     fn held(&self) -> MutexGuard<'_, BTreeMap<u16, Held>> {
         self.held.lock().expect("no panic while held")
     }

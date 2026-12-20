@@ -9,7 +9,9 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
-use crate::daemon::ipc::{self, NewSession, Request};
+use crate::daemon::ipc::{
+    self, ListedForward, ListedPort, NewHost, NewSession, Open, Rename, Request,
+};
 
 /// The picker reads the prompt from this variable.
 const PROMPT_VAR: &str = "REXTILE_PROMPT";
@@ -20,6 +22,18 @@ const OFFLINE: &str = "Rex offline";
 const NEW_SESSION: &str = "+ New session";
 const NEW_TAB: &str = "+ New tab…";
 const KILL: &str = "× Kill session…";
+const RENAME: &str = "✎ Rename…";
+const CLOSE_TAB: &str = "− Close tab…";
+const FORWARD: &str = "⇄ Open a pane's port…";
+const FORWARDS: &str = "⇄ Forwards…";
+const HOSTS: &str = "⌂ Hosts…";
+const ADD_HOST: &str = "+ Add host…";
+/// Renames the session rather than one of its tabs.
+const WHOLE_SESSION: &str = "the whole session";
+const NO_PORTS: &str = "No pane listens on a port";
+const NO_FORWARDS: &str = "No forwards";
+const CONNECTED: &str = "connected";
+const AWAY: &str = "away";
 /// The configured server, among hosts.
 const HERE: &str = "local";
 const YES: &str = "Yes";
@@ -102,7 +116,18 @@ impl Pick for Picker {
     }
 }
 
-/// Show the menu, and send the daemon what was picked.
+/// What the menu ends in.
+#[derive(Debug, PartialEq)]
+pub enum Action {
+    /// Send the daemon a request.
+    Send(Request),
+    /// Pick one of the ports panes listen on, and open it here.
+    ForwardPort,
+    /// Pick one of the daemon's forwards, and stop it.
+    StopForward,
+}
+
+/// Show the menu, and do what was picked.
 pub async fn run(picker: &mut impl Pick) -> Result<()> {
     let listing = tokio::time::timeout(LIST_TIMEOUT, ipc::send(&Request::Ls))
         .await
@@ -110,14 +135,32 @@ pub async fn run(picker: &mut impl Pick) -> Result<()> {
         .and_then(Result::ok)
         .and_then(|value| serde_json::from_value::<Listing>(value).ok());
 
-    let Some(request) = choose(listing.as_ref(), picker) else {
+    let request = match choose(listing.as_ref(), picker) {
+        None => return Ok(()),
+        Some(Action::Send(request)) => Some(request),
+        Some(Action::ForwardPort) => {
+            let ports: Vec<ListedPort> = serde_json::from_value(ipc::send(&Request::Ports).await?)?;
+            choose_port(&ports, picker)
+        }
+        Some(Action::StopForward) => {
+            let forwards: Vec<ListedForward> =
+                serde_json::from_value(ipc::send(&Request::Forwards).await?)?;
+            choose_forward(&forwards, picker)
+        }
+    };
+
+    let Some(request) = request else {
         return Ok(());
     };
-    ipc::send(&request).await.map(drop)
+    // Shown in the picker: run from a key binding, nothing else would show it.
+    if let Err(err) = ipc::send(&request).await {
+        picker.pick("failed", &[format!("{err:#}")]);
+    }
+    Ok(())
 }
 
-/// Walk the picker from the top menu to one request. `None` when dismissed or offline.
-pub fn choose(listing: Option<&Listing>, picker: &mut impl Pick) -> Option<Request> {
+/// Walk the picker from the top menu to an action. `None` when dismissed or offline.
+pub fn choose(listing: Option<&Listing>, picker: &mut impl Pick) -> Option<Action> {
     let Some(listing) = listing else {
         picker.pick("rex", &[OFFLINE.to_string()]);
         return None;
@@ -125,39 +168,168 @@ pub fn choose(listing: Option<&Listing>, picker: &mut impl Pick) -> Option<Reque
 
     let sessions = session_lines(listing);
     let mut top: Vec<String> = sessions.keys().cloned().collect();
-    top.extend([NEW_SESSION, NEW_TAB, KILL].map(String::from));
+    top.extend(
+        [
+            NEW_SESSION,
+            NEW_TAB,
+            RENAME,
+            CLOSE_TAB,
+            KILL,
+            FORWARD,
+            FORWARDS,
+            HOSTS,
+        ]
+        .map(String::from),
+    );
 
     let picked = picker.pick("rex", &top)?;
-    match picked.as_str() {
+    let request = match picked.as_str() {
         NEW_SESSION => {
             let label = picker.pick("label", &[])?;
             let label = label.trim();
-            Some(Request::New(NewSession {
+            Request::New(NewSession {
                 label: (!label.is_empty()).then(|| label.to_string()),
                 host: pick_host(picker, listing)?,
-            }))
+            })
         }
         NEW_TAB => {
             let session = pick_session(picker, "new tab in", &sessions)?;
-            Some(Request::NewTab(session.session_id.clone()))
+            Request::NewTab(session.session_id.clone())
+        }
+        RENAME => rename(picker, &sessions)?,
+        CLOSE_TAB => {
+            let session = pick_session(picker, "close a tab of", &sessions)?;
+            let tab = pick_tab(picker, session)?;
+            confirm(
+                picker,
+                &format!("close {} and end its programs?", tab.label),
+            )?;
+            Request::CloseTab(tab.window_id.clone())
         }
         KILL => {
             let session = pick_session(picker, "kill", &sessions)?;
-            let prompt = format!("kill {}?", session.label);
-            let sure = picker.pick(&prompt, &[NO.to_string(), YES.to_string()])?;
-            (sure == YES).then(|| Request::Kill(session.session_id.clone()))
+            confirm(picker, &format!("kill {}?", session.label))?;
+            Request::Kill(session.session_id.clone())
         }
+        FORWARD => return Some(Action::ForwardPort),
+        FORWARDS => return Some(Action::StopForward),
+        HOSTS => hosts(picker, listing)?,
         line => {
             let session = sessions.get(line)?;
             if session.windows.len() <= 1 {
-                return Some(Request::Toggle(Some(session.session_id.clone())));
+                return Some(Action::Send(Request::Toggle(Some(
+                    session.session_id.clone(),
+                ))));
             }
-            let tabs = tab_lines(session);
-            let picked = picker.pick(&session.label, &tabs.keys().cloned().collect::<Vec<_>>())?;
-            let window = tabs.get(&picked)?;
-            Some(Request::Toggle(Some(window.window_id.clone())))
+            Request::Toggle(Some(pick_tab(picker, session)?.window_id.clone()))
         }
+    };
+    Some(Action::Send(request))
+}
+
+/// `Some` once Yes is picked.
+fn confirm(picker: &mut impl Pick, prompt: &str) -> Option<()> {
+    let sure = picker.pick(prompt, &[NO.to_string(), YES.to_string()])?;
+    (sure == YES).then_some(())
+}
+
+fn pick_tab<'a>(picker: &mut impl Pick, session: &'a ListedSession) -> Option<&'a ListedWindow> {
+    let tabs = tab_lines(session);
+    let picked = picker.pick(&session.label, &tabs.keys().cloned().collect::<Vec<_>>())?;
+    tabs.get(&picked).copied()
+}
+
+/// A session, or one of its tabs, with a typed label.
+fn rename(picker: &mut impl Pick, sessions: &BTreeMap<String, &ListedSession>) -> Option<Request> {
+    let session = pick_session(picker, "rename", sessions)?;
+    let tabs = tab_lines(session);
+    let mut lines = vec![WHOLE_SESSION.to_string()];
+    lines.extend(tabs.keys().cloned());
+    let picked = picker.pick(&format!("rename in {}", session.label), &lines)?;
+    let target = match picked.as_str() {
+        WHOLE_SESSION => session.session_id.clone(),
+        line => tabs.get(line)?.window_id.clone(),
+    };
+
+    // Empty gives the label back to Rex.
+    let label = picker.pick("new name", &[])?;
+    Some(Request::Rename(Rename {
+        target,
+        label: label.trim().to_string(),
+    }))
+}
+
+/// Add a host, or remove one; each says whether it's connected.
+fn hosts(picker: &mut impl Pick, listing: &Listing) -> Option<Request> {
+    let mut lines = vec![ADD_HOST.to_string()];
+    for host in &listing.hosts {
+        let state = if host.connected { CONNECTED } else { AWAY };
+        lines.push(format!("{}  ·  {state}", host.label));
     }
+
+    let picked = picker.pick("hosts", &lines)?;
+    if picked == ADD_HOST {
+        let label = picker.pick("label", &[])?.trim().to_string();
+        let addresses = picker.pick("addresses", &[])?;
+        let endpoints: Vec<String> = addresses.split_whitespace().map(String::from).collect();
+        let complete = !label.is_empty() && !endpoints.is_empty();
+        return complete.then_some(Request::AddHost(NewHost { label, endpoints }));
+    }
+
+    let index = lines.iter().position(|l| *l == picked)?.checked_sub(1)?;
+    let host = &listing.hosts[index];
+    confirm(picker, &format!("remove {}?", host.label))?;
+    Some(Request::RemoveHost(host.label.clone()))
+}
+
+/// A port a pane listens on, opened here.
+pub fn choose_port(ports: &[ListedPort], picker: &mut impl Pick) -> Option<Request> {
+    if ports.is_empty() {
+        picker.pick("ports", &[NO_PORTS.to_string()]);
+        return None;
+    }
+
+    let mut lines: Vec<String> = Vec::new();
+    for port in ports {
+        let program = port.program.as_deref().unwrap_or("?");
+        let mut line = format!(
+            "{}  {program}  ·  {} › {}",
+            port.listener.port, port.session, port.tab
+        );
+        if let Some(host) = &port.host {
+            line += &format!(" @ {host}");
+        }
+        let taken = lines.iter().filter(|l| l.starts_with(&line)).count();
+        if taken > 0 {
+            line += &format!("  ({})", taken + 1);
+        }
+        lines.push(line);
+    }
+
+    let picked = picker.pick("open", &lines)?;
+    let port = &ports[lines.iter().position(|l| *l == picked)?];
+    Some(Request::Open(Open {
+        block: port.block.clone(),
+        url: port.url.clone(),
+        back: None,
+    }))
+}
+
+/// One of the daemon's forwards, stopped.
+pub fn choose_forward(forwards: &[ListedForward], picker: &mut impl Pick) -> Option<Request> {
+    if forwards.is_empty() {
+        picker.pick("forwards", &[NO_FORWARDS.to_string()]);
+        return None;
+    }
+
+    let lines: Vec<String> = forwards
+        .iter()
+        .map(|f| format!("localhost:{}  →  {} on {}", f.local, f.port, f.host))
+        .collect();
+    let picked = picker.pick("stop", &lines)?;
+    let forward = &forwards[lines.iter().position(|l| *l == picked)?];
+    confirm(picker, &format!("stop localhost:{}?", forward.local))?;
+    Some(Request::Unforward(forward.local))
 }
 
 fn pick_session<'a>(
@@ -240,6 +412,7 @@ fn unique<T>(taken: &BTreeMap<String, T>, line: String, id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::daemon::ipc::Listener;
 
     /// How a scripted pick answers, given the entries.
     type Answer = Box<dyn Fn(&[String]) -> Option<String>>;
@@ -310,9 +483,34 @@ mod tests {
     }
 
     fn walk(answers: Vec<Answer>) -> (Option<Request>, Script) {
-        let mut script = Script::new(answers);
-        let request = choose(Some(&listing()), &mut script);
+        let (action, script) = act(answers);
+        let request = match action {
+            Some(Action::Send(request)) => Some(request),
+            None => None,
+            Some(other) => panic!("not a request: {other:?}"),
+        };
         (request, script)
+    }
+
+    fn act(answers: Vec<Answer>) -> (Option<Action>, Script) {
+        let mut script = Script::new(answers);
+        let action = choose(Some(&listing()), &mut script);
+        (action, script)
+    }
+
+    fn hosts_listing() -> Listing {
+        let mut listing = listing();
+        listing.hosts = vec![
+            ListedHost {
+                label: "studio".into(),
+                connected: true,
+            },
+            ListedHost {
+                label: "attic".into(),
+                connected: false,
+            },
+        ];
+        listing
     }
 
     #[test]
@@ -373,24 +571,17 @@ mod tests {
 
     #[test]
     fn new_session_picks_a_connected_host() {
-        let mut listing = listing();
-        listing.hosts = vec![
-            ListedHost {
-                label: "studio".into(),
-                connected: true,
-            },
-            ListedHost {
-                label: "attic".into(),
-                connected: false,
-            },
-        ];
+        let listing = hosts_listing();
         let pick = |host: &'static str| {
             let mut script = Script::new(vec![
                 containing("New session"),
                 typed("build"),
                 containing(host),
             ]);
-            let request = choose(Some(&listing), &mut script);
+            let request = match choose(Some(&listing), &mut script) {
+                Some(Action::Send(request)) => Some(request),
+                _ => None,
+            };
             (request, script)
         };
 
@@ -468,5 +659,217 @@ mod tests {
         let entries = ["a".to_string(), "b".to_string()];
         assert_eq!(picker.pick("b", &entries), Some("b".into()));
         assert_eq!(picker.pick("c", &entries), None);
+    }
+
+    #[test]
+    fn renames_a_session_or_one_of_its_tabs() {
+        let rename = |target: &str, label: &str| Rename {
+            target: target.into(),
+            label: label.into(),
+        };
+        let (request, script) = walk(vec![
+            containing("Rename"),
+            containing("work"),
+            containing(WHOLE_SESSION),
+            typed(" build "),
+        ]);
+        assert_eq!(request, Some(Request::Rename(rename("session:a", "build"))));
+        assert_eq!(script.prompts[2].1.len(), 3, "the session and its two tabs");
+
+        let (request, _) = walk(vec![
+            containing("Rename"),
+            containing("work"),
+            containing("logs"),
+            typed("tail"),
+        ]);
+        assert_eq!(request, Some(Request::Rename(rename("window:2", "tail"))));
+    }
+
+    #[test]
+    fn closing_a_tab_asks_first() {
+        let (request, _) = walk(vec![
+            containing("Close tab"),
+            containing("work"),
+            containing("editor"),
+            containing(YES),
+        ]);
+        assert_eq!(request, Some(Request::CloseTab("window:1".into())));
+
+        let (request, _) = walk(vec![
+            containing("Close tab"),
+            containing("play"),
+            containing("main"),
+            containing(NO),
+        ]);
+        assert_eq!(request, None);
+    }
+
+    #[test]
+    fn ports_and_forwards_are_looked_up_once_picked() {
+        let (action, _) = act(vec![containing("port")]);
+        assert!(matches!(action, Some(Action::ForwardPort)), "{action:?}");
+        let (action, _) = act(vec![containing("Forwards")]);
+        assert!(matches!(action, Some(Action::StopForward)), "{action:?}");
+    }
+
+    fn port(block: &str, port: u16, address: &str, host: Option<&str>) -> ListedPort {
+        let listener = Listener {
+            port,
+            address: address.into(),
+        };
+        ListedPort {
+            block: block.into(),
+            session: "work".into(),
+            session_id: "session:a".into(),
+            tab: "editor".into(),
+            tab_id: "window:1".into(),
+            host: host.map(String::from),
+            url: format!("http://{address}:{port}/"),
+            listener,
+            program: Some("vite".into()),
+        }
+    }
+
+    #[test]
+    fn a_picked_port_opens_on_its_panes_machine() {
+        let ports = [
+            port("block:1", 5173, "0.0.0.0", Some("studio")),
+            port("block:2", 8080, "::1", None),
+            port("block:3", 9000, "192.168.1.20", None),
+        ];
+        let open = |text| {
+            let mut script = Script::new(vec![containing(text)]);
+            match choose_port(&ports, &mut script) {
+                Some(Request::Open(open)) => (open.block, open.url, open.back),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(
+            open("5173"),
+            ("block:1".into(), "http://0.0.0.0:5173/".into(), None)
+        );
+        assert_eq!(open("9000").1, "http://192.168.1.20:9000/");
+
+        let mut script = Script::new(vec![containing("5173")]);
+        choose_port(&ports, &mut script);
+        let line = &script.prompts[0].1[0];
+        assert!(
+            line.contains("vite") && line.contains("work › editor @ studio"),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn no_ports_says_so() {
+        let mut script = Script::new(vec![dismissed()]);
+        assert_eq!(choose_port(&[], &mut script), None);
+        assert_eq!(script.prompts[0].1, [NO_PORTS]);
+    }
+
+    #[hegel::test]
+    fn each_port_line_picks_its_own_port(tc: hegel::TestCase) {
+        use hegel::generators::{integers, vecs};
+        let numbers = tc.draw(vecs(integers::<u16>().min_value(1).max_value(4)).max_size(6));
+        let ports: Vec<ListedPort> = numbers
+            .iter()
+            .enumerate()
+            .map(|(i, n)| port(&format!("block:{}", i % 2), *n, "127.0.0.1", None))
+            .collect();
+
+        for (i, listed) in ports.iter().enumerate() {
+            let pick_nth: Answer = Box::new(move |entries| entries.get(i).cloned());
+            let mut script = Script::new(vec![pick_nth]);
+            let Some(Request::Open(open)) = choose_port(&ports, &mut script) else {
+                panic!("nothing picked");
+            };
+            assert_eq!(open.block, listed.block);
+            assert!(open.url.ends_with(&format!(":{}/", listed.listener.port)));
+        }
+    }
+
+    #[test]
+    fn stopping_a_forward_asks_first() {
+        let forwards = [ListedForward {
+            local: 3001,
+            host: "studio".into(),
+            port: 3000,
+        }];
+        let mut script = Script::new(vec![containing("3001"), containing(YES)]);
+        assert_eq!(
+            choose_forward(&forwards, &mut script),
+            Some(Request::Unforward(3001))
+        );
+        assert!(script.prompts[0].1[0].contains("3000 on studio"));
+
+        let mut script = Script::new(vec![containing("3001"), containing(NO)]);
+        assert_eq!(choose_forward(&forwards, &mut script), None);
+
+        let mut script = Script::new(vec![dismissed()]);
+        assert_eq!(choose_forward(&[], &mut script), None);
+        assert_eq!(script.prompts[0].1, [NO_FORWARDS]);
+    }
+
+    fn hosts(answers: Vec<Answer>) -> Option<Request> {
+        let mut script = Script::new(answers);
+        match choose(Some(&hosts_listing()), &mut script) {
+            Some(Action::Send(request)) => Some(request),
+            None => None,
+            Some(other) => panic!("not a request: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn adds_a_host_at_its_addresses() {
+        let request = hosts(vec![
+            containing("Hosts"),
+            containing(ADD_HOST),
+            typed(" den "),
+            typed("den.tail1234.ts.net  unix:///tmp/den.sock"),
+        ]);
+        let new = NewHost {
+            label: "den".into(),
+            endpoints: vec!["den.tail1234.ts.net".into(), "unix:///tmp/den.sock".into()],
+        };
+        assert_eq!(request, Some(Request::AddHost(new)));
+
+        let without_address = hosts(vec![
+            containing("Hosts"),
+            containing(ADD_HOST),
+            typed("den"),
+            typed(" "),
+        ]);
+        assert_eq!(without_address, None);
+    }
+
+    #[test]
+    fn lists_hosts_and_removes_one_after_asking() {
+        let mut script = Script::new(vec![containing("Hosts"), dismissed()]);
+        choose(Some(&hosts_listing()), &mut script);
+        let lines = &script.prompts[1].1;
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("studio") && l.contains(CONNECTED)),
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("attic") && l.contains(AWAY)),
+            "{lines:?}"
+        );
+
+        let removed = hosts(vec![
+            containing("Hosts"),
+            containing("attic"),
+            containing(YES),
+        ]);
+        assert_eq!(removed, Some(Request::RemoveHost("attic".into())));
+        let kept = hosts(vec![
+            containing("Hosts"),
+            containing("attic"),
+            containing(NO),
+        ]);
+        assert_eq!(kept, None);
     }
 }

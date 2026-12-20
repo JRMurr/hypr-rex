@@ -27,6 +27,13 @@ PluginComponent {
     property string draft: ""
 
     property var overview: null
+    // `ls --json`'s, for the footer.
+    property var hosts: []
+    // Asked for each time the popout opens: Rex has no event for them.
+    property var ports: []
+    property var forwards: []
+    // Typing a new host's label and addresses.
+    property bool addingHost: false
     readonly property bool online: overview !== null
     readonly property var counts: overview?.counts ?? ({})
     readonly property string label: {
@@ -74,6 +81,22 @@ PluginComponent {
         Quickshell.execDetached([root.bin, command, target]);
     }
 
+    function query(process) {
+        if (!process.running)
+            process.running = true;
+    }
+
+    function refresh() {
+        root.query(portsQuery);
+        root.query(forwardsQuery);
+    }
+
+    // Through the daemon, which forwards the port first when the pane is on another machine.
+    function openPort(port) {
+        opener.command = [root.bin, "open", "--block", port.block, port.url];
+        opener.running = true;
+    }
+
     function show(target) {
         root.run("show", target);
         root.closePopout();
@@ -96,19 +119,23 @@ PluginComponent {
     function updateFocus() {
         if (!root.popout)
             return;
-        root.popout.customKeyboardFocus = root.renaming ? null : WlrKeyboardFocus.None;
-        root.popout.hoverDismissSuspended = root.renaming !== null;
+        const typing = root.renaming !== null || root.addingHost;
+        root.popout.customKeyboardFocus = typing ? null : WlrKeyboardFocus.None;
+        root.popout.hoverDismissSuspended = typing;
     }
 
     onPopoutChanged: updateFocus()
     onRenamingChanged: updateFocus()
+    onAddingHostChanged: updateFocus()
 
     Connections {
         target: root.popout
 
         function onShouldBeVisibleChanged() {
-            if (!root.popout.shouldBeVisible)
-                root.renaming = null;
+            if (root.popout.shouldBeVisible)
+                return root.refresh();
+            root.renaming = null;
+            root.addingHost = false;
         }
     }
 
@@ -135,7 +162,11 @@ PluginComponent {
         command: [root.bin, "watch"]
         running: true
         stdout: SplitParser {
-            onRead: line => root.overview = JSON.parse(line).overview
+            onRead: line => {
+                const listing = JSON.parse(line);
+                root.overview = listing.overview;
+                root.hosts = listing.hosts ?? [];
+            }
         }
         onRunningChanged: {
             if (running)
@@ -143,6 +174,37 @@ PluginComponent {
             root.overview = null;
             restart.start();
         }
+    }
+
+    Process {
+        id: portsQuery
+
+        command: [root.bin, "ports", "--json"]
+        stdout: StdioCollector {
+            onStreamFinished: root.ports = JSON.parse(text || "[]")
+        }
+    }
+
+    Process {
+        id: forwardsQuery
+
+        command: [root.bin, "forwards", "--json"]
+        stdout: StdioCollector {
+            onStreamFinished: root.forwards = JSON.parse(text || "[]")
+        }
+    }
+
+    // A forward made or stopped changes the footer.
+    Process {
+        id: opener
+
+        onExited: root.query(forwardsQuery)
+    }
+
+    Process {
+        id: unforward
+
+        onExited: root.query(forwardsQuery)
     }
 
     Timer {
@@ -219,6 +281,8 @@ PluginComponent {
                 id: menu
 
                 transientSurfaceTracker: root.popout?.transientSurfaceTracker ?? null
+                ports: root.ports
+                onPortRequested: port => root.openPort(port)
                 onRenameRequested: root.rename(entry)
                 onPicked: command => {
                     root.run(command, entry.target);
@@ -270,6 +334,32 @@ PluginComponent {
                             onRenamed: root.finishRename()
                             onRenameCancelled: root.renaming = null
                         }
+                    }
+                }
+            }
+
+            Footer {
+                id: footer
+
+                width: parent.width
+                visible: root.online
+                forwards: root.forwards
+                hosts: root.hosts
+                onAddingChanged: root.addingHost = adding
+                onStopRequested: local => {
+                    unforward.command = [root.bin, "unforward", String(local)];
+                    unforward.running = true;
+                }
+                onBrowseRequested: local => Quickshell.execDetached(["xdg-open", `http://localhost:${local}/`])
+                onHostAdded: (label, endpoints) => Quickshell.execDetached([root.bin, "add-host", "--", label, ...endpoints])
+                onHostRemoved: label => Quickshell.execDetached([root.bin, "remove-host", "--", label])
+
+                // Each time collapsed, so that the list comes first.
+                Connections {
+                    target: root.popout
+
+                    function onShouldBeVisibleChanged() {
+                        footer.expanded = false;
                     }
                 }
             }

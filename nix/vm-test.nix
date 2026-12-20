@@ -39,13 +39,6 @@ let
 
   # A stand-in for rofi: answers each prompt from the next line of /tmp/picks, picking the first
   # entry that contains it, or typing it when none does. Logs the entries it was shown.
-  stubPicker = pkgs.writeShellScript "stub-picker" ''
-    want=$(head -1 /tmp/picks)
-    sed -i 1d /tmp/picks
-    entries=$(cat)
-    printf '%s\n' "$entries" >> /tmp/menu-entries
-    printf '%s\n' "$entries" | grep -F -m1 -- "$want" || printf '%s\n' "$want"
-  '';
   # A session with one pane on the left, at 30%, and two stacked on the right.
   shellBlock = {
     block.flavor = "com.superlogical.terminal.shell";
@@ -69,9 +62,6 @@ let
       ];
     }
   );
-  menuConfig = pkgs.writeText "menu.toml" ''
-    menu = "${stubPicker}"
-  '';
 
   # Opens the given pane 40 times, typing into each from the start.
   typeWhileConnecting = pkgs.writeText "type-while-connecting" ''
@@ -141,11 +131,6 @@ pkgs.testers.runNixOSTest {
               f"as-user hyprctl clients -j | jq -e '[.[] | select(.class | startswith(\"dev.rextile.b\"))] | length == {count}'",
               timeout=timeout * SLOW,
           )
-
-      def menu(*picks):
-          lines = " ".join(f"'{p}'" for p in picks)
-          machine.succeed(f"as-user sh -c \"printf '%s\\n' {lines} > /tmp/picks\"")
-          rextile("--config ${menuConfig} menu")
 
       def block_class(block):
           return "dev.rextile.b" + block.removeprefix("block:")
@@ -618,6 +603,23 @@ pkgs.testers.runNixOSTest {
           menu("Kill", "made-by-menu", "Yes")
           wait_panes(0)
           assert "made-by-menu" not in rextile("ls")
+
+      with subtest("the menu renames sessions and tabs, and closes tabs after asking"):
+          menu("New session", "menu-tabs")
+          menu("New tab", "menu-tabs")
+          wait_panes(2)
+          first = json.loads(rextile("ls --json"))
+          first = next(s for s in first["sessions"] if s["label"] == "menu-tabs")["windows"][0]["label"]
+          menu("Rename", "menu-tabs", first, "first")
+          assert tab("menu-tabs")["label"] == "first", tab("menu-tabs")
+          menu("Rename", "menu-tabs", "whole session", "menu-renamed")
+          menu("Close tab", "menu-renamed", "first", "No")
+          assert tab("menu-renamed")["label"] == "first"
+          menu("Close tab", "menu-renamed", "first", "Yes")
+          wait_panes(1)
+          assert tab("menu-renamed")["label"] != "first", tab("menu-renamed")
+          rextile("kill menu-renamed")
+          wait_panes(0)
 
       machine.succeed("as-user systemctl --user is-active rextile")
 

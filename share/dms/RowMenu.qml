@@ -7,14 +7,26 @@ DContextMenu {
 
     property var entry: ({})
     property bool confirming: false
+    // Every pane's listening ports, as `rextile ports --json` gives them.
+    property var ports: []
     // A `rextile` subcommand for the row's target.
     signal picked(string command)
     signal renameRequested
+    // One of `ports`, to open here.
+    signal portRequested(var port)
 
     readonly property bool isTab: entry.kind === "tab"
     readonly property string ending: isTab ? "Close tab" : "Kill session"
+    readonly property var ownPorts: ports.filter(port => (isTab ? port.tab_id : port.session_id) === entry.target)
 
-    readonly property var actions: [
+    readonly property var actions: [...head, ...portItems, endItem]
+    readonly property var portItems: ownPorts.map(port => ({
+                type: "item",
+                icon: "open_in_browser",
+                text: `Open :${port.listener.port}${port.program ? " · " + port.program : ""}`,
+                action: () => menu.portRequested(port)
+            }))
+    readonly property var head: [
         {
             type: "item",
             icon: "edit",
@@ -27,8 +39,9 @@ DContextMenu {
             text: "New tab",
             hidden: isTab,
             action: () => menu.picked("new-tab")
-        },
-        {
+        }
+    ]
+    readonly property var endItem: ({
             type: "item",
             icon: "close",
             text: `${ending}…`,
@@ -36,8 +49,7 @@ DContextMenu {
             keepOpen: true,
             // Later: it replaces the item being clicked.
             action: () => Qt.callLater(() => menu.confirming = true)
-        }
-    ]
+        })
     // Shorter than the actions, so that a double click doesn't confirm.
     readonly property var confirmation: [
         {

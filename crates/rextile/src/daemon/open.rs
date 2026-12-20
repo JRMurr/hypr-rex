@@ -2,15 +2,19 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
+use futures_util::future::join_all;
 use percent_encoding::percent_decode_str;
+use serde_json::json;
 use tokio::process::Command;
+use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::http::Uri;
 
 use super::Daemon;
 use super::forwards::{Forwards, Route, Until};
-use super::ipc::{self, Listener};
+use super::ipc::{self, ListedForward, ListedPort, Listener};
 use super::launch::quote;
 use crate::hypr::{self, Hypr};
 use crate::model::LOCAL;
@@ -66,7 +70,57 @@ pub struct Opening {
     session: Option<String>,
 }
 
+/// How long a host may take to say which ports its panes listen on.
+const PORTS_TIMEOUT: Duration = Duration::from_secs(2);
+
 impl Daemon {
+    /// The ports every pane's programs listen on. A host that doesn't answer in time is left out.
+    pub(super) async fn ports(&self) -> Vec<ListedPort> {
+        let mut asked = Vec::new();
+        for session in self.sessions.values() {
+            let Ok(control) = self.rex_for(&session.id) else {
+                continue;
+            };
+            for window in &session.windows {
+                for id in &window.blocks {
+                    let host = session.relayed.get(id).unwrap_or(&session.host);
+                    let block = Block {
+                        session: session.id.clone(),
+                        id: id.clone(),
+                    };
+                    let listed = ListedPort {
+                        block: id.clone(),
+                        session: session.label.clone(),
+                        session_id: session.id.clone(),
+                        tab: window.label.clone(),
+                        tab_id: window.id.clone(),
+                        url: String::new(),
+                        host: (host != LOCAL).then(|| self.name(host)),
+                        listener: Listener {
+                            port: 0,
+                            address: String::new(),
+                        },
+                        program: None,
+                    };
+                    asked.push(ports_of(control.clone(), block, listed));
+                }
+            }
+        }
+
+        let answers = timeout(PORTS_TIMEOUT, join_all(asked)).await;
+        answers.unwrap_or_default().into_iter().flatten().collect()
+    }
+
+    pub(super) fn listed_forwards(&self) -> Vec<ListedForward> {
+        let forwards = self.forwards.list().into_iter();
+        let listed = forwards.map(|(local, route)| ListedForward {
+            local,
+            host: self.name(&route.host),
+            port: route.listener.port,
+        });
+        listed.collect()
+    }
+
     pub(super) fn opening(&self, open: ipc::Open) -> Result<Opening> {
         let (session, _) = self
             .sessions
@@ -116,6 +170,64 @@ impl Daemon {
         }
         Place::Elsewhere
     }
+}
+
+/// One block's ports, each as `like` with its listener and program.
+async fn ports_of(control: Control, block: Block, like: ListedPort) -> Vec<ListedPort> {
+    #[derive(serde::Deserialize)]
+    struct Ports {
+        ports: Option<Vec<Port>>,
+        processes: Option<Vec<Process>>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Port {
+        port: u16,
+        address: String,
+        pid: Option<u32>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Process {
+        pid: u32,
+        name: Option<String>,
+    }
+
+    let Ok(found) = control.terminal::<Ports>(&block, "ports", json!({})).await else {
+        return Vec::new();
+    };
+    let processes = found.processes.unwrap_or_default();
+    let program = |pid| processes.iter().find(|p| Some(p.pid) == pid)?.name.clone();
+    let ports = found.ports.unwrap_or_default().into_iter();
+    let listed = ports.map(|port| {
+        let listener = Listener {
+            port: port.port,
+            address: port.address,
+        };
+        ListedPort {
+            url: url(&listener),
+            listener,
+            program: program(port.pid),
+            block: like.block.clone(),
+            session: like.session.clone(),
+            session_id: like.session_id.clone(),
+            tab: like.tab.clone(),
+            tab_id: like.tab_id.clone(),
+            host: like.host.clone(),
+        }
+    });
+    listed.collect()
+}
+
+/// Where a browser reaches a listener on the pane's machine.
+pub fn url(listener: &Listener) -> String {
+    let address = listener.address.as_str();
+    let ip = address.parse::<std::net::IpAddr>().ok();
+    let host = match ip {
+        Some(ip) if ip.is_loopback() || ip.is_unspecified() => "localhost".to_string(),
+        Some(std::net::IpAddr::V6(ip)) => format!("[{ip}]"),
+        _ if address.is_empty() || address == "*" => "localhost".to_string(),
+        _ => address.to_string(),
+    };
+    format!("http://{host}:{}/", listener.port)
 }
 
 fn is_socket(endpoint: &str) -> bool {
@@ -357,6 +469,21 @@ mod tests {
                 url: url.into()
             }
         );
+    }
+
+    #[test]
+    fn a_browser_reaches_a_listener_on_every_address_at_localhost() {
+        for (address, expected) in [
+            ("0.0.0.0", "http://localhost:5173/"),
+            ("::", "http://localhost:5173/"),
+            ("::1", "http://localhost:5173/"),
+            ("127.0.0.1", "http://localhost:5173/"),
+            ("*", "http://localhost:5173/"),
+            ("192.168.1.20", "http://192.168.1.20:5173/"),
+            ("fd00::2", "http://[fd00::2]:5173/"),
+        ] {
+            assert_eq!(url(&listener(address, 5173)), expected, "{address}");
+        }
     }
 
     #[test]
