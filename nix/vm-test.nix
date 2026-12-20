@@ -293,6 +293,14 @@ pkgs.testers.runNixOSTest {
         active = json.loads(machine.succeed("as-user hyprctl activewindow -j"))
         assert active["class"] == block_class(new), active
 
+    with subtest("each pane owns only its own block"):
+        # Owning a block is what makes a pane's resizes apply.
+        def owner(block):
+            return rex_call("com.superlogical.terminal.size", {
+                "session_id": session_id("work"), "block_id": block, "args": {},
+            })["owner"]
+        assert owner(first) != owner(new), (owner(first), owner(new))
+
     with subtest("killing the session leaves no windows"):
         rex("kill work")
         wait_panes(0)

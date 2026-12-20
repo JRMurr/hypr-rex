@@ -51,7 +51,7 @@ pub async fn run(server: Server, block: Block) -> Result<End> {
     control
         .call::<Value>(
             "session.own_block",
-            json!({"session_id": block.session, "block_id": block.id}),
+            json!({"session_id": block.session, "block_ids": [block.id]}),
         )
         .await?;
     resize(&control, &block).await?;
