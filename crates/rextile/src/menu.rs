@@ -1,4 +1,4 @@
-//! `hypr-rex menu`: pick a session or an action in a dmenu-style picker, such as rofi, and send
+//! `rextile menu`: pick a session or an action in a dmenu-style picker, such as rofi, and send
 //! the daemon what was picked.
 
 use std::collections::BTreeMap;
@@ -12,7 +12,7 @@ use serde::Deserialize;
 use crate::daemon::ipc::{self, Request};
 
 /// The picker reads the prompt from this variable.
-const PROMPT_VAR: &str = "HYPR_REX_PROMPT";
+const PROMPT_VAR: &str = "REXTILE_PROMPT";
 /// How long the menu waits for the daemon's list before showing the server offline.
 const LIST_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -83,7 +83,7 @@ impl Pick for Picker {
             Ok(Some(picked.trim_end_matches('\n').to_string()))
         };
         run().unwrap_or_else(|err| {
-            eprintln!("hypr-rex: {err:#}");
+            eprintln!("rextile: {err:#}");
             None
         })
     }
@@ -368,7 +368,7 @@ mod tests {
     #[test]
     fn the_picker_command_gets_entries_and_prompt() {
         let mut picker = Picker {
-            command: r#"grep -x "$HYPR_REX_PROMPT""#.to_string(),
+            command: r#"grep -x "$REXTILE_PROMPT""#.to_string(),
         };
         let entries = ["a".to_string(), "b".to_string()];
         assert_eq!(picker.pick("b", &entries), Some("b".into()));

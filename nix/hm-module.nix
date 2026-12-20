@@ -1,4 +1,4 @@
-# Home-manager module: the hypr-rex daemon as a systemd user service in Hyprland's session,
+# Home-manager module: the rextile daemon as a systemd user service in Hyprland's session,
 # and the config file the daemon and the CLI share.
 { self }:
 {
@@ -8,11 +8,11 @@
   ...
 }:
 let
-  cfg = config.services.hypr-rex;
+  cfg = config.services.rextile;
   shared = import ./options.nix { inherit self lib pkgs; };
 in
 {
-  options.services.hypr-rex = shared.options // {
+  options.services.rextile = shared.options // {
     target = lib.mkOption {
       type = lib.types.str;
       default = "hyprland-session.target";
@@ -23,17 +23,17 @@ in
   config = lib.mkIf cfg.enable {
     home.packages = [ cfg.package ];
 
-    xdg.configFile."hypr-rex/config.toml".source = shared.configFile cfg;
+    xdg.configFile."rextile/config.toml".source = shared.configFile cfg;
 
-    systemd.user.services.hypr-rex = {
+    systemd.user.services.rextile = {
       Unit = {
         Description = "Rex blocks as Hyprland windows";
         PartOf = [ cfg.target ];
         After = [ cfg.target ];
-        X-Restart-Triggers = [ config.xdg.configFile."hypr-rex/config.toml".source ];
+        X-Restart-Triggers = [ config.xdg.configFile."rextile/config.toml".source ];
       };
       Service = {
-        ExecStart = "${lib.getExe' cfg.package "hypr-rex"} daemon";
+        ExecStart = "${lib.getExe' cfg.package "rextile"} daemon";
         Restart = "on-failure";
         RestartSec = 2;
       };

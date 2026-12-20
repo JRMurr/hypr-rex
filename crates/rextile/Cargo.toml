@@ -1,5 +1,5 @@
 [package]
-name = "hypr-rex"
+name = "rextile"
 version.workspace = true
 edition.workspace = true
 
@@ -20,7 +20,7 @@ tokio-tungstenite = "0.30.0"
 toml = "0.9"
 
 [[bin]]
-name = "hypr-rex"
+name = "rextile"
 path = "src/main.rs"
 
 [dev-dependencies]

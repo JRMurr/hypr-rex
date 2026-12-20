@@ -16,7 +16,7 @@ const PATH: &str = "/api/control";
 
 /// The schema revision this client was written against (`docs/schema`).
 const API_REVISION: u32 = 52;
-const CLIENT_NAME: &str = "hypr-rex";
+const CLIENT_NAME: &str = "rextile";
 const TERMINAL_METHODS: &str = "com.superlogical.terminal";
 
 type Reply = oneshot::Sender<Result<Value>>;

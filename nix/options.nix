@@ -9,12 +9,12 @@ let
 in
 {
   options = {
-    enable = lib.mkEnableOption "the hypr-rex daemon";
+    enable = lib.mkEnableOption "the rextile daemon";
 
     package = lib.mkOption {
       type = lib.types.package;
       default = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
-      description = "hypr-rex. Its `share/hypr-rex/binds.lua` holds Rex-aware Hyprland binds.";
+      description = "rextile. Its `share/rextile/binds.lua` holds Rex-aware Hyprland binds.";
     };
 
     terminal = lib.mkPackageOption pkgs "ghostty" {
@@ -36,5 +36,5 @@ in
     type: AttrSet -> Derivation
   */
   configFile =
-    cfg: toml.generate "hypr-rex.toml" ({ terminal = lib.getExe cfg.terminal; } // cfg.settings);
+    cfg: toml.generate "rextile.toml" ({ terminal = lib.getExe cfg.terminal; } // cfg.settings);
 }

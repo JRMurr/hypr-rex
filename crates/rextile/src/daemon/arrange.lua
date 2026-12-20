@@ -1,13 +1,13 @@
--- hypr-rex's tiled layout for Rex tabs. The daemon loads this file with `hyprctl eval` and gives
--- each tab's workspace its split tree with hyprrex.set. A window goes where its class's block sits
--- in the tree. Changes made here go to the daemon as `custom>>hyprrex>>...` events; the daemon
--- applies them to Rex, and Rex's new tree comes back through hyprrex.set.
+-- rextile's tiled layout for Rex tabs. The daemon loads this file with `hyprctl eval` and gives
+-- each tab's workspace its split tree with rextile.set. A window goes where its class's block sits
+-- in the tree. Changes made here go to the daemon as `custom>>rextile>>...` events; the daemon
+-- applies them to Rex, and Rex's new tree comes back through rextile.set.
 --
 -- Trees are { dir = "h"|"v", ratio = <before's share>, before = <tree>, after = <tree> }, with
 -- window classes as leaves.
 
-local LAYOUT = "hyprrex"
-local EVENT = "hyprrex>>"
+local LAYOUT = "rextile"
+local EVENT = "rextile>>"
 local REFRESH = "refresh"
 -- A resize never shrinks a side below this share.
 local MIN_SHARE = 0.05
@@ -25,8 +25,8 @@ local SIDES = {
     d = { dir = "v", half = "before" },
 }
 
-local first_load = hyprrex == nil
-hyprrex = hyprrex or { trees = {}, boxes = {}, splits = {}, order = {}, ruled = {} }
+local first_load = rextile == nil
+rextile = rextile or { trees = {}, boxes = {}, splits = {}, order = {}, ruled = {} }
 
 local function emit(text)
     hl.dispatch(hl.dsp.event(EVENT .. text))
@@ -88,8 +88,8 @@ end
 -- Hyprland's own swap and move only reorder its list of windows. Two windows trading places in
 -- it is a swap to make in Rex.
 local function detect_swap(workspace, order, tree)
-    local before = hyprrex.order[workspace]
-    hyprrex.order[workspace] = order
+    local before = rextile.order[workspace]
+    rextile.order[workspace] = order
     if not before or #before ~= #order then return end
 
     local moved = {}
@@ -104,7 +104,7 @@ local function detect_swap(workspace, order, tree)
     emit("swap " .. a .. " " .. b)
 end
 
-function hyprrex.recalculate(ctx)
+function rextile.recalculate(ctx)
     local targets, order, workspace = {}, {}, nil
     for _, target in ipairs(ctx.targets) do
         local window = target.window
@@ -115,7 +115,7 @@ function hyprrex.recalculate(ctx)
         end
     end
 
-    local tree = workspace and hyprrex.trees[workspace]
+    local tree = workspace and rextile.trees[workspace]
     if tree then detect_swap(workspace, order, tree) end
 
     -- Windows outside the tree, such as one opened by hand, share a column on the right.
@@ -139,8 +139,8 @@ function hyprrex.recalculate(ctx)
 
     local out = { boxes = {}, splits = {} }
     place(ctx, tree, area, targets, out)
-    hyprrex.boxes[workspace] = out.boxes
-    hyprrex.splits[workspace] = out.splits
+    rextile.boxes[workspace] = out.boxes
+    rextile.splits[workspace] = out.splits
 end
 
 -- The splits from the root down to `class`, each with the half the path takes.
@@ -193,7 +193,7 @@ end
 -- The window next to `class` on `side`: the nearest one that faces it, then the one facing most
 -- of it.
 local function neighbour(workspace, class, side)
-    local boxes = hyprrex.boxes[workspace] or {}
+    local boxes = rextile.boxes[workspace] or {}
     local me = boxes[class]
     if not me then return nil end
 
@@ -219,15 +219,15 @@ local function neighbour(workspace, class, side)
     return best
 end
 
-function hyprrex.layout_msg(ctx, msg)
+function rextile.layout_msg(ctx, msg)
     local verb, side, amount = msg:match("^(%a+)%s*(%a?)%s*([%d.]*)$")
     if verb == REFRESH then return true end
 
     local window = hl.get_active_window()
     local workspace = window and window.workspace and window.workspace.name
-    local tree = workspace and hyprrex.trees[workspace]
+    local tree = workspace and rextile.trees[workspace]
     if not (tree and contains(tree, window.class)) then return true end
-    if not SIDES[side] then return "hyprrex: expected resize, move or swap, then l, r, u or d" end
+    if not SIDES[side] then return "rextile: expected resize, move or swap, then l, r, u or d" end
 
     if verb == "resize" then
         resize(tree, window.class, side, tonumber(amount) or 0.05)
@@ -247,7 +247,7 @@ function hyprrex.layout_msg(ctx, msg)
             DIRECTION_NAME[SIDES[side].dir], half))
         return true
     end
-    return "hyprrex: unknown message " .. msg
+    return "rextile: unknown message " .. msg
 end
 
 local function inside(box, point)
@@ -264,20 +264,20 @@ end
 
 -- Bound to a mouse button: start moving the border nearest the cursor, among those around the
 -- window under it.
-function hyprrex.drag_start()
+function rextile.drag_start()
     local shown = hl.get_active_special_workspace()
     local workspace = shown and shown.name
-    local tree = workspace and hyprrex.trees[workspace]
+    local tree = workspace and rextile.trees[workspace]
     if not tree then return end
 
     local cursor = hl.get_cursor_pos()
     local under
-    for class, box in pairs(hyprrex.boxes[workspace] or {}) do
+    for class, box in pairs(rextile.boxes[workspace] or {}) do
         if inside(box, cursor) then under = class end
     end
     if not under then return end
 
-    local splits = hyprrex.splits[workspace]
+    local splits = rextile.splits[workspace]
     local best, best_box, best_distance
     for _, step in ipairs(path(tree, under)) do
         local box = splits[step.split]
@@ -296,17 +296,17 @@ function hyprrex.drag_start()
     end
     if not best then return end
 
-    hyprrex.dragging = { split = best, box = best_box, from = best.ratio }
-    if hyprrex.timer then
-        hyprrex.timer:set_enabled(true)
+    rextile.dragging = { split = best, box = best_box, from = best.ratio }
+    if rextile.timer then
+        rextile.timer:set_enabled(true)
     else
-        hyprrex.timer = hl.timer(function() hyprrex.drag_step() end,
+        rextile.timer = hl.timer(function() rextile.drag_step() end,
             { timeout = DRAG_INTERVAL_MS, type = "repeat" })
     end
 end
 
-function hyprrex.drag_step()
-    local drag = hyprrex.dragging
+function rextile.drag_step()
+    local drag = rextile.dragging
     if not drag then return end
     local ratio = cursor_share(drag.split, drag.box)
     if ratio == drag.split.ratio then return end
@@ -315,22 +315,22 @@ function hyprrex.drag_step()
 end
 
 -- Bound to the button's release: tell Rex where the border ended up.
-function hyprrex.drag_end()
-    local drag = hyprrex.dragging
-    hyprrex.dragging = nil
-    if hyprrex.timer then hyprrex.timer:set_enabled(false) end
+function rextile.drag_end()
+    local drag = rextile.dragging
+    rextile.dragging = nil
+    if rextile.timer then rextile.timer:set_enabled(false) end
     if not drag then return end
     if drag.split.ratio ~= drag.from then report_ratio(drag.split) end
 end
 
 -- Give `workspace` its tree, or forget it with nil.
-function hyprrex.set(workspace, tree)
-    hyprrex.trees[workspace] = tree
-    if tree and not hyprrex.ruled[workspace] then
+function rextile.set(workspace, tree)
+    rextile.trees[workspace] = tree
+    if tree and not rextile.ruled[workspace] then
         -- Switching to this layout lays the workspace out; it happens after this call, so a
         -- refresh now would reach the old layout.
         hl.workspace_rule({ workspace = workspace, layout = "lua:" .. LAYOUT })
-        hyprrex.ruled[workspace] = true
+        rextile.ruled[workspace] = true
         return
     end
     local shown = hl.get_active_special_workspace()
@@ -340,7 +340,7 @@ end
 -- Registered once per Lua state; loading again replaces the functions it calls.
 if first_load then
     hl.layout.register(LAYOUT, {
-        recalculate = function(ctx) return hyprrex.recalculate(ctx) end,
-        layout_msg = function(ctx, msg) return hyprrex.layout_msg(ctx, msg) end,
+        recalculate = function(ctx) return rextile.recalculate(ctx) end,
+        layout_msg = function(ctx, msg) return rextile.layout_msg(ctx, msg) end,
     })
 end

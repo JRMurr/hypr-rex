@@ -8,7 +8,7 @@ use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 
-const SOCKET: &str = "hypr-rex.sock";
+const SOCKET: &str = "rextile.sock";
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "command", content = "target", rename_all = "snake_case")]
@@ -58,7 +58,7 @@ pub async fn send(request: &Request) -> Result<Value> {
     let path = socket()?;
     let stream = UnixStream::connect(&path).await.with_context(|| {
         format!(
-            "connecting to the daemon at {}; is `hypr-rex daemon` running?",
+            "connecting to the daemon at {}; is `rextile daemon` running?",
             path.display()
         )
     })?;

@@ -1,5 +1,5 @@
 //! Placement by a Hyprland Lua layout: `arrange.lua` places each window where its block sits in
-//! Rex's split tree, and reports moves made in Hyprland as `custom>>hyprrex>>...` events for the
+//! Rex's split tree, and reports moves made in Hyprland as `custom>>rextile>>...` events for the
 //! daemon to apply to Rex.
 
 use std::collections::BTreeMap;
@@ -14,8 +14,8 @@ use crate::model::{Direction, Tree, block_class, class_block};
 
 /// The layout, loaded into Hyprland with `hyprctl eval`.
 const SCRIPT: &str = include_str!("arrange.lua");
-const SCRIPT_FILE: &str = "hypr-rex-layout.lua";
-const EVENT_PREFIX: &str = "hyprrex>>";
+const SCRIPT_FILE: &str = "rextile-layout.lua";
+const EVENT_PREFIX: &str = "rextile>>";
 
 /// Which part of a split a moved block takes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -148,7 +148,7 @@ impl Daemon {
             .await
             .context("loading the Lua layout; Hyprland 0.57 with a Lua config is needed")?;
         self.pushed.clear();
-        eprintln!("hypr-rex: loaded the Lua layout");
+        eprintln!("rextile: loaded the Lua layout");
         Ok(())
     }
 
@@ -173,7 +173,7 @@ impl Daemon {
         for workspace in gone {
             match self.hypr.eval(&set(&workspace, None)).await {
                 Ok(()) => drop(self.pushed.remove(&workspace)),
-                Err(err) => eprintln!("hypr-rex: {err:#}"),
+                Err(err) => eprintln!("rextile: {err:#}"),
             }
         }
         for (workspace, code) in wanted {
@@ -182,7 +182,7 @@ impl Daemon {
             }
             match self.hypr.eval(&code).await {
                 Ok(()) => drop(self.pushed.insert(workspace, code)),
-                Err(err) => eprintln!("hypr-rex: {err:#}"),
+                Err(err) => eprintln!("rextile: {err:#}"),
             }
         }
     }
@@ -199,7 +199,7 @@ impl Daemon {
         };
         let (method, args) = intent.request(&session.id);
         if let Err(err) = self.control.call::<Value>(method, args).await {
-            eprintln!("hypr-rex: {method}: {err:#}");
+            eprintln!("rextile: {method}: {err:#}");
         }
     }
 }
@@ -218,7 +218,7 @@ fn load(path: &str) -> String {
 /// Lua that gives `workspace` its tree, or forgets it.
 fn set(workspace: &str, tree: Option<&Tree>) -> String {
     let tree = tree.map_or_else(|| "nil".to_string(), literal);
-    format!("hyprrex.set({}, {tree})", lua_string(workspace))
+    format!("rextile.set({}, {tree})", lua_string(workspace))
 }
 
 /// The tree as a Lua table, its leaves the window classes of their blocks.
@@ -432,13 +432,13 @@ mod tests {
         /// Hold the drag button at (x, y), move through `path`, and let go.
         fn drag(&self, at: (f64, f64), path: &[(f64, f64)]) {
             self.run(&format!("fake.cursor = {{ x = {}, y = {} }}", at.0, at.1));
-            self.run("hyprrex.drag_start()");
+            self.run("rextile.drag_start()");
             for (x, y) in path {
                 self.run(&format!(
                     "fake.cursor = {{ x = {x}, y = {y} }}; if fake.timer and fake.timer.enabled then fake.timer.callback() end"
                 ));
             }
-            self.run("hyprrex.drag_end()");
+            self.run("rextile.drag_end()");
         }
 
         fn timer_running(&self) -> bool {
@@ -894,7 +894,7 @@ mod tests {
     #[test]
     fn ignores_other_custom_events() {
         assert_eq!(Intent::parse("someone>>else"), None);
-        assert_eq!(Intent::parse("hyprrex>>swap dev.hyprrex.ba"), None);
-        assert_eq!(Intent::parse("hyprrex>>swap foot dev.hyprrex.ba"), None);
+        assert_eq!(Intent::parse("rextile>>swap dev.rextile.ba"), None);
+        assert_eq!(Intent::parse("rextile>>swap foot dev.rextile.ba"), None);
     }
 }

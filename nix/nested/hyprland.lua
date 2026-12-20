@@ -1,4 +1,4 @@
--- Hyprland config for `dev nest`, after generated `local hypr_rex = "<binary>"` and
+-- Hyprland config for `dev nest`, after generated `local rextile = "<binary>"` and
 -- `local binds = "<share/binds.lua>"`.
 -- No systemd or D-Bus environment import: the nest must not touch the host session.
 -- ALT, not SUPER: the host compositor takes SUPER first. Otherwise the README's binds.
@@ -11,13 +11,13 @@ hl.config({
 })
 
 local rex = dofile(binds)
-rex.bin = hypr_rex
+rex.bin = rextile
 
 hl.bind("ALT + RETURN", rex.either(rex.split("right"), hl.dsp.exec_cmd("ghostty")))
 hl.bind("ALT + SHIFT + RETURN", rex.either(rex.split("down"), hl.dsp.exec_cmd("ghostty")))
 hl.bind("ALT + SHIFT + Q", rex.either(rex.close(), hl.dsp.window.close()))
-hl.bind("ALT + R", hl.dsp.exec_cmd(hypr_rex .. " menu"))
-hl.bind("ALT + grave", hl.dsp.exec_cmd(hypr_rex .. " toggle"))
+hl.bind("ALT + R", hl.dsp.exec_cmd(rextile .. " menu"))
+hl.bind("ALT + grave", hl.dsp.exec_cmd(rextile .. " toggle"))
 
 for key, side in pairs({ left = "l", right = "r", up = "u", down = "d" }) do
     hl.bind("ALT + " .. key, hl.dsp.focus({ direction = side }))

@@ -51,7 +51,7 @@ mod tests {
     fn launches_the_pane_bridge_in_a_tagged_terminal() {
         let launcher = Launcher {
             terminal: "ghostty".into(),
-            exe: "/nix/store/x-hypr-rex/bin/hypr-rex".into(),
+            exe: "/nix/store/x-rextile/bin/rextile".into(),
             server: "unix:///run/user/1000/it's/server.sock".into(),
             spawn_timeout: Duration::from_secs(1),
         };
@@ -75,9 +75,9 @@ mod tests {
             words,
             [
                 "ghostty",
-                "--class=dev.hyprrex.b01a2-b",
+                "--class=dev.rextile.b01a2-b",
                 "-e",
-                "/nix/store/x-hypr-rex/bin/hypr-rex",
+                "/nix/store/x-rextile/bin/rextile",
                 "--server",
                 "unix:///run/user/1000/it's/server.sock",
                 "pane",

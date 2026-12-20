@@ -1,4 +1,4 @@
-//! `hypr-rex pane`: one Rex terminal block in the local terminal.
+//! `rextile pane`: one Rex terminal block in the local terminal.
 
 use std::time::Duration;
 

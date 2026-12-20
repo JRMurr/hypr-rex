@@ -42,7 +42,7 @@ class Control:
     def __init__(self):
         self.ws = unix_connect(sock, uri="ws://localhost/api/control", subprotocols=[CONTROL_PROTOCOL])
         self.next_id = 0
-        hello = {"type": "hello", "api_revision": API_REVISION, "client": {"kind": "other", "name": "hypr-rex-probe"}}
+        hello = {"type": "hello", "api_revision": API_REVISION, "client": {"kind": "other", "name": "rextile-probe"}}
         self.ws.send(json.dumps(hello))
         welcome = json.loads(self.ws.recv())
         welcome["client"]["reconnect_token"] = "<redacted>"

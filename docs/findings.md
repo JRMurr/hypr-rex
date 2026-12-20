@@ -138,7 +138,7 @@ Event socket `.socket2.sock` sends `name>>args` lines.
 
 | Need | Call | Verified result |
 | --- | --- | --- |
-| Spawn tagged window | `hl.dsp.exec_cmd("ghostty --class=dev.hyprrex.probe1 -e …")` | class `dev.hyprrex.probe1`; event `openwindow>>55e6de562440,1,dev.hyprrex.probe1,Ghostty` |
+| Spawn tagged window | `hl.dsp.exec_cmd("ghostty --class=dev.rextile.probe1 -e …")` | class `dev.rextile.probe1`; event `openwindow>>55e6de562440,1,dev.rextile.probe1,Ghostty` |
 | Spawn into hidden workspace | `hl.dsp.exec_cmd(cmd, { workspace = "special:rexA silent" })` | window in `special:rexA`; workspace stays hidden; focus unchanged |
 | Toggle special workspace | `hl.dsp.workspace.toggle_special("rexA")` | `activespecial>>special:rexA,WAYLAND-1`; again: `activespecial>>,WAYLAND-1` |
 | Focus a window | `hl.dsp.focus({ window = "address:0x55e6de71e4c0" })` | focus moves |
@@ -146,9 +146,9 @@ Event socket `.socket2.sock` sends `name>>args` lines.
 | Split ratio | `hl.dsp.layout("splitratio 0.6 exact")` on the focused window | see below |
 
 Window class: Ghostty sets the Wayland app id from `--class`, which must be a valid GTK
-application id. `dev.hyprrex.b01a2870a-c00f-73cd-a0c4-547df66ec83b` is kept;
-`dev.hyprrex.block:01a2870a` falls back to `com.mitchellh.ghostty`. So tag a window as
-`dev.hyprrex.b<block uuid>`.
+application id. `dev.rextile.b01a2870a-c00f-73cd-a0c4-547df66ec83b` is kept;
+`dev.rextile.block:01a2870a` falls back to `com.mitchellh.ghostty`. So tag a window as
+`dev.rextile.b<block uuid>`.
 
 Preselect overrides dwindle's aspect-ratio choice. w1 and w2 were wide (1253x684), where dwindle
 alone splits side by side:
@@ -181,6 +181,6 @@ $ hyprctl monitors -j | jq -c '.[] | {active: .activeWorkspace.name, special: .s
 {"active":"1","special":"special:rexA"}
 ```
 
-Events: `activewindow>>dev.hyprrex.probe2,sleep`, then `activespecial>>special:rexA,WAYLAND-1`.
+Events: `activewindow>>dev.rextile.probe2,sleep`, then `activespecial>>special:rexA,WAYLAND-1`.
 Placement steps that focus an anchor window therefore show its workspace; hold them while the
 workspace is hidden, as the plan says.

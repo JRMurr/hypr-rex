@@ -69,7 +69,7 @@ pub async fn run(server: Server, launcher: Launcher) -> Result<()> {
     daemon.install().await?;
     daemon.load().await?;
     daemon.sync().await?;
-    eprintln!("hypr-rex: daemon ready, {} sessions", daemon.sessions.len());
+    eprintln!("rextile: daemon ready, {} sessions", daemon.sessions.len());
 
     let mut tick = tokio::time::interval(TICK);
     loop {
@@ -85,7 +85,7 @@ pub async fn run(server: Server, launcher: Launcher) -> Result<()> {
             accepted = listener.accept() => {
                 let (stream, _) = accepted?;
                 if let Err(err) = daemon.serve(stream).await {
-                    eprintln!("hypr-rex: CLI request: {err:#}");
+                    eprintln!("rextile: CLI request: {err:#}");
                 }
             }
             _ = tick.tick() => {
@@ -219,7 +219,7 @@ impl Daemon {
         self.push().await;
         for action in actions {
             if let Err(err) = self.act(action).await {
-                eprintln!("hypr-rex: {err:#}");
+                eprintln!("rextile: {err:#}");
             }
         }
         Ok(())
@@ -270,7 +270,7 @@ impl Daemon {
                 return true;
             }
             eprintln!(
-                "hypr-rex: {block}'s window didn't open in {}s; ran: {}",
+                "rextile: {block}'s window didn't open in {}s; ran: {}",
                 timeout.as_secs(),
                 spawn.command
             );

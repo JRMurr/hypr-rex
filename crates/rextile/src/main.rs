@@ -28,7 +28,7 @@ struct Cli {
     #[arg(long, env = "REX_SERVER", global = true)]
     server: Option<String>,
 
-    /// Settings file; default `~/.config/hypr-rex/config.toml`.
+    /// Settings file; default `~/.config/rextile/config.toml`.
     #[arg(long, global = true)]
     config: Option<PathBuf>,
 
@@ -81,7 +81,7 @@ async fn main() {
     match run(Cli::parse()).await {
         Ok(()) => std::process::exit(0),
         Err(err) => {
-            eprintln!("hypr-rex: {err:#}");
+            eprintln!("rextile: {err:#}");
             std::process::exit(1)
         }
     }

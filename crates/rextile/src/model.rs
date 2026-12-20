@@ -6,7 +6,7 @@ const TERMINAL_CREATOR: &str = "com.superlogical.terminal";
 const TILED: &str = "tiled";
 const BLOCK_PREFIX: &str = "block:";
 /// Ghostty's `--class` for a pane: a GTK application id, so no colon. Each block gets its own.
-const CLASS_PREFIX: &str = "dev.hyprrex.b";
+const CLASS_PREFIX: &str = "dev.rextile.b";
 /// Characters of an ID's UUID kept in a workspace name: its random tail.
 const ID_TAIL: usize = 8;
 
@@ -395,6 +395,6 @@ mod tests {
     #[test]
     fn class_block_ignores_other_windows() {
         assert_eq!(class_block("com.mitchellh.ghostty"), None);
-        assert_eq!(class_block("dev.hyprrex.b"), None);
+        assert_eq!(class_block("dev.rextile.b"), None);
     }
 }

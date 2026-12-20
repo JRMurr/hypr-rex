@@ -710,26 +710,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hypr-rex"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64",
- "clap",
- "crossterm",
- "futures-util",
- "ghostty-vt",
- "ghostty-vt-sys",
- "hegeltest",
- "mlua",
- "serde",
- "serde_json",
- "tokio",
- "tokio-tungstenite",
- "toml 0.9.12+spec-1.1.0",
-]
-
-[[package]]
 name = "indexmap"
 version = "2.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1131,6 +1111,26 @@ checksum = "60dc65c0ff1a7ae1294b0c67b9f14baf70b644404010370171787bfac1038fc0"
 dependencies = [
  "libredox",
  "thiserror",
+]
+
+[[package]]
+name = "rextile"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "clap",
+ "crossterm",
+ "futures-util",
+ "ghostty-vt",
+ "ghostty-vt-sys",
+ "hegeltest",
+ "mlua",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
+ "toml 0.9.12+spec-1.1.0",
 ]
 
 [[package]]

@@ -24,7 +24,7 @@ let
   # and the daemon's apart from the host's, and puts the host's systemd user manager out of
   # reach. The name is short: Hyprland's socket paths under it must fit in 108 bytes.
   hyprland = "${pkgs.hyprland}/bin/Hyprland";
-  nestRuntime = "\${XDG_RUNTIME_DIR:?}/hrx";
+  nestRuntime = "\${XDG_RUNTIME_DIR:?}/rxt";
   nestDir = "target/dev-nest";
 
   # Runs inside the nest: Rex if asked, Hyprland, then the daemon in the foreground. The nest
@@ -48,7 +48,7 @@ let
     until [[ -S ${devRexDir}/server.sock ]]; do sleep 0.1; done
 
     export HYPRLAND_INSTANCE_SIGNATURE=$sig
-    exec target/debug/hypr-rex --server "${devRexSocket}" daemon
+    exec target/debug/rextile --server "${devRexSocket}" daemon
   '';
 
   # Points the environment at the running nest.
@@ -78,8 +78,8 @@ in
   };
 
   run = command "run" {
-    description = "run hypr-rex from source";
-  } ''cargo run --bin hypr-rex -- "$@"'';
+    description = "run rextile from source";
+  } ''cargo run --bin rextile -- "$@"'';
 
   pane =
     command "pane"
@@ -105,7 +105,7 @@ in
           [[ -n $block ]] || { echo "$session has no blocks" >&2; exit 1; }
         fi
 
-        exec cargo run -q --bin hypr-rex -- --server "${devRexSocket}" pane "$session" "$block"
+        exec cargo run -q --bin rextile -- --server "${devRexSocket}" pane "$session" "$block"
       '';
 
   test = command "test" { } ''cargo nextest run "$@"'';
@@ -168,9 +168,9 @@ in
         rm -rf "$nest"
         mkdir -m 700 "$nest"
 
-        cargo build --bin hypr-rex
+        cargo build --bin rextile
         mkdir -p ${nestDir}
-        { printf 'local hypr_rex = "%s"\n' "$PWD/target/debug/hypr-rex"
+        { printf 'local rextile = "%s"\n' "$PWD/target/debug/rextile"
           printf 'local binds = "%s"\n' "$PWD/share/binds.lua"
           cat nix/nested/hyprland.lua; } > ${nestDir}/hyprland.lua
 

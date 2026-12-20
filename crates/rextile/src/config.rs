@@ -1,4 +1,4 @@
-//! `~/.config/hypr-rex/config.toml`.
+//! `~/.config/rextile/config.toml`.
 
 use std::path::{Path, PathBuf};
 
@@ -7,8 +7,8 @@ use serde::Deserialize;
 
 const DEFAULT_TERMINAL: &str = "ghostty";
 const DEFAULT_SPAWN_TIMEOUT_SECS: u64 = 10;
-/// dmenu-style: entries on stdin, the pick on stdout. The prompt is in `$HYPR_REX_PROMPT`.
-const DEFAULT_MENU: &str = r#"rofi -dmenu -i -p "$HYPR_REX_PROMPT""#;
+/// dmenu-style: entries on stdin, the pick on stdout. The prompt is in `$REXTILE_PROMPT`.
+const DEFAULT_MENU: &str = r#"rofi -dmenu -i -p "$REXTILE_PROMPT""#;
 
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -17,7 +17,7 @@ pub struct Config {
     pub server: Option<String>,
     /// The terminal command, given Ghostty's `--class` and `-e` after it.
     pub terminal: String,
-    /// The picker `hypr-rex menu` runs through `sh -c`.
+    /// The picker `rextile menu` runs through `sh -c`.
     pub menu: String,
     /// Seconds a pane window may take to open before the daemon spawns it again.
     pub spawn_timeout_secs: u64,
@@ -59,7 +59,7 @@ fn default_path() -> PathBuf {
         .unwrap_or_else(|| {
             PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")
         });
-    base.join("hypr-rex").join("config.toml")
+    base.join("rextile").join("config.toml")
 }
 
 #[cfg(test)]

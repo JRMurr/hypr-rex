@@ -308,10 +308,10 @@ mod tests {
     #[test]
     fn parses_window_events() {
         assert_eq!(
-            Event::parse("openwindow>>55e6de562440,1,dev.hyprrex.probe1,Ghostty"),
+            Event::parse("openwindow>>55e6de562440,1,dev.rextile.probe1,Ghostty"),
             Event::WindowOpened {
                 address: "0x55e6de562440".into(),
-                class: "dev.hyprrex.probe1".into()
+                class: "dev.rextile.probe1".into()
             }
         );
         assert_eq!(
@@ -331,9 +331,9 @@ mod tests {
     #[test]
     fn parses_focus_by_class() {
         assert_eq!(
-            Event::parse("activewindow>>dev.hyprrex.b1,fish, in ~"),
+            Event::parse("activewindow>>dev.rextile.b1,fish, in ~"),
             Event::WindowFocused {
-                class: "dev.hyprrex.b1".into()
+                class: "dev.rextile.b1".into()
             }
         );
     }
@@ -354,8 +354,8 @@ mod tests {
     #[test]
     fn parses_custom_events_and_reloads() {
         assert_eq!(
-            Event::parse("custom>>hyprrex>>pong B,C"),
-            Event::Custom("hyprrex>>pong B,C".into())
+            Event::parse("custom>>rextile>>pong B,C"),
+            Event::Custom("rextile>>pong B,C".into())
         );
         assert_eq!(Event::parse("configreloaded>>"), Event::ConfigReloaded);
     }
@@ -391,7 +391,7 @@ mod tests {
     /// left behind by a crashed Hyprland doesn't.
     #[test]
     fn finds_the_running_instance() {
-        let hypr = std::env::temp_dir().join(format!("hypr-rex-instances-{}", std::process::id()));
+        let hypr = std::env::temp_dir().join(format!("rextile-instances-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&hypr);
         let live = hypr.join("live");
         let stale = hypr.join("stale");
@@ -409,7 +409,7 @@ mod tests {
     /// A request Hyprland dropped unread, as it does under load, is sent again.
     #[tokio::test]
     async fn retries_a_request_dropped_unread() {
-        let dir = std::env::temp_dir().join(format!("hypr-rex-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rextile-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(COMMAND_SOCKET);
         let _ = std::fs::remove_file(&path);

@@ -32,7 +32,7 @@ let
 
   commonArgs = ghostty.inputs // {
     inherit src;
-    pname = "hypr-rex";
+    pname = "rextile";
     version = baseVersion;
   };
 
@@ -51,19 +51,19 @@ let
       inherit cargoArtifacts;
       # Only the final binary carries the rev, so dependency builds stay cached.
       version = fullVersion;
-      HYPR_REX_VERSION = fullVersion;
+      REXTILE_VERSION = fullVersion;
       # Tests run in checks.tests.
       doCheck = false;
       # Lua helpers for Hyprland configs.
       postInstall = ''
-        install -Dm644 ${../share/binds.lua} $out/share/hypr-rex/binds.lua
+        install -Dm644 ${../share/binds.lua} $out/share/rextile/binds.lua
       '';
     }
   );
 
   rustFmt = craneLib.cargoFmt {
     inherit src;
-    pname = "hypr-rex";
+    pname = "rextile";
     version = baseVersion;
   };
 

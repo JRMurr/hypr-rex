@@ -1,4 +1,4 @@
-# NixOS VM test: Hyprland, Ghostty, a Rex server and the hypr-rex daemon in QEMU, checking
+# NixOS VM test: Hyprland, Ghostty, a Rex server and the rextile daemon in QEMU, checking
 # the daemon's behavior. Run with `nix build .#checks.x86_64-linux.vm -L`;
 # `.driverInteractive` gives a Python shell into the running VM.
 {
@@ -67,7 +67,7 @@ let
   '';
 in
 pkgs.testers.runNixOSTest {
-  name = "hypr-rex-vm";
+  name = "rextile-vm";
 
   nodes.machine =
     { ... }:
@@ -97,7 +97,7 @@ pkgs.testers.runNixOSTest {
         fi
       '';
 
-      services.hypr-rex = {
+      services.rextile = {
         enable = true;
         settings = {
           server = rexSocket;
@@ -130,11 +130,11 @@ pkgs.testers.runNixOSTest {
       def rex(args):
           return machine.succeed(f"as-user rex -S ${rexSocket} --autostart=false {args}")
 
-      def hypr_rex(args):
-          return machine.succeed(f"as-user hypr-rex {args}")
+      def rextile(args):
+          return machine.succeed(f"as-user rextile {args}")
 
       def tab(label):
-          listed = json.loads(hypr_rex("ls --json"))
+          listed = json.loads(rextile("ls --json"))
           session = next(s for s in listed["sessions"] if s["label"] == label)
           return session["windows"][0]
 
@@ -142,37 +142,37 @@ pkgs.testers.runNixOSTest {
           """Our windows, as (block class, workspace)."""
           clients = json.loads(machine.succeed("as-user hyprctl clients -j"))
           return sorted(
-              (c["class"], c["workspace"]["name"]) for c in clients if c["class"].startswith("dev.hyprrex.b")
+              (c["class"], c["workspace"]["name"]) for c in clients if c["class"].startswith("dev.rextile.b")
           )
 
       def wait_panes(count, timeout=30):
           machine.wait_until_succeeds(
-              f"as-user hyprctl clients -j | jq -e '[.[] | select(.class | startswith(\"dev.hyprrex.b\"))] | length == {count}'",
+              f"as-user hyprctl clients -j | jq -e '[.[] | select(.class | startswith(\"dev.rextile.b\"))] | length == {count}'",
               timeout=timeout * SLOW,
           )
 
       def menu(*picks):
           lines = " ".join(f"'{p}'" for p in picks)
           machine.succeed(f"as-user sh -c \"printf '%s\\n' {lines} > /tmp/picks\"")
-          hypr_rex("--config ${menuConfig} menu")
+          rextile("--config ${menuConfig} menu")
 
       MONITOR_WIDTH = 1280
       QEMU_RIGHT_BUTTON = 2
 
       def block_class(block):
-          return "dev.hyprrex.b" + block.removeprefix("block:")
+          return "dev.rextile.b" + block.removeprefix("block:")
 
       def geometry():
           """Our windows' rectangles, (x, y, width, height), by block."""
           clients = json.loads(machine.succeed("as-user hyprctl clients -j"))
           return {
-              "block:" + c["class"].removeprefix("dev.hyprrex.b"): (*c["at"], *c["size"])
+              "block:" + c["class"].removeprefix("dev.rextile.b"): (*c["at"], *c["size"])
               for c in clients
-              if c["class"].startswith("dev.hyprrex.b")
+              if c["class"].startswith("dev.rextile.b")
           }
 
       def session_id(label):
-          listed = json.loads(hypr_rex("ls --json"))
+          listed = json.loads(rextile("ls --json"))
           return next(s["session_id"] for s in listed["sessions"] if s["label"] == label)
 
       def rex_call(method, args):
@@ -232,18 +232,18 @@ pkgs.testers.runNixOSTest {
       # session target is reached before Hyprland's environment is imported: the daemon
       # finds the instance itself.
       machine.succeed("as-user systemctl --user unset-environment HYPRLAND_INSTANCE_SIGNATURE")
-      machine.succeed("as-user systemctl --user start hypr-rex")
-      machine.wait_until_succeeds("as-user hypr-rex ls --json", timeout=30 * SLOW)
+      machine.succeed("as-user systemctl --user start rextile")
+      machine.wait_until_succeeds("as-user rextile ls --json", timeout=30 * SLOW)
 
       rex("new work")
-      machine.wait_until_succeeds("as-user hypr-rex ls | grep -q work", timeout=10 * SLOW)
+      machine.wait_until_succeeds("as-user rextile ls | grep -q work", timeout=10 * SLOW)
       work = tab("work")
       first = work["blocks"][0]
       workspace = "special:" + work["workspace"]
 
       with subtest("a session's panes open only once it is shown"):
           assert panes() == [], panes()
-          hypr_rex("toggle work")
+          rextile("toggle work")
           wait_panes(1)
           assert shown_special() == workspace, shown_special()
           assert panes()[0][1] == workspace, panes()
@@ -257,19 +257,19 @@ pkgs.testers.runNixOSTest {
           machine.screenshot("shown")
 
       with subtest("toggle hides the workspace and keeps its windows"):
-          hypr_rex("toggle work")
+          rextile("toggle work")
           machine.wait_until_succeeds("as-user hyprctl monitors -j | jq -e '.[0].specialWorkspace.name == \"\"'", timeout=30 * SLOW)
           assert len(panes()) == 2, panes()
 
       with subtest("toggle without a target brings back the last tab"):
-          hypr_rex("toggle")
+          rextile("toggle")
           machine.wait_until_succeeds(f"as-user hyprctl monitors -j | jq -e '.[0].specialWorkspace.name == \"{workspace}\"'", timeout=30 * SLOW)
-          hypr_rex("toggle")
+          rextile("toggle")
           machine.wait_until_succeeds("as-user hyprctl monitors -j | jq -e '.[0].specialWorkspace.name == \"\"'", timeout=30 * SLOW)
 
       with subtest("each window's title names its session, tab and block"):
           machine.wait_until_succeeds(
-              "as-user hyprctl clients -j | jq -e '[.[] | select(.class | startswith(\"dev.hyprrex.b\")) | .title | startswith(\"work · \")] | (length > 0) and all'",
+              "as-user hyprctl clients -j | jq -e '[.[] | select(.class | startswith(\"dev.rextile.b\")) | .title | startswith(\"work · \")] | (length > 0) and all'",
               timeout=10 * SLOW,
           )
 
@@ -279,8 +279,8 @@ pkgs.testers.runNixOSTest {
           wait_panes(1)
 
       with subtest("a restarted daemon adopts windows instead of spawning more"):
-          machine.succeed("as-user systemctl --user restart hypr-rex")
-          machine.wait_until_succeeds("as-user hypr-rex ls --json", timeout=30 * SLOW)
+          machine.succeed("as-user systemctl --user restart rextile")
+          machine.wait_until_succeeds("as-user rextile ls --json", timeout=30 * SLOW)
           time.sleep(3 * SLOW)
           assert len(panes()) == 1, panes()
           rex(f"split -b {first}")
@@ -289,7 +289,7 @@ pkgs.testers.runNixOSTest {
       with subtest("split opens a shell below the focused window, focused"):
           before = set(geometry())
           focus(first)
-          hypr_rex("split down")
+          rextile("split down")
           wait_panes(3)
           rects = geometry()
           new = next(b for b in rects if b not in before)
@@ -336,13 +336,13 @@ pkgs.testers.runNixOSTest {
       with subtest("close kills the focused pane's block"):
           before = len(panes())
           focus(new)
-          hypr_rex("close")
+          rextile("close")
           wait_panes(before - 1)
           blocks = tab("work")["blocks"]
           assert new not in blocks and first in blocks, blocks
 
       with subtest("Rex-aware binds act on Rex in a Rex tab, and as before elsewhere"):
-          binds = "${nodes.machine.services.hypr-rex.package}/share/hypr-rex/binds.lua"
+          binds = "${nodes.machine.services.rextile.package}/share/rextile/binds.lua"
           hyprctl(f"eval 'rex = dofile(\"{binds}\")'")
           key = 'rex.either(rex.split("down"), hl.dsp.exec_cmd("touch /tmp/other"))()'
           before = len(panes())
@@ -351,7 +351,7 @@ pkgs.testers.runNixOSTest {
           wait_panes(before + 1)
           machine.fail("test -e /tmp/other")
 
-          hypr_rex("hide work")
+          rextile("hide work")
           hyprctl(f"eval '{key}'")
           machine.wait_until_succeeds("test -e /tmp/other", timeout=10 * SLOW)
           assert len(panes()) == before + 1, panes()
@@ -362,9 +362,9 @@ pkgs.testers.runNixOSTest {
 
       with subtest("a session opens in Rex's arrangement"):
           rex("api call session.create \"$(cat ${mirroredSession})\"")
-          machine.wait_until_succeeds("as-user hypr-rex ls | grep -q mirrored", timeout=10 * SLOW)
+          machine.wait_until_succeeds("as-user rextile ls | grep -q mirrored", timeout=10 * SLOW)
           left, top_right, bottom_right = tab("mirrored")["blocks"]
-          hypr_rex("show mirrored")
+          rextile("show mirrored")
           wait_panes(3, timeout=60)
           machine.wait_until_succeeds(
               f"as-user hyprctl clients -j | jq -e '.[] | select(.class == \"{block_class(left)}\") | .size[0] < 640'",
@@ -433,20 +433,20 @@ pkgs.testers.runNixOSTest {
           def layout_loads():
               log = machine.succeed("journalctl -o cat")
               return log.count("loaded the Lua layout")
-          assert layout_of() == "lua:hyprrex", layout_of()
+          assert layout_of() == "lua:rextile", layout_of()
           loads = layout_loads()
           hyprctl("reload")
           # Hyprland forgets the layout; the daemon loads it again, often before we can look.
           wait_for(lambda: layout_loads() > loads, "the daemon to load the layout again")
-          wait_for(lambda: layout_of() == "lua:hyprrex", "the layout to load again")
+          wait_for(lambda: layout_of() == "lua:rextile", "the layout to load again")
           wait_for(lambda: geometry() == arranged, "the arrangement")
 
       with subtest("dragging a border with the bound button resizes in Rex"):
           # Unmodified, since QEMU can't hold a key through a click.
           hyprctl(
               "eval '"
-              'hl.bind("mouse:273", function() hyprrex.drag_start() end); '
-              'hl.bind("mouse:273", function() hyprrex.drag_end() end, { release = true })'
+              'hl.bind("mouse:273", function() rextile.drag_start() end); '
+              'hl.bind("mouse:273", function() rextile.drag_end() end, { release = true })'
               "'"
           )
           border = round(rex_layout("mirrored")["split"]["ratio"] * MONITOR_WIDTH)
@@ -467,15 +467,15 @@ pkgs.testers.runNixOSTest {
 
       with subtest("the menu kills a session after asking"):
           menu("Kill", "made-by-menu", "No")
-          assert "made-by-menu" in hypr_rex("ls")
+          assert "made-by-menu" in rextile("ls")
           menu("Kill", "made-by-menu", "Yes")
           wait_panes(0)
-          assert "made-by-menu" not in hypr_rex("ls")
+          assert "made-by-menu" not in rextile("ls")
 
-      machine.succeed("as-user systemctl --user is-active hypr-rex")
+      machine.succeed("as-user systemctl --user is-active rextile")
 
       with subtest("without the daemon the menu says offline at once"):
-          machine.succeed("as-user systemctl --user stop hypr-rex")
+          machine.succeed("as-user systemctl --user stop rextile")
           started = time.monotonic()
           menu("Rex offline")
           elapsed = time.monotonic() - started
@@ -486,9 +486,9 @@ pkgs.testers.runNixOSTest {
           machine.succeed(
               "printf 'server = \"${rexSocket}\"\\nterminal = \"no-such-terminal\"\\nspawn_timeout_secs = 2\\n' > /tmp/broken.toml"
           )
-          machine.succeed("as-user systemd-run --user --unit=broken hypr-rex daemon --config /tmp/broken.toml")
-          machine.wait_until_succeeds("as-user hypr-rex ls --json", timeout=30 * SLOW)
-          hypr_rex("new never-opens")
+          machine.succeed("as-user systemd-run --user --unit=broken rextile daemon --config /tmp/broken.toml")
+          machine.wait_until_succeeds("as-user rextile ls --json", timeout=30 * SLOW)
+          rextile("new never-opens")
           machine.wait_until_succeeds(
               "as-user journalctl --user -u broken -o cat | grep \"window didn't open\" | grep -q no-such-terminal",
               timeout=30 * SLOW,

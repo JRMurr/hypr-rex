@@ -1,15 +1,15 @@
--- Hyprland helpers for hypr-rex: keys that act on Rex when a Rex pane has focus, and as
+-- Hyprland helpers for rextile: keys that act on Rex when a Rex pane has focus, and as
 -- before elsewhere. Load it with dofile and wrap your binds:
 --
---   local rex = dofile("<hypr-rex>/share/hypr-rex/binds.lua")
+--   local rex = dofile("<rextile>/share/rextile/binds.lua")
 --   hl.bind("SUPER + RETURN", rex.either(rex.split("right"), hl.dsp.exec_cmd("kitty")))
 local M = {}
 
--- The hypr-rex command the helpers run.
-M.bin = "hypr-rex"
+-- The rextile command the helpers run.
+M.bin = "rextile"
 
 -- Every Rex pane's window class starts with this.
-local CLASS_PREFIX = "dev.hyprrex.b"
+local CLASS_PREFIX = "dev.rextile.b"
 
 -- Whether a Rex pane has focus.
 function M.focused()
@@ -43,11 +43,11 @@ end
 -- your own mouse resize bind: outside a Rex tab they do nothing, and in one Hyprland's resize
 -- does nothing.
 function M.drag_start()
-    if hyprrex then hyprrex.drag_start() end
+    if rextile then rextile.drag_start() end
 end
 
 function M.drag_end()
-    if hyprrex then hyprrex.drag_end() end
+    if rextile then rextile.drag_end() end
 end
 
 return M

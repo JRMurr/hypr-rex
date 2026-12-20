@@ -20,7 +20,7 @@ let
           homeDirectory = "/home/alice";
           stateVersion = "25.11";
         };
-        services.hypr-rex = {
+        services.rextile = {
           enable = true;
           inherit terminal;
           settings.server = server;
@@ -30,17 +30,17 @@ let
   };
   files = home.config.home-files;
 in
-pkgs.runCommand "hypr-rex-hm-module" { } ''
-  unit=${files}/.config/systemd/user/hypr-rex.service
-  config=${files}/.config/hypr-rex/config.toml
+pkgs.runCommand "rextile-hm-module" { } ''
+  unit=${files}/.config/systemd/user/rextile.service
+  config=${files}/.config/rextile/config.toml
 
   grep -qx 'WantedBy=hyprland-session.target' $unit
   grep -qx 'After=hyprland-session.target' $unit
-  grep -q 'ExecStart=.*/bin/hypr-rex daemon$' $unit
+  grep -q 'ExecStart=.*/bin/rextile daemon$' $unit
 
   grep -qx 'terminal = "${terminal}/bin/my-ghostty"' $config
   grep -qx 'server = "${server}"' $config
 
-  test -x ${home.config.home.path}/bin/hypr-rex
+  test -x ${home.config.home.path}/bin/rextile
   touch $out
 ''
