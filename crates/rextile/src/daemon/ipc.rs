@@ -23,8 +23,8 @@ pub enum Request {
     Hide(String),
     /// Without a target, the last shown tab.
     Toggle(Option<String>),
-    /// A new session with one shell, optionally labeled, shown.
-    New(Option<String>),
+    /// A new session with one shell, shown.
+    New(NewSession),
     /// A new tab with one shell in a session, shown.
     NewTab(String),
     /// Destroy a session.
@@ -33,6 +33,14 @@ pub enum Request {
     Split(Side),
     /// Close the focused window's block.
     Close,
+}
+
+/// A session to create.
+#[derive(Debug, Default, Deserialize, Serialize, PartialEq)]
+pub struct NewSession {
+    pub label: Option<String>,
+    /// The host to create it on, by label; `None` for the configured server.
+    pub host: Option<String>,
 }
 
 /// Where a split puts the new block, beside its anchor.

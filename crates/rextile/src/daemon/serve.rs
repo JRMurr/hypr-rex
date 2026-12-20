@@ -11,7 +11,7 @@ use tokio::sync::watch;
 
 use super::Daemon;
 use super::arrange::{AFTER, BEFORE, direction_name};
-use super::ipc::{Reply, Request, Side};
+use super::ipc::{NewSession, Reply, Request, Side};
 use crate::hypr;
 use crate::model::{Direction, LOCAL, Session, Window, class_block, workspace};
 use crate::status::Status;
@@ -97,7 +97,7 @@ impl Daemon {
             Request::Show(target) => self.set(Some(&target), Visibility::Shown).await,
             Request::Hide(target) => self.set(Some(&target), Visibility::Hidden).await,
             Request::Toggle(target) => self.set(target.as_deref(), Visibility::Flipped).await,
-            Request::New(label) => self.create(label).await,
+            Request::New(new) => self.create(new).await,
             Request::NewTab(target) => self.new_tab(&target).await,
             Request::Kill(target) => self.kill(&target).await,
             Request::Split(side) => self.split(side).await,
@@ -131,8 +131,8 @@ impl Daemon {
         Ok(json!({"workspace": target, "shown": show}))
     }
 
-    /// Create a session with one shell, and show it.
-    async fn create(&mut self, label: Option<String>) -> Result<Value> {
+    /// Create a session with one shell on its host, and show it.
+    async fn create(&mut self, new: NewSession) -> Result<Value> {
         #[derive(serde::Deserialize)]
         struct Created {
             session_id: String,
@@ -140,17 +140,28 @@ impl Daemon {
         }
 
         let mut params = json!({"initial_windows": [{"layout": shell()}]});
-        if let Some(label) = label {
+        if let Some(label) = new.label {
             params["label"] = json!(label);
         }
-        let created: Created = self.rex(LOCAL)?.call("session.create", params).await?;
+        let host = match &new.host {
+            None => LOCAL.to_string(),
+            Some(name) => self
+                .hosts
+                .find(name)
+                .context(format!("no host {name}"))?
+                .into(),
+        };
+        let rex = self
+            .rex(&host)
+            .with_context(|| format!("{} is away", self.name(&host)))?;
+        let created: Created = rex.call("session.create", params).await?;
         let window = created
             .initial_windows
             .first()
             .and_then(|w| w.window_id.clone())
             .context("session.create returned no window")?;
 
-        self.refresh(LOCAL, &created.session_id).await?;
+        self.refresh(&host, &created.session_id).await?;
         self.apply(workspace(&created.session_id, &window), Visibility::Shown)
             .await
     }

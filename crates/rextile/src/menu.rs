@@ -9,7 +9,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
-use crate::daemon::ipc::{self, Request};
+use crate::daemon::ipc::{self, NewSession, Request};
 
 /// The picker reads the prompt from this variable.
 const PROMPT_VAR: &str = "REXTILE_PROMPT";
@@ -20,6 +20,8 @@ const OFFLINE: &str = "Rex offline";
 const NEW_SESSION: &str = "+ New session";
 const NEW_TAB: &str = "+ New tab…";
 const KILL: &str = "× Kill session…";
+/// The configured server, among hosts.
+const HERE: &str = "local";
 const YES: &str = "Yes";
 const NO: &str = "No";
 /// Marks the shown tab, and a session with a shown tab.
@@ -30,6 +32,14 @@ const HIDDEN: &str = " ";
 #[derive(Debug, Deserialize)]
 pub struct Listing {
     pub sessions: Vec<ListedSession>,
+    #[serde(default)]
+    pub hosts: Vec<ListedHost>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListedHost {
+    pub label: String,
+    pub connected: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -122,7 +132,10 @@ pub fn choose(listing: Option<&Listing>, picker: &mut impl Pick) -> Option<Reque
         NEW_SESSION => {
             let label = picker.pick("label", &[])?;
             let label = label.trim();
-            Some(Request::New((!label.is_empty()).then(|| label.to_string())))
+            Some(Request::New(NewSession {
+                label: (!label.is_empty()).then(|| label.to_string()),
+                host: pick_host(picker, listing)?,
+            }))
         }
         NEW_TAB => {
             let session = pick_session(picker, "new tab in", &sessions)?;
@@ -155,6 +168,23 @@ fn pick_session<'a>(
     let lines: Vec<String> = sessions.keys().cloned().collect();
     let picked = picker.pick(prompt, &lines)?;
     sessions.get(&picked).copied()
+}
+
+/// A connected host, or `None` for the configured server. Asks only when there is a choice;
+/// the outer `None` when dismissed.
+fn pick_host(picker: &mut impl Pick, listing: &Listing) -> Option<Option<String>> {
+    let connected = listing.hosts.iter().filter(|h| h.connected);
+    let lines: Vec<String> = connected.map(|h| h.label.clone()).collect();
+    if lines.is_empty() {
+        return Some(None);
+    }
+
+    let lines: Vec<String> = std::iter::once(HERE.to_string()).chain(lines).collect();
+    let picked = picker.pick("on", &lines)?;
+    if picked == HERE {
+        return Some(None);
+    }
+    lines.contains(&picked).then_some(Some(picked))
 }
 
 /// Each session's line, unique even when labels repeat.
@@ -275,6 +305,7 @@ mod tests {
                     windows: vec![window("window:3", "main", false)],
                 },
             ],
+            hosts: vec![],
         }
     }
 
@@ -330,10 +361,53 @@ mod tests {
     #[test]
     fn new_session_takes_a_typed_label() {
         let (request, _) = walk(vec![containing("New session"), typed("  build ")]);
-        assert!(matches!(request, Some(Request::New(Some(label))) if label == "build"));
+        let new = NewSession {
+            label: Some("build".into()),
+            host: None,
+        };
+        assert!(matches!(request, Some(Request::New(n)) if n == new));
 
         let (request, _) = walk(vec![containing("New session"), typed("")]);
-        assert!(matches!(request, Some(Request::New(None))));
+        assert!(matches!(request, Some(Request::New(n)) if n == NewSession::default()));
+    }
+
+    #[test]
+    fn new_session_picks_a_connected_host() {
+        let mut listing = listing();
+        listing.hosts = vec![
+            ListedHost {
+                label: "studio".into(),
+                connected: true,
+            },
+            ListedHost {
+                label: "attic".into(),
+                connected: false,
+            },
+        ];
+        let pick = |host: &'static str| {
+            let mut script = Script::new(vec![
+                containing("New session"),
+                typed("build"),
+                containing(host),
+            ]);
+            let request = choose(Some(&listing), &mut script);
+            (request, script)
+        };
+
+        let (request, script) = pick("studio");
+        let new = NewSession {
+            label: Some("build".into()),
+            host: Some("studio".into()),
+        };
+        assert!(matches!(request, Some(Request::New(n)) if n == new));
+        assert_eq!(script.prompts[2].1, [HERE, "studio"]);
+
+        let (request, _) = pick(HERE);
+        let new = NewSession {
+            label: Some("build".into()),
+            host: None,
+        };
+        assert!(matches!(request, Some(Request::New(n)) if n == new));
     }
 
     #[test]

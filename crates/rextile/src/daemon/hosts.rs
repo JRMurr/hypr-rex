@@ -93,6 +93,15 @@ impl Hosts {
         self.hosts.insert(key, host);
     }
 
+    /// The key of the host labeled or keyed `name`; never the configured server's.
+    pub fn find(&self, name: &str) -> Option<&str> {
+        self.hosts
+            .iter()
+            .find(|(key, host)| *key == name || host.label.as_deref() == Some(name))
+            .map(|(key, _)| key.as_str())
+            .filter(|key| *key != LOCAL)
+    }
+
     /// What changes from following `hosts` as they are to following `listed`.
     pub fn changes(&self, listed: &[Listed]) -> Changes {
         let followed: BTreeMap<&str, (&Option<String>, &Vec<String>)> = self
@@ -170,5 +179,20 @@ mod tests {
         let followed = BTreeMap::from([("host:studio", (&label, &at))]);
         let same = listed("host:studio", "studio", &["studio.tail1234.ts.net"]);
         assert_eq!(changes(&followed, &[same]), Changes::default());
+    }
+
+    #[tokio::test]
+    async fn finds_a_host_by_label_or_key() {
+        let (mut hosts, _signals) = Hosts::new("unix:///nowhere/rex.sock".into());
+        hosts.follow(
+            "host:attic".into(),
+            Some("attic".into()),
+            vec!["unix:///nowhere/attic.sock".into()],
+        );
+
+        assert_eq!(hosts.find("attic"), Some("host:attic"));
+        assert_eq!(hosts.find("host:attic"), Some("host:attic"));
+        assert_eq!(hosts.find("studio"), None);
+        assert_eq!(hosts.find(LOCAL), None, "the configured server is no host");
     }
 }

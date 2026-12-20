@@ -763,6 +763,16 @@ pkgs.testers.runNixOSTest {
           wait_for(lambda: hosts() == {"attic": True}, "the host to connect")
           assert "upstairs @ attic" in rextile("ls"), rextile("ls")
 
+          # Sessions and tabs made through rextile land on the host.
+          rextile("new made --host attic")
+          assert listed("made")["host"] == "attic", listed("made")
+          assert "made" in attic("ls"), attic("ls")
+          rextile("new-tab made")
+          assert len(listed("made")["windows"]) == 2, listed("made")
+          rextile("kill made")
+          wait_for(lambda: listed("made") is None, "the host's session to go")
+          machine.fail("as-user rextile new lost --host nowhere")
+
           # A block the local server runs on the host comes through the local server.
           rex("new relayed --host attic")
           wait_for(lambda: listed("relayed") is not None, "the relayed session", 30)

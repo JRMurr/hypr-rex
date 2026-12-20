@@ -18,7 +18,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
 use config::Config;
-use daemon::ipc::{self, Request, Side};
+use daemon::ipc::{self, NewSession, Request, Side};
 use rex::{Server, control::Block};
 
 /// Rex blocks as Hyprland windows.
@@ -55,7 +55,12 @@ enum Command {
     /// Show or hide a session's active tab, a tab by ID, or without a target the last shown tab.
     Toggle { target: Option<String> },
     /// Create a session with one shell, and show it.
-    New { label: Option<String> },
+    New {
+        label: Option<String>,
+        /// A host from `rex hosts` to create it on; default the configured server.
+        #[arg(long)]
+        host: Option<String>,
+    },
     /// Open a tab with one shell in a session, and show it.
     NewTab { session: String },
     /// Destroy a session and every block in it.
@@ -100,7 +105,7 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Show { target } => Request::Show(target),
         Command::Hide { target } => Request::Hide(target),
         Command::Toggle { target } => Request::Toggle(target),
-        Command::New { label } => Request::New(label),
+        Command::New { label, host } => Request::New(NewSession { label, host }),
         Command::NewTab { session } => Request::NewTab(session),
         Command::Kill { session } => Request::Kill(session),
         Command::Split { side } => Request::Split(side),

@@ -11,7 +11,7 @@ Rex terminal blocks as Ghostty windows tiled by Hyprland, one special workspace 
 | `rextile watch` | Prints what `ls --json` gives, now and at each change, a line each |
 | `rextile show/hide/toggle <target>` | A session by label or ID (its active tab), or a tab by ID |
 | `rextile toggle` | Toggles the tab shown last |
-| `rextile new [label]` | Creates a session with one shell, and shows it |
+| `rextile new [label] [--host H]` | Creates a session with one shell, on host `H` if given, and shows it |
 | `rextile new-tab <session>` | Opens a tab with one shell, and shows it |
 | `rextile kill <session>` | Destroys a session |
 | `rextile split [left\|right\|up\|down]` | Opens a shell beside the focused pane, right by default |
@@ -31,7 +31,8 @@ menu = 'rofi -dmenu -i -p "$REXTILE_PROMPT"'
 ## Other hosts
 
 The daemon also shows the sessions of every host in the server's `hosts.list` (`rex hosts add`),
-named `label @ host`. Endpoints take `rex -S` forms: a socket path, `https://`, `wss://` or a bare
+named `label @ host`. `rextile new --host` and the menu create sessions on a host; new tabs go
+to their session's host. Endpoints take `rex -S` forms: a socket path, `https://`, `wss://` or a bare
 `host[:port]` for TLS (a tailnet address), `http://` or `ws://` for plain TCP. When Rex or a host
 goes away, its windows stay, titled `[disconnected]`, and come back with it; what is typed
 meanwhile is dropped.
