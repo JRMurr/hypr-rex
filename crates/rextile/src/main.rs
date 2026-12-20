@@ -155,11 +155,12 @@ fn print_list(list: serde_json::Value, json: bool) -> Result<()> {
     }
 
     for session in list["sessions"].as_array().into_iter().flatten() {
-        println!(
-            "{}  {}",
-            session["label"].as_str().unwrap_or(""),
-            session["session_id"].as_str().unwrap_or("")
-        );
+        let label = session["label"].as_str().unwrap_or("");
+        let id = session["session_id"].as_str().unwrap_or("");
+        match session["host"].as_str() {
+            Some(host) => println!("{label} @ {host}  {id}"),
+            None => println!("{label}  {id}"),
+        }
         for window in session["windows"].as_array().into_iter().flatten() {
             let mark = if window["shown"] == true { "*" } else { " " };
             let blocks = window["blocks"].as_array().map_or(0, Vec::len);

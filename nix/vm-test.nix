@@ -761,6 +761,7 @@ pkgs.testers.runNixOSTest {
           attic("new upstairs")
           wait_for(lambda: (listed("upstairs") or {}).get("host") == "attic", "the host's session", 30)
           wait_for(lambda: hosts() == {"attic": True}, "the host to connect")
+          assert "upstairs @ attic" in rextile("ls"), rextile("ls")
 
           rextile("show upstairs")
           block = listed("upstairs")["windows"][0]["blocks"][0]["block_id"]

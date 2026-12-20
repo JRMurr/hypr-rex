@@ -36,6 +36,9 @@ pub struct Listing {
 pub struct ListedSession {
     pub session_id: String,
     pub label: String,
+    /// The host holding it; `None` on the configured server.
+    #[serde(default)]
+    pub host: Option<String>,
     pub windows: Vec<ListedWindow>,
 }
 
@@ -163,11 +166,19 @@ fn session_lines(listing: &Listing) -> BTreeMap<String, &ListedSession> {
             1 => "1 tab".to_string(),
             n => format!("{n} tabs"),
         };
-        let line = format!("{} {}  ·  {tabs}", mark(shown), session.label);
+        let line = format!("{} {}  ·  {tabs}", mark(shown), session_name(session));
         let line = unique(&lines, line, &session.session_id);
         lines.insert(line, session);
     }
     lines
+}
+
+/// A session's label, and its host when it isn't on the configured server.
+fn session_name(session: &ListedSession) -> String {
+    match &session.host {
+        Some(host) => format!("{} @ {host}", session.label),
+        None => session.label.clone(),
+    }
 }
 
 fn tab_lines(session: &ListedSession) -> BTreeMap<String, &ListedWindow> {
@@ -251,6 +262,7 @@ mod tests {
                 ListedSession {
                     session_id: "session:a".into(),
                     label: "work".into(),
+                    host: None,
                     windows: vec![
                         window("window:1", "editor", false),
                         window("window:2", "logs", true),
@@ -259,6 +271,7 @@ mod tests {
                 ListedSession {
                     session_id: "session:b".into(),
                     label: "play".into(),
+                    host: Some("studio".into()),
                     windows: vec![window("window:3", "main", false)],
                 },
             ],
@@ -269,6 +282,14 @@ mod tests {
         let mut script = Script::new(answers);
         let request = choose(Some(&listing()), &mut script);
         (request, script)
+    }
+
+    #[test]
+    fn names_the_host_of_a_session_on_another_server() {
+        let (_, script) = walk(vec![dismissed()]);
+        let top = &script.prompts[0].1;
+        assert!(top.iter().any(|e| e.contains("play @ studio")), "{top:?}");
+        assert!(top.iter().any(|e| e.contains("work  ·")), "{top:?}");
     }
 
     #[test]

@@ -42,7 +42,9 @@ function name(tab) {
 function of(state) {
     const rows = [];
     for (const session of state.sessions) {
-        rows.push({ kind: "session", name: session.label, target: session.session_id, shown: false });
+        // A session on another host is named with it.
+        const named = session.host ? `${session.label} @ ${session.host}` : session.label;
+        rows.push({ kind: "session", name: named, target: session.session_id, shown: false });
 
         for (const tab of session.windows) {
             rows.push({
