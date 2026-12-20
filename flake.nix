@@ -102,12 +102,20 @@
           '';
         });
 
-        packages.default = rustAttrs.binary;
+        packages.default = import ./nix/package.nix {
+          inherit pkgs;
+          inherit (rustAttrs) binary;
+        };
 
         checks =
           rustAttrs.checks
           // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
             vm = import ./nix/vm-test.nix {
+              inherit pkgs;
+              rex = rex.packages.${system}.rex;
+              module = self.nixosModules.default;
+            };
+            vm-dms = import ./nix/vm-dms-test.nix {
               inherit pkgs;
               rex = rex.packages.${system}.rex;
               module = self.nixosModules.default;

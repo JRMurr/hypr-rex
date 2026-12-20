@@ -2,6 +2,7 @@ mod config;
 mod daemon;
 mod hypr;
 mod input;
+mod listing;
 mod menu;
 mod model;
 mod pane;

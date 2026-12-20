@@ -1,41 +1,20 @@
 // The daemon's state as the sidebar's rows.
 .pragma library
 
-// Rex's names for a tab nobody named.
-const UNNAMED_TAB = /^(|Shell|Window [0-9a-f]{8})$/;
-
-const NEEDS = {
-    permission: "Needs approval",
-    question: "Question",
-    auth: "Needs sign-in",
+// The theme's colour for each level of a notice.
+const COLORS = {
+    needs_user: "needsUser",
+    error: "error",
+    working: "working",
+    done: "done",
+    quiet: "dim",
 };
 
 // A tab's status: its word, and the theme colour to show it in.
 function status(tab) {
-    const { state, kind } = tab.status;
-    if (state === "blocked")
-        return { word: NEEDS[kind] ?? "Needs input", color: "needsUser" };
-    if (state === "error")
-        return { word: "Error", color: "error" };
-    if (state === "working")
-        return { word: "Working", color: "working" };
-    if (tab.unseen_done)
-        return { word: "Done", color: "done" };
-    if (state === "done")
-        return { word: "Done", color: "dim" };
-
-    const reports = tab.blocks.some(block => block.records.length > 0);
-    return { word: reports ? "Idle" : "", color: "dim" };
-}
-
-// A tab's name; for an unnamed one, the title of its reporting program, or else its first.
-function name(tab) {
-    if (!UNNAMED_TAB.test(tab.label))
-        return tab.label;
-
-    const titled = tab.blocks.filter(block => block.title !== "");
-    const block = titled.find(block => block.records.length > 0) ?? titled[0];
-    return block?.title ?? tab.label;
+    if (!tab.notice)
+        return null;
+    return { word: tab.notice.text, color: COLORS[tab.notice.level] };
 }
 
 const DISCONNECTED = { word: "Disconnected", color: "dim" };
@@ -88,7 +67,7 @@ function sessionRows(sessions, away, headerAway) {
         for (const tab of session.windows) {
             rows.push({
                 kind: "tab",
-                name: name(tab),
+                name: tab.name,
                 target: tab.window_id,
                 shown: tab.shown,
                 away: gone,

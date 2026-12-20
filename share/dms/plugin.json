@@ -1,0 +1,13 @@
+{
+    "id": "rextile",
+    "name": "rextile",
+    "description": "Rex sessions and tabs, and what their programs report",
+    "version": "0.1.0",
+    "author": "John Murray",
+    "type": "widget",
+    "capabilities": ["dankbar-widget"],
+    "component": "./Widget.qml",
+    "icon": "terminal",
+    "requires_dms": ">=2.1.0",
+    "permissions": ["process"]
+}

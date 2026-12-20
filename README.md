@@ -75,6 +75,37 @@ REXTILE_SIDEBAR_MONITOR=DP-2 quickshell -p "$rextile/share/rextile/sidebar"
 quickshell ipc -p "$rextile/share/rextile/sidebar" call sidebar toggle
 ```
 
+## DankMaterialShell
+
+`share/rextile/dms` in the package is a [DankMaterialShell](https://github.com/duxlabs-dev/dux-shell)
+(2.1) bar widget: the shown tab, and counts of the tabs that need you (`!`), failed (`×`), are
+working (`●`) or finished unseen (`✓`). Its popout lists every session, those that need you first;
+click one to show it. With its home-manager module:
+
+```nix
+programs.dank-material-shell = {
+  plugins.rextile.src = "${config.services.rextile.package}/share/rextile/dms";
+  # And in a bar of settings.barConfigs:
+  #   leftWidgets = [ { id = "rextile"; } ];
+  #   hoverPopouts = true; # open the popout on hover, not only on a click
+};
+```
+
+`dms ipc call widget toggle rextile` opens or closes the popout, to bind to a key.
+
+## Other bars and shells
+
+`rextile watch` prints a JSON line at each change. Its `overview` is ready to draw:
+
+| Field | Holds |
+| --- | --- |
+| `current` | The shown tab: `session`, `tab`, `target`; or null |
+| `counts` | Tabs per level: `needs_user`, `error`, `working`, `done` |
+| `rows` | The list: `kind` (`host`, `session`, `tab`), `name`, `detail`, `host`, `target`, `shown`, `away`, `notice` |
+
+A `notice` has a `text` and a `level` to colour it by: one of the above, or `quiet`. Clicking a row
+runs `rextile show <target>`; headers have none. `away` rows are on a disconnected server.
+
 ## Layout
 
 The daemon loads a Lua layout into Hyprland (0.57, Lua config) and gives it each tab's split

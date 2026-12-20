@@ -13,6 +13,7 @@ use super::Daemon;
 use super::arrange::{AFTER, BEFORE, direction_name};
 use super::ipc::{NewSession, Reply, Request, Side};
 use crate::hypr;
+use crate::listing::{BlockEntry, HostEntry, Listing, Notice, SessionEntry, TabEntry, tab_name};
 use crate::model::{Direction, LOCAL, Session, Window, class_block, workspace};
 use crate::status::Status;
 
@@ -273,66 +274,64 @@ impl Daemon {
 
     /// Every session, its tabs and their blocks: what `ls` and `watch` give.
     pub(super) fn list(&self) -> Value {
-        let sessions: Vec<Value> = self
-            .sessions
-            .values()
-            .map(|session| {
-                let windows: Vec<Value> = session
-                    .windows
-                    .iter()
-                    .map(|window| {
-                        let name = workspace(&session.id, &window.id);
-                        let blocks: Vec<Value> =
-                            window.blocks.iter().map(|id| self.list_block(id)).collect();
-                        let reports: Vec<_> = window
-                            .blocks
-                            .iter()
-                            .filter_map(|id| self.reports.get(id))
-                            .collect();
-                        let records = reports.iter().flat_map(|r| r.records.values());
-                        json!({
-                            "window_id": window.id,
-                            "label": window.label,
-                            "workspace": name,
-                            "blocks": blocks,
-                            "status": Status::of(records),
-                            "active": session.active_window.as_ref() == Some(&window.id),
-                            "opened": self.opened.contains(&name),
-                            "shown": self.shown.contains(&name),
-                            "unseen_done": reports.iter().any(|r| r.unseen_done),
-                        })
-                    })
-                    .collect();
-                // Where its programs run: the server holding it, or the one host it relays to.
-                let relayed = session.runs_on().filter(|_| session.host == LOCAL);
-                let host = relayed.unwrap_or(&session.host);
-                let host = self.hosts.hosts.get(host).and_then(|h| h.label.clone());
-                json!({
-                    "session_id": session.id,
-                    "label": session.label,
-                    "host": host,
-                    "relayed": relayed.is_some(),
-                    "windows": windows,
-                })
+        let sessions = self.sessions.values().map(|s| self.list_session(s));
+        let hosts = self.hosts.hosts.values().filter_map(|host| {
+            Some(HostEntry {
+                label: host.label.clone()?,
+                connected: host.control.is_some(),
             })
-            .collect();
-        let hosts: Vec<Value> = self
-            .hosts
-            .hosts
-            .values()
-            .filter_map(|h| {
-                let label = h.label.as_ref()?;
-                Some(json!({"label": label, "connected": h.control.is_some()}))
-            })
-            .collect();
-        let connected = self.rex(LOCAL).is_ok();
-        json!({"connected": connected, "hosts": hosts, "sessions": sessions})
+        });
+        let listing = Listing::new(
+            self.rex(LOCAL).is_ok(),
+            hosts.collect(),
+            sessions.collect(),
+            self.last.as_deref(),
+        );
+        json!(listing)
     }
 
-    fn list_block(&self, id: &str) -> Value {
+    fn list_session(&self, session: &Session) -> SessionEntry {
+        // Where its programs run: the server holding it, or the one host it relays to.
+        let relayed = session.runs_on().filter(|_| session.host == LOCAL);
+        let host = relayed.unwrap_or(&session.host);
+        let windows = session.windows.iter().map(|w| self.list_tab(session, w));
+        SessionEntry {
+            session_id: session.id.clone(),
+            label: session.label.clone(),
+            host: self.hosts.hosts.get(host).and_then(|h| h.label.clone()),
+            relayed: relayed.is_some(),
+            windows: windows.collect(),
+        }
+    }
+
+    fn list_tab(&self, session: &Session, window: &Window) -> TabEntry {
+        let workspace = workspace(&session.id, &window.id);
+        let blocks: Vec<BlockEntry> = window.blocks.iter().map(|id| self.list_block(id)).collect();
+        let status = Status::of(blocks.iter().flat_map(|b| &b.records));
+        let mut reports = window.blocks.iter().filter_map(|id| self.reports.get(id));
+        let unseen_done = reports.any(|r| r.unseen_done);
+        TabEntry {
+            window_id: window.id.clone(),
+            label: window.label.clone(),
+            name: tab_name(&window.label, &blocks),
+            notice: Notice::of(status, unseen_done, &blocks),
+            blocks,
+            status,
+            active: session.active_window.as_ref() == Some(&window.id),
+            opened: self.opened.contains(&workspace),
+            shown: self.shown.contains(&workspace),
+            unseen_done,
+            workspace,
+        }
+    }
+
+    fn list_block(&self, id: &str) -> BlockEntry {
         let reports = self.reports.get(id).cloned().unwrap_or_default();
-        let records: Vec<_> = reports.records.values().collect();
-        json!({"block_id": id, "title": reports.title, "records": records})
+        BlockEntry {
+            block_id: id.into(),
+            title: reports.title,
+            records: reports.records.into_values().collect(),
+        }
     }
 }
 

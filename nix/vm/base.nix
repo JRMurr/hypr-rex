@@ -1,0 +1,120 @@
+# What the VM tests share: a machine with Hyprland, a throwaway Rex server and the rextile
+# daemon, and Python helpers to drive them.
+{
+  pkgs,
+  rex,
+  module,
+}:
+let
+  user = "alice";
+  uid = 1000;
+  runtimeDir = "/run/user/${toString uid}";
+  rexSocket = "unix://${runtimeDir}/rex.sock";
+
+  # Run a command as the test user, inside the running Hyprland session.
+  asUser = pkgs.writeShellScriptBin "as-user" ''
+    export HOME=/home/${user}
+    export XDG_RUNTIME_DIR=${runtimeDir}
+    export DBUS_SESSION_BUS_ADDRESS=unix:path=${runtimeDir}/bus
+    export WAYLAND_DISPLAY=wayland-1
+    export HYPRLAND_INSTANCE_SIGNATURE=$(ls ${runtimeDir}/hypr | head -1)
+    exec ${pkgs.util-linux}/bin/runuser -u ${user} --preserve-environment -- "$@"
+  '';
+
+  # The throwaway Rex server, like `dev rex`, but restoring its sessions when restarted.
+  rexServer = pkgs.writeShellScriptBin "rex-server" ''
+    mkdir -p /tmp/rex/state
+    : > /tmp/rex/init.lua
+    exec rex server run --listen "${rexSocket}" --state-dir /tmp/rex/state \
+      --config /tmp/rex/init.lua
+  '';
+in
+{
+  inherit runtimeDir rexSocket;
+
+  machine = {
+    imports = [ module ];
+
+    virtualisation = {
+      memorySize = 4096;
+      cores = 4;
+      qemu.options = [
+        "-vga none"
+        "-device virtio-gpu-pci"
+      ];
+    };
+
+    hardware.graphics.enable = true;
+    programs.hyprland.enable = true;
+
+    users.users.${user} = {
+      isNormalUser = true;
+      inherit uid;
+    };
+    services.getty.autologinUser = user;
+    environment.loginShellInit = ''
+      if [ "$(tty)" = /dev/tty1 ]; then
+        exec Hyprland -c ${./hyprland.lua} > /tmp/hyprland.log 2>&1
+      fi
+    '';
+
+    # No Ghostty on PATH: the module gives the daemon its package's path.
+    environment.systemPackages = [
+      pkgs.jq
+      rex
+      rexServer
+      asUser
+    ];
+  };
+
+  # Starts the test script.
+  prelude = ''
+    import json
+    import time
+
+    machine.wait_for_unit("multi-user.target")
+    # Without KVM, QEMU emulates the CPU and everything takes many times longer.
+    SLOW = 1 if machine.succeed("systemd-detect-virt").strip() == "kvm" else 10
+    print(f"timeouts scaled by {SLOW}")
+
+    MONITOR_WIDTH = 1280
+    QEMU_LEFT_BUTTON = 1
+
+    def rex(args):
+        return machine.succeed(f"as-user rex -S ${rexSocket} --autostart=false {args}")
+
+    def rextile(args):
+        return machine.succeed(f"as-user rextile {args}")
+
+    def wait_for(check, what, timeout=10):
+        deadline = time.monotonic() + timeout * SLOW
+        while not check():
+            assert time.monotonic() < deadline, f"timed out waiting for {what}"
+            time.sleep(1)
+
+    HYPRCTL_UNANSWERED = 6
+
+    def hyprctl(args):
+        """Under load, Hyprland can close the socket with a request unread; hyprctl gives up."""
+        for _ in range(3):
+            status, out = machine.execute(f"as-user hyprctl {args}")
+            if status != HYPRCTL_UNANSWERED:
+                break
+            time.sleep(1)
+        assert status == 0 and out.strip() == "ok", f"hyprctl {args}: [{status}] {out}"
+
+    def dispatch(lua):
+        hyprctl(f"dispatch '{lua}'")
+
+    def point(x, y):
+        dispatch(f"hl.dsp.cursor.move({{ x = {x}, y = {y} }})")
+        # The compositor tells clients of real motion only.
+        machine.send_monitor_command("mouse_move 1 0")
+
+    def start_session():
+        """Waits for Hyprland, and starts the Rex server."""
+        machine.wait_until_succeeds("ls ${runtimeDir}/hypr/*/.socket.sock", timeout=120 * SLOW)
+        machine.succeed("as-user systemd-run --user --unit=rex-server rex-server")
+        machine.wait_until_succeeds("test -S ${runtimeDir}/rex.sock", timeout=30 * SLOW)
+  '';
+}

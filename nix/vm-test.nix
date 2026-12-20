@@ -7,28 +7,8 @@
   module,
 }:
 let
-  user = "alice";
-  uid = 1000;
-  runtimeDir = "/run/user/${toString uid}";
-  rexSocket = "unix://${runtimeDir}/rex.sock";
-
-  # Run a command as the test user, inside the running Hyprland session.
-  asUser = pkgs.writeShellScriptBin "as-user" ''
-    export HOME=/home/${user}
-    export XDG_RUNTIME_DIR=${runtimeDir}
-    export DBUS_SESSION_BUS_ADDRESS=unix:path=${runtimeDir}/bus
-    export WAYLAND_DISPLAY=wayland-1
-    export HYPRLAND_INSTANCE_SIGNATURE=$(ls ${runtimeDir}/hypr | head -1)
-    exec ${pkgs.util-linux}/bin/runuser -u ${user} --preserve-environment -- "$@"
-  '';
-
-  # The throwaway Rex server, like `dev rex`, but restoring its sessions when restarted.
-  rexServer = pkgs.writeShellScriptBin "rex-server" ''
-    mkdir -p /tmp/rex/state
-    : > /tmp/rex/init.lua
-    exec rex server run --listen "${rexSocket}" --state-dir /tmp/rex/state \
-      --config /tmp/rex/init.lua
-  '';
+  base = import ./vm/base.nix { inherit pkgs rex module; };
+  inherit (base) runtimeDir rexSocket;
 
   # A second server, as another machine's would be; reached over its socket.
   atticSocket = "unix://${runtimeDir}/attic.sock";
@@ -99,32 +79,10 @@ pkgs.testers.runNixOSTest {
   nodes.machine =
     { ... }:
     {
-      imports = [ module ];
+      imports = [ base.machine ];
 
-      virtualisation = {
-        memorySize = 4096;
-        cores = 4;
-        qemu.options = [
-          "-vga none"
-          "-device virtio-gpu-pci"
-        ];
-      };
-
-      hardware.graphics.enable = true;
       security.pki.certificateFiles = [ "${atticCerts}/ca.pem" ];
       networking.hosts."127.0.0.1" = [ atticName ];
-      programs.hyprland.enable = true;
-
-      users.users.${user} = {
-        isNormalUser = true;
-        inherit uid;
-      };
-      services.getty.autologinUser = user;
-      environment.loginShellInit = ''
-        if [ "$(tty)" = /dev/tty1 ]; then
-          exec Hyprland -c ${./vm/hyprland.lua} > /tmp/hyprland.log 2>&1
-        fi
-      '';
 
       services.rextile = {
         enable = true;
@@ -136,17 +94,12 @@ pkgs.testers.runNixOSTest {
         };
       };
 
-      # No Ghostty on PATH: the module gives the daemon its package's path.
       environment.systemPackages = [
-        pkgs.jq
         pkgs.socat
-        rex
-        rexServer
         atticServer
         atticTls
         pkgs.iptables
         pkgs.openssl
-        asUser
         (pkgs.python3.withPackages (ps: [ ps.websockets ]))
       ];
     };
@@ -154,20 +107,8 @@ pkgs.testers.runNixOSTest {
   testScript =
     { nodes, ... }:
     ''
-      import json
+      ${base.prelude}
       import re
-      import time
-
-      machine.wait_for_unit("multi-user.target")
-      # Without KVM, QEMU emulates the CPU and everything takes many times longer.
-      SLOW = 1 if machine.succeed("systemd-detect-virt").strip() == "kvm" else 10
-      print(f"timeouts scaled by {SLOW}")
-
-      def rex(args):
-          return machine.succeed(f"as-user rex -S ${rexSocket} --autostart=false {args}")
-
-      def rextile(args):
-          return machine.succeed(f"as-user rextile {args}")
 
       def tab(label):
           listed = json.loads(rextile("ls --json"))
@@ -195,7 +136,6 @@ pkgs.testers.runNixOSTest {
           machine.succeed(f"as-user sh -c \"printf '%s\\n' {lines} > /tmp/picks\"")
           rextile("--config ${menuConfig} menu")
 
-      MONITOR_WIDTH = 1280
       QEMU_RIGHT_BUTTON = 2
 
       def block_class(block):
@@ -227,26 +167,6 @@ pkgs.testers.runNixOSTest {
               return [node["block_id"]]
           return rex_leaves(node["split"]["before"]) + rex_leaves(node["split"]["after"])
 
-      def wait_for(check, what, timeout=10):
-          deadline = time.monotonic() + timeout * SLOW
-          while not check():
-              assert time.monotonic() < deadline, f"timed out waiting for {what}"
-              time.sleep(1)
-
-      HYPRCTL_UNANSWERED = 6
-
-      def hyprctl(args):
-          """Under load, Hyprland can close the socket with a request unread; hyprctl gives up."""
-          for _ in range(3):
-              status, out = machine.execute(f"as-user hyprctl {args}")
-              if status != HYPRCTL_UNANSWERED:
-                  break
-              time.sleep(1)
-          assert status == 0 and out.strip() == "ok", f"hyprctl {args}: [{status}] {out}"
-
-      def dispatch(lua):
-          hyprctl(f"dispatch '{lua}'")
-
       def focus(block):
           dispatch(f'hl.dsp.focus({{ window = "class:{block_class(block)}" }})')
 
@@ -262,10 +182,7 @@ pkgs.testers.runNixOSTest {
           monitors = json.loads(machine.succeed("as-user hyprctl monitors -j"))
           return monitors[0]["specialWorkspace"]["name"]
 
-      machine.wait_until_succeeds("ls ${runtimeDir}/hypr/*/.socket.sock", timeout=120 * SLOW)
-
-      machine.succeed("as-user systemd-run --user --unit=rex-server rex-server")
-      machine.wait_until_succeeds("test -S ${runtimeDir}/rex.sock", timeout=30 * SLOW)
+      start_session()
 
       # The sidebar starts with the session. Stopped until its own tests: the others measure
       # windows across the whole monitor.
@@ -584,7 +501,6 @@ pkgs.testers.runNixOSTest {
       TOGGLE_SIDEBAR = "as-user ${nodes.machine.services.rextile.sidebar.toggle}"
       # Its Theme.qml's sizes.
       SIDEBAR_WIDTH, EDGE_WIDTH, PADDING, SESSION_HEIGHT, TAB_HEIGHT = 260, 6, 8, 30, 26
-      QEMU_LEFT_BUTTON = 1
 
       def sidebar():
           """The sidebar's width, and the width it reserves."""
@@ -598,11 +514,6 @@ pkgs.testers.runNixOSTest {
           ]
           reserved = json.loads(machine.succeed("as-user hyprctl monitors -j"))[0]["reserved"]
           return (widths[0] if widths else None, reserved[0])
-
-      def point(x, y):
-          dispatch(f"hl.dsp.cursor.move({{ x = {x}, y = {y} }})")
-          # The compositor tells clients of real motion only.
-          machine.send_monitor_command("mouse_move 1 0")
 
       with subtest("the sidebar docks, and a click on a tab shows it"):
           rex("new aside")
@@ -709,7 +620,9 @@ pkgs.testers.runNixOSTest {
           rex("kill counted")
 
       def sidebar_rows():
-          return json.loads(machine.succeed(TOGGLE_SIDEBAR.removesuffix(" toggle") + " rows"))
+          """The rows it shows; none while it starts."""
+          status, rows = machine.execute(TOGGLE_SIDEBAR.removesuffix(" toggle") + " rows")
+          return json.loads(rows) if status == 0 else []
 
       def sidebar_row(name, kind="session"):
           return next((r for r in sidebar_rows() if r["name"] == name and r["kind"] == kind), None)
