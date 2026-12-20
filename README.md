@@ -58,3 +58,16 @@ end
 hl.bind("SUPER + mouse:273", function() if hyprrex then hyprrex.drag_start() end end)
 hl.bind("SUPER + mouse:273", function() if hyprrex then hyprrex.drag_end() end end, { release = true })
 ```
+
+## Development
+
+A nested Hyprland, isolated from your session (own runtime dir, D-Bus and PID namespace), each in
+its own terminal:
+
+```sh
+dev rex            # throwaway Rex server
+dev nest           # nested Hyprland; binds use ALT, see nix/nested/hyprland.lua
+dev nest daemon    # the daemon from source, in the nest
+dev nest run hyprctl clients    # any command, in the nest
+dev nest run target/debug/hypr-rex new scratch    # a session, shown in the nest
+```
