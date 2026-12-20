@@ -2,6 +2,7 @@
 //! layout, and serves the CLI.
 
 mod arrange;
+mod hosts;
 pub mod ipc;
 mod launch;
 mod plan;
@@ -16,14 +17,14 @@ use tokio::net::UnixListener;
 use tokio::sync::watch;
 
 use crate::hypr::{self, Client, Event, Hypr};
-use crate::model::{Session, Tree, View, class_block, workspace};
-use crate::rex::Server;
+use crate::model::{LOCAL, Session, Tree, View, class_block, workspace};
 use crate::rex::control::{Block, Control, Lost, refused, unless_lost};
-use crate::rex::link::{Signal, link};
+use crate::rex::link::Signal;
 use crate::status::{Report, Reports, Sight};
 use arrange::Intent;
+use hosts::{Hosts, Listed};
 pub use launch::Launcher;
-use plan::{Action, Pane, World, adopted, plan};
+use plan::{Action, Known, Pane, World, adopted, plan};
 
 const SESSION_NOT_FOUND: &str = "session_not_found";
 const TICK: Duration = Duration::from_secs(1);
@@ -35,8 +36,9 @@ struct Spawn {
 }
 
 struct Daemon {
-    /// `None` while Rex is away. What it last said is kept, windows and all, until it is back.
-    control: Option<Control>,
+    /// The servers followed. While one is away, what it last said is kept, windows and all,
+    /// until it is back.
+    hosts: Hosts,
     hypr: Hypr,
     launcher: Launcher,
     sessions: BTreeMap<String, Session>,
@@ -55,10 +57,11 @@ struct Daemon {
     pushed: BTreeMap<String, String>,
 }
 
-pub async fn run(server: Server, launcher: Launcher) -> Result<()> {
+/// Run against the Rex server at `endpoint`, and the hosts in its `hosts.list`.
+pub async fn run(endpoint: String, launcher: Launcher) -> Result<()> {
     let hypr = Hypr::from_env()?;
     let mut hypr_events = hypr.events().await?;
-    let mut signals = link(server);
+    let (hosts, mut signals) = Hosts::new(endpoint);
 
     let path = ipc::socket()?;
     let _ = std::fs::remove_file(&path);
@@ -66,7 +69,7 @@ pub async fn run(server: Server, launcher: Launcher) -> Result<()> {
         UnixListener::bind(&path).with_context(|| format!("binding {}", path.display()))?;
 
     let mut daemon = Daemon {
-        control: None,
+        hosts,
         hypr,
         launcher,
         sessions: BTreeMap::new(),
@@ -88,8 +91,8 @@ pub async fn run(server: Server, launcher: Launcher) -> Result<()> {
             // Rex going away mid-request is no error: a `Down` follows, then an `Up`, which
             // reads everything again.
             signal = signals.recv() => {
-                let signal = signal.context("the Rex link stopped")?;
-                let handled = daemon.signal(signal).await;
+                let (host, signal) = signal.context("the Rex links stopped")?;
+                let handled = daemon.signal(&host, signal).await;
                 unless_lost(handled)?;
             }
             event = hypr_events.next() => {
@@ -115,42 +118,98 @@ pub async fn run(server: Server, launcher: Launcher) -> Result<()> {
 }
 
 impl Daemon {
-    /// The connection to Rex; a [`Lost`] error while it is away.
-    fn rex(&self) -> Result<&Control> {
-        Ok(self.control.as_ref().ok_or(Lost)?)
+    /// The connection to a host; a [`Lost`] error while it is away.
+    fn rex(&self, host: &str) -> Result<&Control> {
+        let host = self.hosts.hosts.get(host).ok_or(Lost)?;
+        Ok(host.control.as_ref().ok_or(Lost)?)
     }
 
-    async fn signal(&mut self, signal: Signal) -> Result<()> {
+    /// The host that holds `session`.
+    fn host_of(&self, session: &str) -> String {
+        self.sessions
+            .get(session)
+            .map_or(LOCAL, |s| s.host.as_str())
+            .to_string()
+    }
+
+    /// The connection to the host that holds `session`.
+    fn rex_for(&self, session: &str) -> Result<&Control> {
+        self.rex(&self.host_of(session))
+    }
+
+    fn name(&self, host: &str) -> String {
+        let label = self.hosts.hosts.get(host).and_then(|h| h.label.clone());
+        label.unwrap_or_else(|| "Rex".into())
+    }
+
+    async fn signal(&mut self, host: &str, signal: Signal) -> Result<()> {
         match signal {
-            Signal::Event(event) => self.rex_event(event).await,
+            Signal::Event(event) => self.rex_event(host, event).await,
             Signal::Down => {
-                eprintln!("rextile: lost Rex; keeping the windows until it is back");
-                self.control = None;
+                eprintln!(
+                    "rextile: lost {}; keeping its windows until it is back",
+                    self.name(host)
+                );
+                if let Some(followed) = self.hosts.hosts.get_mut(host) {
+                    followed.control = None;
+                }
                 Ok(())
             }
             Signal::Up(control) => {
-                self.control = Some(control);
-                self.load().await?;
+                let Some(followed) = self.hosts.hosts.get_mut(host) else {
+                    return Ok(());
+                };
+                followed.control = Some(control);
+                self.load(host).await?;
+                if host == LOCAL {
+                    self.read_hosts().await?;
+                }
+                if let Some(followed) = self.hosts.hosts.get_mut(host) {
+                    followed.loaded = true;
+                }
                 self.sync().await?;
                 self.look().await?;
-                eprintln!(
-                    "rextile: connected to Rex, {} sessions",
-                    self.sessions.len()
-                );
+                let held = self.sessions.values().filter(|s| s.host == host).count();
+                eprintln!("rextile: connected to {}, {held} sessions", self.name(host));
                 Ok(())
             }
         }
     }
 
-    /// Start receiving every session's events, then read each session, anew: sessions that
-    /// ended while Rex was away are dropped.
-    async fn load(&mut self) -> Result<()> {
+    /// Follow the hosts in the configured server's `hosts.list`, as it is now.
+    async fn read_hosts(&mut self) -> Result<()> {
+        #[derive(serde::Deserialize)]
+        struct HostList {
+            hosts: Option<Vec<Listed>>,
+        }
+        let list: HostList = self.rex(LOCAL)?.call("hosts.list", json!({})).await?;
+
+        let changes = self.hosts.changes(&list.hosts.unwrap_or_default());
+        for key in changes.drop {
+            self.hosts.hosts.remove(&key);
+            self.sessions.retain(|_, s| s.host != key);
+        }
+        for host in changes.follow {
+            let endpoints = host.endpoints.unwrap_or_default();
+            eprintln!(
+                "rextile: following {} at {}",
+                host.label,
+                endpoints.join(", ")
+            );
+            self.hosts.follow(host.id, Some(host.label), endpoints);
+        }
+        Ok(())
+    }
+
+    /// Start receiving every session's events from a host, then read each of its sessions anew:
+    /// those that ended while it was away are dropped.
+    async fn load(&mut self, host: &str) -> Result<()> {
         #[derive(serde::Deserialize)]
         struct Listed {
             sessions: Option<Vec<Value>>,
         }
         let listed: Listed = self
-            .rex()?
+            .rex(host)?
             .call("session.attach_all", json!({"event_scope": "all"}))
             .await?;
 
@@ -160,18 +219,25 @@ impl Daemon {
             .iter()
             .filter_map(|s| s["session_id"].as_str().map(str::to_string))
             .collect();
-        self.sessions.retain(|id, _| ids.contains(id));
+        self.sessions
+            .retain(|id, s| s.host != host || ids.contains(id));
         // Programs may have changed what they report, or restarted.
-        self.reports.clear();
+        let blocks: BTreeSet<&String> = self
+            .sessions
+            .values()
+            .filter(|s| s.host == host)
+            .flat_map(|s| s.windows.iter().flat_map(|w| &w.blocks))
+            .collect();
+        self.reports.retain(|block, _| !blocks.contains(block));
         for id in &ids {
-            self.refresh(id).await?;
+            self.refresh(host, id).await?;
         }
         Ok(())
     }
 
-    async fn refresh(&mut self, session: &str) -> Result<()> {
+    async fn refresh(&mut self, host: &str, session: &str) -> Result<()> {
         let view = self
-            .rex()?
+            .rex(host)?
             .call::<View>("session.view", json!({"session_id": session}));
         let view = match view.await {
             Ok(view) => view,
@@ -182,8 +248,11 @@ impl Daemon {
             }
             Err(err) => return Err(err),
         };
-        self.sessions
-            .insert(view.session_id.clone(), Session::from_view(&view));
+        let held = Session {
+            host: host.to_string(),
+            ..Session::from_view(&view)
+        };
+        self.sessions.insert(view.session_id.clone(), held);
         self.read_reports(session).await;
         Ok(())
     }
@@ -209,7 +278,7 @@ impl Daemon {
                 session: session.to_string(),
                 id: id.clone(),
             };
-            let Ok(control) = self.rex() else {
+            let Ok(control) = self.rex(&listed.host) else {
                 return;
             };
             match read_reports(control, &block).await {
@@ -267,14 +336,17 @@ impl Daemon {
         });
     }
 
-    async fn rex_event(&mut self, event: Value) -> Result<()> {
+    async fn rex_event(&mut self, host: &str, event: Value) -> Result<()> {
         let payload = &event["payload"];
         match event["type"].as_str() {
+            Some("hosts_changed") if host == LOCAL => {
+                self.read_hosts().await?;
+            }
             Some("session_created") => {
                 let Some(id) = payload["session"]["session_id"].as_str() else {
                     return Ok(());
                 };
-                self.refresh(id).await?;
+                self.refresh(host, id).await?;
             }
             Some("session_destroyed") => {
                 let Some(id) = payload["session_id"].as_str() else {
@@ -299,7 +371,7 @@ impl Daemon {
                 if held.is_some_and(|held| revision <= held) {
                     return Ok(());
                 }
-                self.refresh(id).await?;
+                self.refresh(host, id).await?;
             }
             _ => return Ok(()),
         }
@@ -330,12 +402,9 @@ impl Daemon {
         self.sync().await
     }
 
-    /// Read Hyprland's windows and bring them in line with Rex. Not while Rex is away: what it
-    /// last said may be out of date.
+    /// Read Hyprland's windows and bring them in line with Rex. A host that is away is taken to
+    /// hold what it last said.
     async fn sync(&mut self) -> Result<()> {
-        if self.control.is_none() {
-            return Ok(());
-        }
         self.clients = self.hypr.clients().await?;
         self.opened.extend(adopted(&self.clients));
 
@@ -348,8 +417,14 @@ impl Daemon {
 
         let sessions: Vec<Session> = self.sessions.values().cloned().collect();
         let spawning: BTreeSet<String> = self.spawning.keys().cloned().collect();
+        let known = if self.hosts.hosts.values().all(|h| h.loaded) {
+            Known::All
+        } else {
+            Known::Partly
+        };
         let actions = plan(&World {
             sessions: &sessions,
+            known,
             clients: &self.clients,
             opened: &self.opened,
             spawning: &spawning,
@@ -389,7 +464,13 @@ impl Daemon {
 
     /// Open a pane's window in its tab's workspace.
     async fn launch(&mut self, pane: Pane) -> Result<()> {
-        let command = self.launcher.command(&pane);
+        let endpoints = self
+            .hosts
+            .hosts
+            .get(&pane.host)
+            .map(|h| h.endpoints.clone())
+            .unwrap_or_default();
+        let command = self.launcher.command(&pane, &endpoints);
         self.hypr
             .dispatch(&hypr::exec_silent(&command, &pane.workspace))
             .await?;

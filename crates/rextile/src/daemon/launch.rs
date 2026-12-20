@@ -11,25 +11,20 @@ pub struct Launcher {
     pub terminal: String,
     /// This executable.
     pub exe: PathBuf,
-    /// The Rex endpoint, as the panes should be given it.
-    pub server: String,
     /// How long a spawned window may take to open before it is asked for again.
     pub spawn_timeout: Duration,
 }
 
 impl Launcher {
-    /// The shell command for a pane's window.
-    pub(super) fn command(&self, pane: &Pane) -> String {
-        let bridge = [
-            self.exe.to_string_lossy().as_ref(),
-            "--server",
-            &self.server,
-            "pane",
-            &pane.session,
-            &pane.block,
-        ]
-        .map(quote)
-        .join(" ");
+    /// The shell command for a pane's window, reaching its host at `endpoints`, in order.
+    pub(super) fn command(&self, pane: &Pane, endpoints: &[String]) -> String {
+        let exe = self.exe.to_string_lossy();
+        let mut words = vec![exe.as_ref(), "pane"];
+        for endpoint in endpoints {
+            words.extend(["--endpoint", endpoint]);
+        }
+        words.extend([pane.session.as_str(), pane.block.as_str()]);
+        let bridge = words.into_iter().map(quote).collect::<Vec<_>>().join(" ");
         // No confirmation: closing the window only detaches, the program runs on in Rex.
         format!(
             "{} --class={} --confirm-close-surface=false -e {bridge}",
@@ -53,16 +48,20 @@ mod tests {
         let launcher = Launcher {
             terminal: "ghostty".into(),
             exe: "/nix/store/x-rextile/bin/rextile".into(),
-            server: "unix:///run/user/1000/it's/server.sock".into(),
             spawn_timeout: Duration::from_secs(1),
         };
+        let endpoints = [
+            "unix:///run/user/1000/it's/server.sock".to_string(),
+            "studio.tail1234.ts.net".to_string(),
+        ];
         let pane = Pane {
+            host: "host:studio".into(),
             session: "session:a".into(),
             block: "block:01a2-b".into(),
             workspace: "rex-a-b".into(),
         };
 
-        let command = launcher.command(&pane);
+        let command = launcher.command(&pane, &endpoints);
         let words = std::process::Command::new("sh")
             .args(["-c", &format!("printf '%s\\n' {command}")])
             .output()
@@ -80,9 +79,11 @@ mod tests {
                 "--confirm-close-surface=false",
                 "-e",
                 "/nix/store/x-rextile/bin/rextile",
-                "--server",
-                "unix:///run/user/1000/it's/server.sock",
                 "pane",
+                "--endpoint",
+                "unix:///run/user/1000/it's/server.sock",
+                "--endpoint",
+                "studio.tail1234.ts.net",
                 "session:a",
                 "block:01a2-b",
             ]

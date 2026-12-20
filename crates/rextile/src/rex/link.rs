@@ -43,7 +43,13 @@ pub fn link(server: Server) -> Signals {
             if sender.send(Signal::Up(control)).is_err() {
                 return;
             }
-            while let Some(event) = events.recv().await {
+            loop {
+                let event = tokio::select! {
+                    event = events.recv() => event,
+                    // Dropped while connected and quiet: hang up now.
+                    () = sender.closed() => return,
+                };
+                let Some(event) = event else { break };
                 if sender.send(Signal::Event(event)).is_err() {
                     return;
                 }
@@ -139,5 +145,17 @@ mod tests {
             }
             assert!(matches!(next(&mut signals).await, Signal::Down));
         }
+    }
+
+    #[tokio::test]
+    async fn reaches_rex_at_a_later_endpoint_when_an_earlier_one_is_dead() {
+        let path = socket("endpoints");
+        let dead = path.with_file_name("dead.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+
+        let server = Server::any([dead.to_str().unwrap(), path.to_str().unwrap()]);
+        let mut signals = link(server);
+        let ((), up) = tokio::join!(serve_once(&listener, "hello"), next(&mut signals));
+        assert!(matches!(up, Signal::Up(_)));
     }
 }

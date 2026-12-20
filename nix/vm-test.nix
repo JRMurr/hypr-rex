@@ -30,6 +30,15 @@ let
       --config /tmp/rex/init.lua
   '';
 
+  # A second server, as another machine's would be; reached over its socket.
+  atticSocket = "unix://${runtimeDir}/attic.sock";
+  atticServer = pkgs.writeShellScriptBin "attic-server" ''
+    mkdir -p /tmp/attic/state
+    : > /tmp/attic/init.lua
+    exec rex server run --listen "${atticSocket}" --state-dir /tmp/attic/state \
+      --config /tmp/attic/init.lua
+  '';
+
   # A stand-in for rofi: answers each prompt from the next line of /tmp/picks, picking the first
   # entry that contains it, or typing it when none does. Logs the entries it was shown.
   stubPicker = pkgs.writeShellScript "stub-picker" ''
@@ -113,6 +122,7 @@ pkgs.testers.runNixOSTest {
         pkgs.socat
         rex
         rexServer
+        atticServer
         asUser
         (pkgs.python3.withPackages (ps: [ ps.websockets ]))
       ];
@@ -710,6 +720,52 @@ pkgs.testers.runNixOSTest {
 
           rex("kill survivor")
           wait_for(lambda: block not in our_clients("address"), "the pane to close")
+
+      def attic(args):
+          return machine.succeed(f"as-user rex -S ${atticSocket} --autostart=false {args}")
+
+      def hosts():
+          return {h["label"]: h["connected"] for h in json.loads(rextile("ls --json"))["hosts"]}
+
+      def listed(label):
+          sessions = json.loads(rextile("ls --json"))["sessions"]
+          return next((s for s in sessions if s["label"] == label), None)
+
+      with subtest("a host's sessions show beside local ones, and outlast it going away"):
+          machine.succeed("as-user systemd-run --user --unit=attic attic-server")
+          machine.wait_until_succeeds("test -S ${runtimeDir}/attic.sock", timeout=30 * SLOW)
+          host = rex_call("hosts.put", {"host": {"label": "attic", "endpoints": ["${atticSocket}"]}})["host"]
+          attic("new upstairs")
+          wait_for(lambda: (listed("upstairs") or {}).get("host") == "attic", "the host's session", 30)
+          wait_for(lambda: hosts() == {"attic": True}, "the host to connect")
+
+          rextile("show upstairs")
+          block = listed("upstairs")["windows"][0]["blocks"][0]["block_id"]
+          wait_for(lambda: block in our_clients("address"), "the host's pane", 30)
+          window = our_clients("address")[block]
+          size = json.loads(attic(f"api call com.superlogical.terminal.size '{json.dumps({'session_id': listed('upstairs')['session_id'], 'block_id': block, 'args': {}})}'"))
+          assert size.get("owner"), size
+
+          machine.succeed("as-user systemctl --user stop attic")
+          wait_for(lambda: our_clients("title")[block].startswith(DISCONNECTED), "the host's pane to show it's disconnected")
+          wait_for(lambda: hosts() == {"attic": False}, "the daemon to notice")
+          assert connected(), "the local server is still there"
+
+          # Started again while the host is away, the daemon keeps the host's window.
+          machine.succeed("as-user systemctl --user restart rextile")
+          wait_for(connected, "the daemon to reconnect", 30)
+          time.sleep(3 * SLOW)
+          assert our_clients("address").get(block) == window, our_clients("address")
+
+          machine.succeed("as-user systemd-run --user --unit=attic attic-server")
+          wait_for(lambda: hosts() == {"attic": True}, "the host to reconnect", 30)
+          wait_for(lambda: not our_clients("title")[block].startswith(DISCONNECTED), "the host's pane to reconnect", 30)
+          assert our_clients("address").get(block) == window, our_clients("address")
+
+          rex_call("hosts.remove", {"id": host["id"]})
+          wait_for(lambda: block not in our_clients("address"), "the removed host's pane to close")
+          assert listed("upstairs") is None
+          machine.succeed("as-user systemctl --user stop attic")
 
       with subtest("without the daemon the menu says offline at once"):
           machine.succeed("as-user systemctl --user stop rextile")

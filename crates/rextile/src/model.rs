@@ -10,10 +10,16 @@ const CLASS_PREFIX: &str = "dev.rextile.b";
 /// Characters of an ID's UUID kept in a workspace name: its random tail.
 const ID_TAIL: usize = 8;
 
+/// The host key of the server rextile is configured with. Other hosts go by their `hosts.list`
+/// ID, such as `host:<uuid>`.
+pub const LOCAL: &str = "local";
+
 /// A session's tabs and the terminal blocks placed in each.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Session {
     pub id: String,
+    /// The server that holds it: [`LOCAL`] or a host's ID.
+    pub host: String,
     pub label: String,
     pub revision: u64,
     pub active_window: Option<String>,
@@ -115,6 +121,7 @@ impl Session {
 
         Session {
             id: view.session_id.clone(),
+            host: LOCAL.into(),
             label: view.label.clone(),
             revision: view.revision,
             active_window: view.active_window_id.clone(),

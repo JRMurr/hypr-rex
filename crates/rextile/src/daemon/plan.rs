@@ -9,9 +9,18 @@ use crate::model::{Session, class_block, workspace};
 /// Workspaces this client names start with it; see [`workspace`].
 const WORKSPACE_PREFIX: &str = "special:rex-";
 
+/// Whether every host's sessions have been read since the daemon started.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Known {
+    All,
+    /// Some host hasn't answered yet: a window of a block no session holds may be one of its.
+    Partly,
+}
+
 /// What the planner sees.
 pub struct World<'a> {
     pub sessions: &'a [Session],
+    pub known: Known,
     pub clients: &'a [Client],
     /// Workspaces shown at least once, which therefore hold their blocks' windows.
     pub opened: &'a BTreeSet<String>,
@@ -29,6 +38,8 @@ pub enum Action {
 /// A pane bridge window to open.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Pane {
+    /// The host that holds the session.
+    pub host: String,
     pub session: String,
     pub block: String,
     pub workspace: String,
@@ -36,12 +47,12 @@ pub struct Pane {
 
 pub fn plan(world: &World) -> Vec<Action> {
     // Where each block's window belongs.
-    let mut homes: BTreeMap<String, (&str, String)> = BTreeMap::new();
+    let mut homes: BTreeMap<String, (&Session, String)> = BTreeMap::new();
     for session in world.sessions {
         for window in &session.windows {
             let home = workspace(&session.id, &window.id);
             for block in &window.blocks {
-                homes.insert(block.clone(), (session.id.as_str(), home.clone()));
+                homes.insert(block.clone(), (session, home.clone()));
             }
         }
     }
@@ -55,7 +66,9 @@ pub fn plan(world: &World) -> Vec<Action> {
         let address = client.address.clone();
 
         let Some((_, home)) = homes.get(&block) else {
-            actions.push(Action::Close { address });
+            if world.known == Known::All {
+                actions.push(Action::Close { address });
+            }
             continue;
         };
 
@@ -85,9 +98,9 @@ pub fn plan(world: &World) -> Vec<Action> {
         {
             continue;
         }
-        let session = session.to_string();
         actions.push(Action::Spawn(Pane {
-            session,
+            host: session.host.clone(),
+            session: session.id.clone(),
             block,
             workspace: home,
         }));
@@ -134,6 +147,7 @@ mod tests {
             .collect();
         Session {
             id: SESSION.into(),
+            host: crate::model::LOCAL.into(),
             label: "work".into(),
             revision: 1,
             active_window: None,
@@ -165,10 +179,21 @@ mod tests {
         opened: &[String],
         spawning: &[String],
     ) -> Vec<Action> {
+        run_knowing(Known::All, sessions, clients, opened, spawning)
+    }
+
+    fn run_knowing(
+        known: Known,
+        sessions: &[Session],
+        clients: &[Client],
+        opened: &[String],
+        spawning: &[String],
+    ) -> Vec<Action> {
         let opened = opened.iter().cloned().collect();
         let spawning = spawning.iter().cloned().collect();
         let mut actions = plan(&World {
             sessions,
+            known,
             clients,
             opened: &opened,
             spawning: &spawning,
@@ -179,6 +204,7 @@ mod tests {
 
     fn spawn(n: usize, tab: &str) -> Action {
         Action::Spawn(Pane {
+            host: crate::model::LOCAL.into(),
             session: SESSION.into(),
             block: block(n),
             workspace: ws(tab),
@@ -383,6 +409,25 @@ mod tests {
             if let Some(target) = target {
                 assert!(opened.contains(&target), "{target}");
             }
+        }
+    }
+
+    /// Until every host has answered, a window of a block no session holds may be another
+    /// host's: it is kept.
+    #[hegel::test]
+    fn keeps_unknown_windows_until_every_host_is_known(tc: hegel::TestCase) {
+        let (session, clients, opened, spawning) = draw_world(&tc);
+        let held: BTreeSet<&String> = session.windows.iter().flat_map(|w| &w.blocks).collect();
+        let sessions = [session.clone()];
+        let actions = run_knowing(Known::Partly, &sessions, &clients, &opened, &spawning);
+
+        for action in actions {
+            let Action::Close { address } = action else {
+                continue;
+            };
+            let window = clients.iter().find(|c| c.address == address).unwrap();
+            let block = class_block(&window.class).unwrap();
+            assert!(held.contains(&block), "closed {window:?}");
         }
     }
 }

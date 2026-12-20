@@ -198,7 +198,7 @@ impl Daemon {
             return;
         };
         let (method, args) = intent.request(&session.id);
-        let Ok(control) = self.rex() else {
+        let Ok(control) = self.rex(&session.host) else {
             return;
         };
         if let Err(err) = control.call::<Value>(method, args).await {

@@ -13,7 +13,7 @@ use super::Daemon;
 use super::arrange::{AFTER, BEFORE, direction_name};
 use super::ipc::{Reply, Request, Side};
 use crate::hypr;
-use crate::model::{Direction, Session, Window, class_block, workspace};
+use crate::model::{Direction, LOCAL, Session, Window, class_block, workspace};
 use crate::status::Status;
 
 const SHELL_FLAVOR: &str = "com.superlogical.terminal.shell";
@@ -143,14 +143,14 @@ impl Daemon {
         if let Some(label) = label {
             params["label"] = json!(label);
         }
-        let created: Created = self.rex()?.call("session.create", params).await?;
+        let created: Created = self.rex(LOCAL)?.call("session.create", params).await?;
         let window = created
             .initial_windows
             .first()
             .and_then(|w| w.window_id.clone())
             .context("session.create returned no window")?;
 
-        self.refresh(&created.session_id).await?;
+        self.refresh(LOCAL, &created.session_id).await?;
         self.apply(workspace(&created.session_id, &window), Visibility::Shown)
             .await
     }
@@ -159,7 +159,7 @@ impl Daemon {
     async fn new_tab(&mut self, target: &str) -> Result<Value> {
         let session = self.session_of(target)?;
         let created: NewWindow = self
-            .rex()?
+            .rex_for(&session)?
             .call(
                 "session.new_window",
                 json!({"session_id": session, "layout": shell()}),
@@ -169,7 +169,7 @@ impl Daemon {
             .window_id
             .context("session.new_window returned no window")?;
 
-        self.refresh(&session).await?;
+        self.refresh(&self.host_of(&session), &session).await?;
         self.apply(workspace(&session, &window), Visibility::Shown)
             .await
     }
@@ -177,7 +177,7 @@ impl Daemon {
     /// Destroy a session; its windows close when Rex reports it gone.
     async fn kill(&mut self, target: &str) -> Result<Value> {
         let session = self.session_of(target)?;
-        self.rex()?
+        self.rex_for(&session)?
             .call::<Value>("session.destroy", json!({"session_id": session}))
             .await?;
         Ok(json!({"session_id": session}))
@@ -187,11 +187,11 @@ impl Daemon {
     async fn split(&mut self, side: Side) -> Result<Value> {
         let (session, block) = self.focused_block().await?;
         let split: Value = self
-            .rex()?
+            .rex_for(&session)?
             .call("session.new_split", split_args(&session, &block, side))
             .await?;
         // Now, not on Rex's event: that names the revision refresh just took, so it's skipped.
-        self.refresh(&session).await?;
+        self.refresh(&self.host_of(&session), &session).await?;
         self.sync().await?;
         Ok(split)
     }
@@ -200,14 +200,14 @@ impl Daemon {
     async fn close(&mut self) -> Result<Value> {
         let (session, block) = self.focused_block().await?;
         let closed: Value = self
-            .rex()?
+            .rex_for(&session)?
             .call(
                 "block.close",
                 json!({"session_id": session, "block_id": block}),
             )
             .await?;
         // As for a split: Rex's event for this revision would be skipped.
-        self.refresh(&session).await?;
+        self.refresh(&self.host_of(&session), &session).await?;
         self.sync().await?;
         Ok(closed)
     }
@@ -281,10 +281,30 @@ impl Daemon {
                         })
                     })
                     .collect();
-                json!({"session_id": session.id, "label": session.label, "windows": windows})
+                let host = self
+                    .hosts
+                    .hosts
+                    .get(&session.host)
+                    .and_then(|h| h.label.clone());
+                json!({
+                    "session_id": session.id,
+                    "label": session.label,
+                    "host": host,
+                    "windows": windows,
+                })
             })
             .collect();
-        json!({"connected": self.control.is_some(), "sessions": sessions})
+        let hosts: Vec<Value> = self
+            .hosts
+            .hosts
+            .values()
+            .filter_map(|h| {
+                let label = h.label.as_ref()?;
+                Some(json!({"label": label, "connected": h.control.is_some()}))
+            })
+            .collect();
+        let connected = self.rex(LOCAL).is_ok();
+        json!({"connected": connected, "hosts": hosts, "sessions": sessions})
     }
 
     fn list_block(&self, id: &str) -> Value {
@@ -367,6 +387,7 @@ mod tests {
     fn session(id: &str, label: &str, tabs: &[&str], active: Option<&str>) -> Session {
         Session {
             id: id.into(),
+            host: crate::model::LOCAL.into(),
             label: label.into(),
             revision: 1,
             active_window: active.map(str::to_string),

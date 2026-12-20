@@ -71,6 +71,9 @@ enum Command {
     Menu,
     /// Show one terminal block in this terminal, taking ownership of it.
     Pane {
+        /// Where the block's server listens, in the order to try; default `--server`.
+        #[arg(long = "endpoint")]
+        endpoints: Vec<String>,
         /// Session ID, such as `session:<uuid>`.
         session: String,
         /// Block ID, such as `block:<uuid>`.
@@ -109,9 +112,17 @@ async fn run(cli: Cli) -> Result<()> {
             })
             .await;
         }
-        Command::Pane { session, block } => {
-            let (endpoint, _) = settings(cli.server, cli.config)?;
-            return pane::run(Server::parse(&endpoint), Block { session, id: block })
+        Command::Pane {
+            endpoints,
+            session,
+            block,
+        } => {
+            let server = if endpoints.is_empty() {
+                Server::parse(&settings(cli.server, cli.config)?.0)
+            } else {
+                Server::any(endpoints.iter().map(String::as_str))
+            };
+            return pane::run(server, Block { session, id: block })
                 .await
                 .map(drop);
         }
@@ -120,10 +131,9 @@ async fn run(cli: Cli) -> Result<()> {
             let launcher = daemon::Launcher {
                 terminal: config.terminal,
                 exe: std::env::current_exe()?,
-                server: endpoint.clone(),
                 spawn_timeout: Duration::from_secs(config.spawn_timeout_secs),
             };
-            return daemon::run(Server::parse(&endpoint), launcher).await;
+            return daemon::run(endpoint, launcher).await;
         }
     };
     ipc::send(&request).await.map(drop)
