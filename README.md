@@ -28,6 +28,14 @@ terminal = "ghostty"
 menu = 'rofi -dmenu -i -p "$REXTILE_PROMPT"'
 ```
 
+## Other hosts
+
+The daemon also shows the sessions of every host in the server's `hosts.list` (`rex hosts add`),
+named `label @ host`. Endpoints take `rex -S` forms: a socket path, `https://`, `wss://` or a bare
+`host[:port]` for TLS (a tailnet address), `http://` or `ws://` for plain TCP. When Rex or a host
+goes away, its windows stay, titled `[disconnected]`, and come back with it; what is typed
+meanwhile is dropped.
+
 ## Home-manager
 
 `homeManagerModules.default` runs the daemon from `hyprland-session.target` and writes the config
