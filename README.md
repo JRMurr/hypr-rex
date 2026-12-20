@@ -44,23 +44,27 @@ Hyprland's own resize and move do nothing in a Rex tab: Lua layouts don't see th
 
 ## Hyprland bindings
 
-Hyprland 0.57 Lua config:
+`share/hypr-rex/binds.lua` in the package lets your usual keys act on Rex when a Rex pane has
+focus, and as before elsewhere. Hyprland 0.57 Lua config:
 
 ```lua
+local rex = dofile("${hypr-rex}/share/hypr-rex/binds.lua")
+
+hl.bind("SUPER + RETURN", rex.either(rex.split("right"), hl.dsp.exec_cmd("kitty")))
+hl.bind("SUPER + SHIFT + RETURN", rex.either(rex.split("down"), hl.dsp.exec_cmd("kitty")))
+hl.bind("SUPER + SHIFT + Q", rex.either(rex.close(), hl.dsp.window.close()))
 hl.bind("SUPER + R", hl.dsp.exec_cmd("hypr-rex menu"))
 hl.bind("SUPER + grave", hl.dsp.exec_cmd("hypr-rex toggle"))
-hl.bind("SUPER + backslash", hl.dsp.exec_cmd("hypr-rex split right"))
-hl.bind("SUPER + minus", hl.dsp.exec_cmd("hypr-rex split down"))
 
--- Rex tabs.
 for key, side in pairs({ left = "l", right = "r", up = "u", down = "d" }) do
-    hl.bind("SUPER + CTRL + " .. key, hl.dsp.layout("resize " .. side .. " 0.05"))
-    hl.bind("SUPER + SHIFT + " .. key, hl.dsp.layout("move " .. side))
-    hl.bind("SUPER + ALT + " .. key, hl.dsp.layout("swap " .. side))
+    hl.bind("SUPER + SHIFT + " .. key, rex.either(rex.move(side), hl.dsp.window.move({ direction = side })))
 end
-hl.bind("SUPER + mouse:273", function() if hyprrex then hyprrex.drag_start() end end)
-hl.bind("SUPER + mouse:273", function() if hyprrex then hyprrex.drag_end() end end, { release = true })
+hl.bind("SUPER + mouse:273", rex.drag_start)
+hl.bind("SUPER + mouse:273", rex.drag_end, { release = true })
 ```
+
+In a Rex tab, `SUPER + RETURN` opens a shell beside the focused pane, `SUPER + SHIFT + Q` closes its
+block, and `SUPER + SHIFT + arrows` and the right-button drag rearrange Rex's splits.
 
 ## Development
 

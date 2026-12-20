@@ -171,6 +171,7 @@ in
         cargo build --bin hypr-rex
         mkdir -p ${nestDir}
         { printf 'local hypr_rex = "%s"\n' "$PWD/target/debug/hypr-rex"
+          printf 'local binds = "%s"\n' "$PWD/share/binds.lua"
           cat nix/nested/hyprland.lua; } > ${nestDir}/hyprland.lua
 
         # A `dev rex` already running is used; otherwise the nest runs its own.

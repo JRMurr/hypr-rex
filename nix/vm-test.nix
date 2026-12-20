@@ -116,343 +116,368 @@ pkgs.testers.runNixOSTest {
       ];
     };
 
-  testScript = ''
-    import json
-    import time
+  testScript =
+    { nodes, ... }:
+    ''
+      import json
+      import time
 
-    machine.wait_for_unit("multi-user.target")
-    # Without KVM, QEMU emulates the CPU and everything takes many times longer.
-    SLOW = 1 if machine.succeed("systemd-detect-virt").strip() == "kvm" else 10
-    print(f"timeouts scaled by {SLOW}")
+      machine.wait_for_unit("multi-user.target")
+      # Without KVM, QEMU emulates the CPU and everything takes many times longer.
+      SLOW = 1 if machine.succeed("systemd-detect-virt").strip() == "kvm" else 10
+      print(f"timeouts scaled by {SLOW}")
 
-    def rex(args):
-        return machine.succeed(f"as-user rex -S ${rexSocket} --autostart=false {args}")
+      def rex(args):
+          return machine.succeed(f"as-user rex -S ${rexSocket} --autostart=false {args}")
 
-    def hypr_rex(args):
-        return machine.succeed(f"as-user hypr-rex {args}")
+      def hypr_rex(args):
+          return machine.succeed(f"as-user hypr-rex {args}")
 
-    def tab(label):
-        listed = json.loads(hypr_rex("ls --json"))
-        session = next(s for s in listed["sessions"] if s["label"] == label)
-        return session["windows"][0]
+      def tab(label):
+          listed = json.loads(hypr_rex("ls --json"))
+          session = next(s for s in listed["sessions"] if s["label"] == label)
+          return session["windows"][0]
 
-    def panes():
-        """Our windows, as (block class, workspace)."""
-        clients = json.loads(machine.succeed("as-user hyprctl clients -j"))
-        return sorted(
-            (c["class"], c["workspace"]["name"]) for c in clients if c["class"].startswith("dev.hyprrex.b")
-        )
+      def panes():
+          """Our windows, as (block class, workspace)."""
+          clients = json.loads(machine.succeed("as-user hyprctl clients -j"))
+          return sorted(
+              (c["class"], c["workspace"]["name"]) for c in clients if c["class"].startswith("dev.hyprrex.b")
+          )
 
-    def wait_panes(count, timeout=30):
-        machine.wait_until_succeeds(
-            f"as-user hyprctl clients -j | jq -e '[.[] | select(.class | startswith(\"dev.hyprrex.b\"))] | length == {count}'",
-            timeout=timeout * SLOW,
-        )
+      def wait_panes(count, timeout=30):
+          machine.wait_until_succeeds(
+              f"as-user hyprctl clients -j | jq -e '[.[] | select(.class | startswith(\"dev.hyprrex.b\"))] | length == {count}'",
+              timeout=timeout * SLOW,
+          )
 
-    def menu(*picks):
-        lines = " ".join(f"'{p}'" for p in picks)
-        machine.succeed(f"as-user sh -c \"printf '%s\\n' {lines} > /tmp/picks\"")
-        hypr_rex("--config ${menuConfig} menu")
+      def menu(*picks):
+          lines = " ".join(f"'{p}'" for p in picks)
+          machine.succeed(f"as-user sh -c \"printf '%s\\n' {lines} > /tmp/picks\"")
+          hypr_rex("--config ${menuConfig} menu")
 
-    MONITOR_WIDTH = 1280
-    QEMU_RIGHT_BUTTON = 2
+      MONITOR_WIDTH = 1280
+      QEMU_RIGHT_BUTTON = 2
 
-    def block_class(block):
-        return "dev.hyprrex.b" + block.removeprefix("block:")
+      def block_class(block):
+          return "dev.hyprrex.b" + block.removeprefix("block:")
 
-    def geometry():
-        """Our windows' rectangles, (x, y, width, height), by block."""
-        clients = json.loads(machine.succeed("as-user hyprctl clients -j"))
-        return {
-            "block:" + c["class"].removeprefix("dev.hyprrex.b"): (*c["at"], *c["size"])
-            for c in clients
-            if c["class"].startswith("dev.hyprrex.b")
-        }
+      def geometry():
+          """Our windows' rectangles, (x, y, width, height), by block."""
+          clients = json.loads(machine.succeed("as-user hyprctl clients -j"))
+          return {
+              "block:" + c["class"].removeprefix("dev.hyprrex.b"): (*c["at"], *c["size"])
+              for c in clients
+              if c["class"].startswith("dev.hyprrex.b")
+          }
 
-    def session_id(label):
-        listed = json.loads(hypr_rex("ls --json"))
-        return next(s["session_id"] for s in listed["sessions"] if s["label"] == label)
+      def session_id(label):
+          listed = json.loads(hypr_rex("ls --json"))
+          return next(s["session_id"] for s in listed["sessions"] if s["label"] == label)
 
-    def rex_call(method, args):
-        return json.loads(rex(f"api call {method} '{json.dumps(args)}'"))
+      def rex_call(method, args):
+          return json.loads(rex(f"api call {method} '{json.dumps(args)}'"))
 
-    def rex_layout(label):
-        """The tab's tiled layout, as session.view gives it."""
-        view = rex_call("session.view", {"session_id": session_id(label)})
-        return next(l for l in view["windows"][0]["layers"] if l["kind"] == "tiled")["layout"]
+      def rex_layout(label):
+          """The tab's tiled layout, as session.view gives it."""
+          view = rex_call("session.view", {"session_id": session_id(label)})
+          return next(l for l in view["windows"][0]["layers"] if l["kind"] == "tiled")["layout"]
 
-    def rex_leaves(node):
-        if "block_id" in node:
-            return [node["block_id"]]
-        return rex_leaves(node["split"]["before"]) + rex_leaves(node["split"]["after"])
+      def rex_leaves(node):
+          if "block_id" in node:
+              return [node["block_id"]]
+          return rex_leaves(node["split"]["before"]) + rex_leaves(node["split"]["after"])
 
-    def wait_for(check, what, timeout=10):
-        deadline = time.monotonic() + timeout * SLOW
-        while not check():
-            assert time.monotonic() < deadline, f"timed out waiting for {what}"
-            time.sleep(1)
+      def wait_for(check, what, timeout=10):
+          deadline = time.monotonic() + timeout * SLOW
+          while not check():
+              assert time.monotonic() < deadline, f"timed out waiting for {what}"
+              time.sleep(1)
 
-    HYPRCTL_UNANSWERED = 6
+      HYPRCTL_UNANSWERED = 6
 
-    def hyprctl(args):
-        """Under load, Hyprland can close the socket with a request unread; hyprctl gives up."""
-        for _ in range(3):
-            status, out = machine.execute(f"as-user hyprctl {args}")
-            if status != HYPRCTL_UNANSWERED:
-                break
-            time.sleep(1)
-        assert status == 0 and out.strip() == "ok", f"hyprctl {args}: [{status}] {out}"
+      def hyprctl(args):
+          """Under load, Hyprland can close the socket with a request unread; hyprctl gives up."""
+          for _ in range(3):
+              status, out = machine.execute(f"as-user hyprctl {args}")
+              if status != HYPRCTL_UNANSWERED:
+                  break
+              time.sleep(1)
+          assert status == 0 and out.strip() == "ok", f"hyprctl {args}: [{status}] {out}"
 
-    def dispatch(lua):
-        hyprctl(f"dispatch '{lua}'")
+      def dispatch(lua):
+          hyprctl(f"dispatch '{lua}'")
 
-    def focus(block):
-        dispatch(f'hl.dsp.focus({{ window = "class:{block_class(block)}" }})')
+      def focus(block):
+          dispatch(f'hl.dsp.focus({{ window = "class:{block_class(block)}" }})')
 
-    def wait_share(block, share):
-        """Until the block's window takes `share` of the width."""
-        machine.wait_until_succeeds(
-            f"as-user hyprctl clients -j | jq -e '.[] | select(.class == \"{block_class(block)}\")"
-            f" | (.size[0] / {MONITOR_WIDTH} - {share}) | fabs < 0.03'",
-            timeout=10 * SLOW,
-        )
+      def wait_share(block, share):
+          """Until the block's window takes `share` of the width."""
+          machine.wait_until_succeeds(
+              f"as-user hyprctl clients -j | jq -e '.[] | select(.class == \"{block_class(block)}\")"
+              f" | (.size[0] / {MONITOR_WIDTH} - {share}) | fabs < 0.03'",
+              timeout=10 * SLOW,
+          )
 
-    def shown_special():
-        monitors = json.loads(machine.succeed("as-user hyprctl monitors -j"))
-        return monitors[0]["specialWorkspace"]["name"]
+      def shown_special():
+          monitors = json.loads(machine.succeed("as-user hyprctl monitors -j"))
+          return monitors[0]["specialWorkspace"]["name"]
 
-    machine.wait_until_succeeds("ls ${runtimeDir}/hypr/*/.socket.sock", timeout=120 * SLOW)
+      machine.wait_until_succeeds("ls ${runtimeDir}/hypr/*/.socket.sock", timeout=120 * SLOW)
 
-    machine.succeed("as-user systemd-run --user --unit=rex-server rex-server")
-    machine.wait_until_succeeds("test -S ${runtimeDir}/rex.sock", timeout=30 * SLOW)
+      machine.succeed("as-user systemd-run --user --unit=rex-server rex-server")
+      machine.wait_until_succeeds("test -S ${runtimeDir}/rex.sock", timeout=30 * SLOW)
 
-    # What Hyprland's systemd integration does in a real session.
-    machine.succeed("as-user systemctl --user import-environment WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE")
-    machine.succeed("as-user systemctl --user start hypr-rex")
-    machine.wait_until_succeeds("as-user hypr-rex ls --json", timeout=30 * SLOW)
+      # What Hyprland's systemd integration does in a real session.
+      machine.succeed("as-user systemctl --user import-environment WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE")
+      machine.succeed("as-user systemctl --user start hypr-rex")
+      machine.wait_until_succeeds("as-user hypr-rex ls --json", timeout=30 * SLOW)
 
-    rex("new work")
-    machine.wait_until_succeeds("as-user hypr-rex ls | grep -q work", timeout=10 * SLOW)
-    work = tab("work")
-    first = work["blocks"][0]
-    workspace = "special:" + work["workspace"]
+      rex("new work")
+      machine.wait_until_succeeds("as-user hypr-rex ls | grep -q work", timeout=10 * SLOW)
+      work = tab("work")
+      first = work["blocks"][0]
+      workspace = "special:" + work["workspace"]
 
-    with subtest("a session's panes open only once it is shown"):
-        assert panes() == [], panes()
-        hypr_rex("toggle work")
-        wait_panes(1)
-        assert shown_special() == workspace, shown_special()
-        assert panes()[0][1] == workspace, panes()
+      with subtest("a session's panes open only once it is shown"):
+          assert panes() == [], panes()
+          hypr_rex("toggle work")
+          wait_panes(1)
+          assert shown_special() == workspace, shown_special()
+          assert panes()[0][1] == workspace, panes()
 
-    with subtest("a split opens a window in the same workspace"):
-        started = time.monotonic()
-        rex(f"split -b {first}")
-        wait_panes(2)
-        print(f"split to window: {time.monotonic() - started:.2f}s")
-        assert all(ws == workspace for _, ws in panes()), panes()
-        machine.screenshot("shown")
+      with subtest("a split opens a window in the same workspace"):
+          started = time.monotonic()
+          rex(f"split -b {first}")
+          wait_panes(2)
+          print(f"split to window: {time.monotonic() - started:.2f}s")
+          assert all(ws == workspace for _, ws in panes()), panes()
+          machine.screenshot("shown")
 
-    with subtest("toggle hides the workspace and keeps its windows"):
-        hypr_rex("toggle work")
-        machine.wait_until_succeeds("as-user hyprctl monitors -j | jq -e '.[0].specialWorkspace.name == \"\"'", timeout=30 * SLOW)
-        assert len(panes()) == 2, panes()
+      with subtest("toggle hides the workspace and keeps its windows"):
+          hypr_rex("toggle work")
+          machine.wait_until_succeeds("as-user hyprctl monitors -j | jq -e '.[0].specialWorkspace.name == \"\"'", timeout=30 * SLOW)
+          assert len(panes()) == 2, panes()
 
-    with subtest("toggle without a target brings back the last tab"):
-        hypr_rex("toggle")
-        machine.wait_until_succeeds(f"as-user hyprctl monitors -j | jq -e '.[0].specialWorkspace.name == \"{workspace}\"'", timeout=30 * SLOW)
-        hypr_rex("toggle")
-        machine.wait_until_succeeds("as-user hyprctl monitors -j | jq -e '.[0].specialWorkspace.name == \"\"'", timeout=30 * SLOW)
+      with subtest("toggle without a target brings back the last tab"):
+          hypr_rex("toggle")
+          machine.wait_until_succeeds(f"as-user hyprctl monitors -j | jq -e '.[0].specialWorkspace.name == \"{workspace}\"'", timeout=30 * SLOW)
+          hypr_rex("toggle")
+          machine.wait_until_succeeds("as-user hyprctl monitors -j | jq -e '.[0].specialWorkspace.name == \"\"'", timeout=30 * SLOW)
 
-    with subtest("each window's title names its session, tab and block"):
-        machine.wait_until_succeeds(
-            "as-user hyprctl clients -j | jq -e '[.[] | select(.class | startswith(\"dev.hyprrex.b\")) | .title | startswith(\"work · \")] | (length > 0) and all'",
-            timeout=10 * SLOW,
-        )
+      with subtest("each window's title names its session, tab and block"):
+          machine.wait_until_succeeds(
+              "as-user hyprctl clients -j | jq -e '[.[] | select(.class | startswith(\"dev.hyprrex.b\")) | .title | startswith(\"work · \")] | (length > 0) and all'",
+              timeout=10 * SLOW,
+          )
 
-    with subtest("exiting a pane's shell removes its window"):
-        second = next(b for b in tab("work")["blocks"] if b != first)
-        rex(f"send -b {second} --submit exit")
-        wait_panes(1)
+      with subtest("exiting a pane's shell removes its window"):
+          second = next(b for b in tab("work")["blocks"] if b != first)
+          rex(f"send -b {second} --submit exit")
+          wait_panes(1)
 
-    with subtest("a restarted daemon adopts windows instead of spawning more"):
-        machine.succeed("as-user systemctl --user restart hypr-rex")
-        machine.wait_until_succeeds("as-user hypr-rex ls --json", timeout=30 * SLOW)
-        time.sleep(3 * SLOW)
-        assert len(panes()) == 1, panes()
-        rex(f"split -b {first}")
-        wait_panes(2)
+      with subtest("a restarted daemon adopts windows instead of spawning more"):
+          machine.succeed("as-user systemctl --user restart hypr-rex")
+          machine.wait_until_succeeds("as-user hypr-rex ls --json", timeout=30 * SLOW)
+          time.sleep(3 * SLOW)
+          assert len(panes()) == 1, panes()
+          rex(f"split -b {first}")
+          wait_panes(2)
 
-    with subtest("split opens a shell below the focused window, focused"):
-        before = set(geometry())
-        focus(first)
-        hypr_rex("split down")
-        wait_panes(3)
-        rects = geometry()
-        new = next(b for b in rects if b not in before)
-        (fx, fy, _, _), (nx, ny, _, _) = rects[first], rects[new]
-        assert nx == fx and ny > fy, rects
-        active = json.loads(machine.succeed("as-user hyprctl activewindow -j"))
-        assert active["class"] == block_class(new), active
+      with subtest("split opens a shell below the focused window, focused"):
+          before = set(geometry())
+          focus(first)
+          hypr_rex("split down")
+          wait_panes(3)
+          rects = geometry()
+          new = next(b for b in rects if b not in before)
+          (fx, fy, _, _), (nx, ny, _, _) = rects[first], rects[new]
+          assert nx == fx and ny > fy, rects
+          active = json.loads(machine.succeed("as-user hyprctl activewindow -j"))
+          assert active["class"] == block_class(new), active
 
-    with subtest("each pane owns only its own block"):
-        # Owning a block is what makes a pane's resizes apply.
-        def owner(block):
-            return rex_call("com.superlogical.terminal.size", {
-                "session_id": session_id("work"), "block_id": block, "args": {},
-            })["owner"]
-        assert owner(first) != owner(new), (owner(first), owner(new))
+      with subtest("each pane owns only its own block"):
+          # Owning a block is what makes a pane's resizes apply.
+          def owner(block):
+              return rex_call("com.superlogical.terminal.size", {
+                  "session_id": session_id("work"), "block_id": block, "args": {},
+              })["owner"]
+          assert owner(first) != owner(new), (owner(first), owner(new))
 
-    def hold_blocks():
-        """Another client takes every block in `work`; its client ID."""
-        machine.succeed("rm -f /tmp/holder-id; as-user systemctl --user stop holder || true")
-        machine.succeed(
-            "as-user systemd-run --user --unit=holder python3 ${./vm/hold-blocks.py} "
-            f"${runtimeDir}/rex.sock {session_id('work')} /tmp/holder-id"
-        )
-        machine.wait_until_succeeds("test -s /tmp/holder-id", timeout=10 * SLOW)
-        holder = machine.succeed("cat /tmp/holder-id")
-        assert owner(first) == holder and owner(new) == holder, (owner(first), owner(new))
-        return holder
+      def hold_blocks():
+          """Another client takes every block in `work`; its client ID."""
+          machine.succeed("rm -f /tmp/holder-id; as-user systemctl --user stop holder || true")
+          machine.succeed(
+              "as-user systemd-run --user --unit=holder python3 ${./vm/hold-blocks.py} "
+              f"${runtimeDir}/rex.sock {session_id('work')} /tmp/holder-id"
+          )
+          machine.wait_until_succeeds("test -s /tmp/holder-id", timeout=10 * SLOW)
+          holder = machine.succeed("cat /tmp/holder-id")
+          assert owner(first) == holder and owner(new) == holder, (owner(first), owner(new))
+          return holder
 
-    with subtest("a pane takes its block back when its window resizes"):
-        holder = hold_blocks()
-        rex_call("session.resize_pane", {
-            "session_id": session_id("work"), "direction": "vertical",
-            "before_block_id": first, "after_block_id": new, "ratio": 0.3,
-        })
-        wait_for(lambda: holder not in (owner(first), owner(new)), "both panes to take their blocks")
+      with subtest("a pane takes its block back when its window resizes"):
+          holder = hold_blocks()
+          rex_call("session.resize_pane", {
+              "session_id": session_id("work"), "direction": "vertical",
+              "before_block_id": first, "after_block_id": new, "ratio": 0.3,
+          })
+          wait_for(lambda: holder not in (owner(first), owner(new)), "both panes to take their blocks")
 
-    with subtest("a pane takes its block back when its window gains focus"):
-        holder = hold_blocks()
-        focus(first)
-        wait_for(lambda: owner(first) != holder, "the focused pane to take its block")
-        assert owner(new) == holder, owner(new)
-        machine.succeed("as-user systemctl --user stop holder")
+      with subtest("a pane takes its block back when its window gains focus"):
+          holder = hold_blocks()
+          focus(first)
+          wait_for(lambda: owner(first) != holder, "the focused pane to take its block")
+          assert owner(new) == holder, owner(new)
+          machine.succeed("as-user systemctl --user stop holder")
 
-    with subtest("killing the session leaves no windows"):
-        rex("kill work")
-        wait_panes(0)
+      with subtest("close kills the focused pane's block"):
+          before = len(panes())
+          focus(new)
+          hypr_rex("close")
+          wait_panes(before - 1)
+          blocks = tab("work")["blocks"]
+          assert new not in blocks and first in blocks, blocks
 
-    with subtest("a session opens in Rex's arrangement"):
-        rex("api call session.create \"$(cat ${mirroredSession})\"")
-        machine.wait_until_succeeds("as-user hypr-rex ls | grep -q mirrored", timeout=10 * SLOW)
-        left, top_right, bottom_right = tab("mirrored")["blocks"]
-        hypr_rex("show mirrored")
-        wait_panes(3, timeout=60)
-        machine.wait_until_succeeds(
-            f"as-user hyprctl clients -j | jq -e '.[] | select(.class == \"{block_class(left)}\") | .size[0] < 640'",
-            timeout=10 * SLOW,
-        )
-        rects = geometry()
-        print(rects)
-        (lx, ly, lw, lh), (tx, ty, tw, th), (bx, by, bw, bh) = (
-            rects[left], rects[top_right], rects[bottom_right]
-        )
-        assert lx < tx and tx == bx, rects
-        assert ty < by, rects
-        assert lh > th and lh > bh, rects
-        assert abs(lw / MONITOR_WIDTH - 0.3) < 0.05, rects
-        machine.screenshot("mirrored")
+      with subtest("Rex-aware binds act on Rex in a Rex tab, and as before elsewhere"):
+          binds = "${nodes.machine.services.hypr-rex.package}/share/hypr-rex/binds.lua"
+          hyprctl(f"eval 'rex = dofile(\"{binds}\")'")
+          key = 'rex.either(rex.split("down"), hl.dsp.exec_cmd("touch /tmp/other"))()'
+          before = len(panes())
+          focus(first)
+          hyprctl(f"eval '{key}'")
+          wait_panes(before + 1)
+          machine.fail("test -e /tmp/other")
 
-    with subtest("a split below a block opens below its window"):
-        rex(f"split --split below -b {left}")
-        wait_panes(4)
-        rects = geometry()
-        new = next(b for b in rects if b not in (left, top_right, bottom_right))
-        (lx, ly, lw, lh), (nx, ny, nw, nh) = rects[left], rects[new]
-        assert nx == lx and ny > ly, rects
+          hypr_rex("hide work")
+          hyprctl(f"eval '{key}'")
+          machine.wait_until_succeeds("test -e /tmp/other", timeout=10 * SLOW)
+          assert len(panes()) == before + 1, panes()
 
-    with subtest("a resize in Rex moves the border in Hyprland"):
-        rex_call("session.resize_pane", {
-            "session_id": session_id("mirrored"), "direction": "horizontal",
-            "before_block_id": left, "after_block_id": top_right, "ratio": 0.5,
-        })
-        wait_share(left, 0.5)
+      with subtest("killing the session leaves no windows"):
+          rex("kill work")
+          wait_panes(0)
 
-    with subtest("a resize in Hyprland moves the border in Rex"):
-        focus(left)
-        dispatch('hl.dsp.layout("resize r 0.2")')
-        wait_share(left, 0.7)
-        wait_for(lambda: abs(rex_layout("mirrored")["split"]["ratio"] - 0.7) < 0.01, "Rex's ratio")
+      with subtest("a session opens in Rex's arrangement"):
+          rex("api call session.create \"$(cat ${mirroredSession})\"")
+          machine.wait_until_succeeds("as-user hypr-rex ls | grep -q mirrored", timeout=10 * SLOW)
+          left, top_right, bottom_right = tab("mirrored")["blocks"]
+          hypr_rex("show mirrored")
+          wait_panes(3, timeout=60)
+          machine.wait_until_succeeds(
+              f"as-user hyprctl clients -j | jq -e '.[] | select(.class == \"{block_class(left)}\") | .size[0] < 640'",
+              timeout=10 * SLOW,
+          )
+          rects = geometry()
+          print(rects)
+          (lx, ly, lw, lh), (tx, ty, tw, th), (bx, by, bw, bh) = (
+              rects[left], rects[top_right], rects[bottom_right]
+          )
+          assert lx < tx and tx == bx, rects
+          assert ty < by, rects
+          assert lh > th and lh > bh, rects
+          assert abs(lw / MONITOR_WIDTH - 0.3) < 0.05, rects
+          machine.screenshot("mirrored")
 
-    with subtest("Hyprland's own swap swaps the blocks in Rex"):
-        before = rex_leaves(rex_layout("mirrored"))
-        focus(top_right)
-        dispatch('hl.dsp.window.swap({ direction = "left" })')
-        machine.wait_until_succeeds(
-            f"as-user hyprctl clients -j | jq -e '.[] | select(.class == \"{block_class(top_right)}\") | .at[0] < 10'",
-            timeout=10 * SLOW,
-        )
-        after = rex_leaves(rex_layout("mirrored"))
-        assert sorted(after) == sorted(before) and after != before, (before, after)
-        assert after.index(top_right) < before.index(top_right), (before, after)
+      with subtest("a split below a block opens below its window"):
+          rex(f"split --split below -b {left}")
+          wait_panes(4)
+          rects = geometry()
+          new = next(b for b in rects if b not in (left, top_right, bottom_right))
+          (lx, ly, lw, lh), (nx, ny, nw, nh) = rects[left], rects[new]
+          assert nx == lx and ny > ly, rects
 
-    with subtest("a move in Hyprland moves the block in Rex"):
-        focus(bottom_right)
-        dispatch('hl.dsp.layout("move l")')
-        # Into the left column, beside the window it moved toward.
-        machine.wait_until_succeeds(
-            f"as-user hyprctl clients -j | jq -e '.[] | select(.class == \"{block_class(bottom_right)}\") | .at[0] < {MONITOR_WIDTH // 2}'",
-            timeout=10 * SLOW,
-        )
-        assert len(rex_leaves(rex_layout("mirrored"))) == 4
+      with subtest("a resize in Rex moves the border in Hyprland"):
+          rex_call("session.resize_pane", {
+              "session_id": session_id("mirrored"), "direction": "horizontal",
+              "before_block_id": left, "after_block_id": top_right, "ratio": 0.5,
+          })
+          wait_share(left, 0.5)
 
-    with subtest("a config reload keeps the arrangement"):
-        arranged = geometry()
-        mirrored_workspace = "special:" + tab("mirrored")["workspace"]
-        def layout_of():
-            workspaces = json.loads(machine.succeed("as-user hyprctl workspaces -j"))
-            return next(w["tiledLayout"] for w in workspaces if w["name"] == mirrored_workspace)
-        def layout_loads():
-            log = machine.succeed("journalctl -o cat")
-            return log.count("loaded the Lua layout")
-        assert layout_of() == "lua:hyprrex", layout_of()
-        loads = layout_loads()
-        hyprctl("reload")
-        # Hyprland forgets the layout; the daemon loads it again, often before we can look.
-        wait_for(lambda: layout_loads() > loads, "the daemon to load the layout again")
-        wait_for(lambda: layout_of() == "lua:hyprrex", "the layout to load again")
-        wait_for(lambda: geometry() == arranged, "the arrangement")
+      with subtest("a resize in Hyprland moves the border in Rex"):
+          focus(left)
+          dispatch('hl.dsp.layout("resize r 0.2")')
+          wait_share(left, 0.7)
+          wait_for(lambda: abs(rex_layout("mirrored")["split"]["ratio"] - 0.7) < 0.01, "Rex's ratio")
 
-    with subtest("dragging a border with the bound button resizes in Rex"):
-        # Unmodified, since QEMU can't hold a key through a click.
-        hyprctl(
-            "eval '"
-            'hl.bind("mouse:273", function() hyprrex.drag_start() end); '
-            'hl.bind("mouse:273", function() hyprrex.drag_end() end, { release = true })'
-            "'"
-        )
-        border = round(rex_layout("mirrored")["split"]["ratio"] * MONITOR_WIDTH)
-        dispatch(f"hl.dsp.cursor.move({{ x = {border - 6}, y = 100 }})")
-        machine.send_monitor_command(f"mouse_button {QEMU_RIGHT_BUTTON}")
-        dispatch(f"hl.dsp.cursor.move({{ x = {MONITOR_WIDTH // 2}, y = 100 }})")
-        time.sleep(1 * SLOW)
-        machine.send_monitor_command("mouse_button 0")
-        wait_for(lambda: abs(rex_layout("mirrored")["split"]["ratio"] - 0.5) < 0.01, "Rex's ratio")
-        rex("kill mirrored")
-        wait_panes(0)
+      with subtest("Hyprland's own swap swaps the blocks in Rex"):
+          before = rex_leaves(rex_layout("mirrored"))
+          focus(top_right)
+          dispatch('hl.dsp.window.swap({ direction = "left" })')
+          machine.wait_until_succeeds(
+              f"as-user hyprctl clients -j | jq -e '.[] | select(.class == \"{block_class(top_right)}\") | .at[0] < 10'",
+              timeout=10 * SLOW,
+          )
+          after = rex_leaves(rex_layout("mirrored"))
+          assert sorted(after) == sorted(before) and after != before, (before, after)
+          assert after.index(top_right) < before.index(top_right), (before, after)
 
-    with subtest("the menu creates a session and shows it"):
-        menu("New session", "made-by-menu")
-        made = tab("made-by-menu")
-        wait_panes(1)
-        assert shown_special() == "special:" + made["workspace"], shown_special()
+      with subtest("a move in Hyprland moves the block in Rex"):
+          focus(bottom_right)
+          dispatch('hl.dsp.layout("move l")')
+          # Into the left column, beside the window it moved toward.
+          machine.wait_until_succeeds(
+              f"as-user hyprctl clients -j | jq -e '.[] | select(.class == \"{block_class(bottom_right)}\") | .at[0] < {MONITOR_WIDTH // 2}'",
+              timeout=10 * SLOW,
+          )
+          assert len(rex_leaves(rex_layout("mirrored"))) == 4
 
-    with subtest("the menu kills a session after asking"):
-        menu("Kill", "made-by-menu", "No")
-        assert "made-by-menu" in hypr_rex("ls")
-        menu("Kill", "made-by-menu", "Yes")
-        wait_panes(0)
-        assert "made-by-menu" not in hypr_rex("ls")
+      with subtest("a config reload keeps the arrangement"):
+          arranged = geometry()
+          mirrored_workspace = "special:" + tab("mirrored")["workspace"]
+          def layout_of():
+              workspaces = json.loads(machine.succeed("as-user hyprctl workspaces -j"))
+              return next(w["tiledLayout"] for w in workspaces if w["name"] == mirrored_workspace)
+          def layout_loads():
+              log = machine.succeed("journalctl -o cat")
+              return log.count("loaded the Lua layout")
+          assert layout_of() == "lua:hyprrex", layout_of()
+          loads = layout_loads()
+          hyprctl("reload")
+          # Hyprland forgets the layout; the daemon loads it again, often before we can look.
+          wait_for(lambda: layout_loads() > loads, "the daemon to load the layout again")
+          wait_for(lambda: layout_of() == "lua:hyprrex", "the layout to load again")
+          wait_for(lambda: geometry() == arranged, "the arrangement")
 
-    machine.succeed("as-user systemctl --user is-active hypr-rex")
+      with subtest("dragging a border with the bound button resizes in Rex"):
+          # Unmodified, since QEMU can't hold a key through a click.
+          hyprctl(
+              "eval '"
+              'hl.bind("mouse:273", function() hyprrex.drag_start() end); '
+              'hl.bind("mouse:273", function() hyprrex.drag_end() end, { release = true })'
+              "'"
+          )
+          border = round(rex_layout("mirrored")["split"]["ratio"] * MONITOR_WIDTH)
+          dispatch(f"hl.dsp.cursor.move({{ x = {border - 6}, y = 100 }})")
+          machine.send_monitor_command(f"mouse_button {QEMU_RIGHT_BUTTON}")
+          dispatch(f"hl.dsp.cursor.move({{ x = {MONITOR_WIDTH // 2}, y = 100 }})")
+          time.sleep(1 * SLOW)
+          machine.send_monitor_command("mouse_button 0")
+          wait_for(lambda: abs(rex_layout("mirrored")["split"]["ratio"] - 0.5) < 0.01, "Rex's ratio")
+          rex("kill mirrored")
+          wait_panes(0)
 
-    with subtest("without the daemon the menu says offline at once"):
-        machine.succeed("as-user systemctl --user stop hypr-rex")
-        started = time.monotonic()
-        menu("Rex offline")
-        elapsed = time.monotonic() - started
-        assert elapsed < 5 * SLOW, elapsed
-        assert "Rex offline" in machine.succeed("cat /tmp/menu-entries")
-  '';
+      with subtest("the menu creates a session and shows it"):
+          menu("New session", "made-by-menu")
+          made = tab("made-by-menu")
+          wait_panes(1)
+          assert shown_special() == "special:" + made["workspace"], shown_special()
+
+      with subtest("the menu kills a session after asking"):
+          menu("Kill", "made-by-menu", "No")
+          assert "made-by-menu" in hypr_rex("ls")
+          menu("Kill", "made-by-menu", "Yes")
+          wait_panes(0)
+          assert "made-by-menu" not in hypr_rex("ls")
+
+      machine.succeed("as-user systemctl --user is-active hypr-rex")
+
+      with subtest("without the daemon the menu says offline at once"):
+          machine.succeed("as-user systemctl --user stop hypr-rex")
+          started = time.monotonic()
+          menu("Rex offline")
+          elapsed = time.monotonic() - started
+          assert elapsed < 5 * SLOW, elapsed
+          assert "Rex offline" in machine.succeed("cat /tmp/menu-entries")
+    '';
 }

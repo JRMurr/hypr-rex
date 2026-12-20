@@ -72,6 +72,7 @@ impl Daemon {
             Request::NewTab(target) => self.new_tab(&target).await,
             Request::Kill(target) => self.kill(&target).await,
             Request::Split(side) => self.split(side).await,
+            Request::Close => self.close().await,
         }
     }
 
@@ -155,6 +156,35 @@ impl Daemon {
 
     /// Open a shell beside the focused window's block.
     async fn split(&mut self, side: Side) -> Result<Value> {
+        let (session, block) = self.focused_block().await?;
+        let split: Value = self
+            .control
+            .call("session.new_split", split_args(&session, &block, side))
+            .await?;
+        // Now, not on Rex's event: that names the revision refresh just took, so it's skipped.
+        self.refresh(&session).await?;
+        self.sync().await?;
+        Ok(split)
+    }
+
+    /// Close the focused window's block, ending its program.
+    async fn close(&mut self) -> Result<Value> {
+        let (session, block) = self.focused_block().await?;
+        let closed: Value = self
+            .control
+            .call(
+                "block.close",
+                json!({"session_id": session, "block_id": block}),
+            )
+            .await?;
+        // As for a split: Rex's event for this revision would be skipped.
+        self.refresh(&session).await?;
+        self.sync().await?;
+        Ok(closed)
+    }
+
+    /// The focused window's block, and the session holding it.
+    async fn focused_block(&self) -> Result<(String, String)> {
         let class = self
             .hypr
             .active_class()
@@ -166,15 +196,7 @@ impl Daemon {
             .with_context(|| format!("no tab holds {block}"))?
             .id
             .clone();
-
-        let split: Value = self
-            .control
-            .call("session.new_split", split_args(&session, &block, side))
-            .await?;
-        // Now, not on Rex's event: that names the revision refresh just took, so it's skipped.
-        self.refresh(&session).await?;
-        self.sync().await?;
-        Ok(split)
+        Ok((session, block))
     }
 
     /// The ID of the session a target names, or of the tab's session.

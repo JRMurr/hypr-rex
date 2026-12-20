@@ -54,6 +54,10 @@ let
       HYPR_REX_VERSION = fullVersion;
       # Tests run in checks.tests.
       doCheck = false;
+      # Lua helpers for Hyprland configs.
+      postInstall = ''
+        install -Dm644 ${../share/binds.lua} $out/share/hypr-rex/binds.lua
+      '';
     }
   );
 

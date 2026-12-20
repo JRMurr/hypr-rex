@@ -26,6 +26,8 @@ pub enum Request {
     Kill(String),
     /// A new shell beside the focused window's block, focused.
     Split(Side),
+    /// Close the focused window's block.
+    Close,
 }
 
 /// Where a split puts the new block, beside its anchor.

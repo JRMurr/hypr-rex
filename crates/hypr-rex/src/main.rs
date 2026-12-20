@@ -62,6 +62,8 @@ enum Command {
         #[arg(value_enum, default_value_t)]
         side: Side,
     },
+    /// Close the focused pane's block, ending its program.
+    Close,
     /// Pick a session or an action in rofi, or the configured picker.
     Menu,
     /// Show one terminal block in this terminal, taking ownership of it.
@@ -95,6 +97,7 @@ async fn run(cli: Cli) -> Result<()> {
         Command::NewTab { session } => Request::NewTab(session),
         Command::Kill { session } => Request::Kill(session),
         Command::Split { side } => Request::Split(side),
+        Command::Close => Request::Close,
         Command::Menu => {
             let config = Config::load(cli.config.as_deref())?;
             return menu::run(&mut menu::Picker {
