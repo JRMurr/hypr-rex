@@ -45,15 +45,24 @@ services.rextile = {
 
 `share/rextile/sidebar` in the package is a [Quickshell](https://quickshell.org) bar, docked on the
 left edge: every session, its tabs, and what their programs report (OSC 7501, which agents such as
-Claude Code send). Click a session or a tab to show it. The Nix modules don't start it yet.
+Claude Code send). Click a session or a tab to show it. Toggled off, it gives its space
+back, and resting the pointer on the edge peeks at it.
+
+Both Nix modules run it:
+
+```nix
+services.rextile.sidebar = {
+  enable = true;
+  monitor = "DP-2"; # the first one by default, and while this one is gone
+};
+```
+
+`config.services.rextile.sidebar.toggle` is the command to bind, say to `SUPER + B`. Without Nix:
 
 ```sh
 REXTILE_SIDEBAR_MONITOR=DP-2 quickshell -p "$rextile/share/rextile/sidebar"
 quickshell ipc -p "$rextile/share/rextile/sidebar" call sidebar toggle
 ```
-
-Toggled off, it gives its space back, and resting the pointer on the edge peeks at it. Without
-`REXTILE_SIDEBAR_MONITOR`, or while that monitor is gone, it is on the first one.
 
 ## Layout
 

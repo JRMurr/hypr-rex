@@ -99,6 +99,7 @@ pkgs.testers.runNixOSTest {
 
       services.rextile = {
         enable = true;
+        sidebar.enable = true;
         settings = {
           server = rexSocket;
           # Room for Ghostty under QEMU without KVM; see SLOW.
@@ -112,7 +113,6 @@ pkgs.testers.runNixOSTest {
         rex
         rexServer
         asUser
-        pkgs.quickshell
         (pkgs.python3.withPackages (ps: [ ps.websockets ]))
       ];
     };
@@ -231,6 +231,11 @@ pkgs.testers.runNixOSTest {
 
       machine.succeed("as-user systemd-run --user --unit=rex-server rex-server")
       machine.wait_until_succeeds("test -S ${runtimeDir}/rex.sock", timeout=30 * SLOW)
+
+      # The sidebar starts with the session. Stopped until its own tests: the others measure
+      # windows across the whole monitor.
+      machine.wait_until_succeeds("as-user systemctl --user is-active rextile-sidebar", timeout=30 * SLOW)
+      machine.succeed("as-user systemctl --user stop rextile-sidebar")
 
       # Without HYPRLAND_INSTANCE_SIGNATURE in the systemd environment, as when the
       # session target is reached before Hyprland's environment is imported: the daemon
@@ -541,7 +546,7 @@ pkgs.testers.runNixOSTest {
           wait_for(lambda: streamed("streamed") is None, "the session to go")
           wait_panes(0)
 
-      SIDEBAR = "${nodes.machine.services.rextile.package}/share/rextile/sidebar"
+      TOGGLE_SIDEBAR = "as-user ${nodes.machine.services.rextile.sidebar.toggle}"
       # Its Theme.qml's sizes.
       SIDEBAR_WIDTH, EDGE_WIDTH, PADDING, SESSION_HEIGHT, TAB_HEIGHT = 260, 6, 8, 30, 26
       QEMU_LEFT_BUTTON = 1
@@ -568,9 +573,7 @@ pkgs.testers.runNixOSTest {
           rex("new aside")
           machine.wait_until_succeeds("as-user rextile ls | grep -q aside", timeout=10 * SLOW)
           rex(f"send -b {tab('aside')['blocks'][0]} --submit 'sh ${./vm/report-blocked.sh}'")
-          machine.succeed(
-              f"as-user systemd-run --user --unit=sidebar --setenv=WAYLAND_DISPLAY=wayland-1 quickshell -p {SIDEBAR}"
-          )
+          machine.succeed("as-user systemctl --user start rextile-sidebar")
           wait_for(lambda: sidebar() == (SIDEBAR_WIDTH, SIDEBAR_WIDTH), "the docked sidebar", 30)
           wait_for(lambda: tab("aside")["status"]["state"] == "blocked", "the report")
 
@@ -593,7 +596,7 @@ pkgs.testers.runNixOSTest {
 
       with subtest("hidden, the sidebar gives its space back and peeks at the edge"):
           point(MONITOR_WIDTH // 2, 400)
-          machine.succeed(f"as-user quickshell ipc -p {SIDEBAR} call sidebar toggle")
+          machine.succeed(TOGGLE_SIDEBAR)
           wait_for(lambda: sidebar() == (EDGE_WIDTH, 0), "the sidebar to hide")
 
           point(1, 400)
@@ -601,12 +604,12 @@ pkgs.testers.runNixOSTest {
           point(MONITOR_WIDTH // 2, 400)
           wait_for(lambda: sidebar() == (EDGE_WIDTH, 0), "the sidebar to hide again")
 
-          machine.succeed(f"as-user quickshell ipc -p {SIDEBAR} call sidebar toggle")
+          machine.succeed(TOGGLE_SIDEBAR)
           wait_for(lambda: sidebar() == (SIDEBAR_WIDTH, SIDEBAR_WIDTH), "the sidebar to dock")
 
-          journal = machine.succeed("as-user journalctl --user -u sidebar -o cat")
+          journal = machine.succeed("as-user journalctl --user -u rextile-sidebar -o cat")
           assert "WARN scene" not in journal and "ERROR" not in journal, journal
-          machine.succeed("as-user systemctl --user stop sidebar")
+          machine.succeed("as-user systemctl --user stop rextile-sidebar")
           rex("kill aside")
           wait_panes(0)
 

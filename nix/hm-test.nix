@@ -24,6 +24,10 @@ let
           enable = true;
           inherit terminal;
           settings.server = server;
+          sidebar = {
+            enable = true;
+            monitor = "DP-2";
+          };
         };
       }
     ];
@@ -32,11 +36,17 @@ let
 in
 pkgs.runCommand "rextile-hm-module" { } ''
   unit=${files}/.config/systemd/user/rextile.service
+  sidebar=${files}/.config/systemd/user/rextile-sidebar.service
   config=${files}/.config/rextile/config.toml
 
   grep -qx 'WantedBy=hyprland-session.target' $unit
   grep -qx 'After=hyprland-session.target' $unit
   grep -q 'ExecStart=.*/bin/rextile daemon$' $unit
+
+  grep -qx 'WantedBy=hyprland-session.target' $sidebar
+  grep -qx 'ExecStart=.*/bin/quickshell -p .*/share/rextile/sidebar' $sidebar
+  grep -qx 'Environment=REXTILE_BIN=.*/bin/rextile' $sidebar
+  grep -qx 'Environment=REXTILE_SIDEBAR_MONITOR=DP-2' $sidebar
 
   grep -qx 'terminal = "${terminal}/bin/my-ghostty"' $config
   grep -qx 'server = "${server}"' $config
