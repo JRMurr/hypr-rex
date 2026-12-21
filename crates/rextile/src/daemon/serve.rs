@@ -197,27 +197,23 @@ impl Daemon {
     }
 
     async fn apply(&mut self, target: String, visibility: Visibility) -> Result<Value> {
-        let shown = self.hypr.focused_tab().await?;
-        let visible = shown.as_deref() == Some(target.as_str());
-
         let show = match visibility {
             Visibility::Shown => true,
             Visibility::Hidden => false,
-            Visibility::Flipped => !visible,
+            Visibility::Flipped => !self.hypr.shown_tabs().await?.contains(&target),
         };
+        if !show {
+            self.hypr.hide(&target).await?;
+            return Ok(json!({"workspace": target, "shown": false}));
+        }
+
         // Before its windows open: Hyprland gives the focus back to the tab on screen when they
         // were started, which would show that one again.
-        match (visible, show) {
-            (false, true) => self.hypr.show(&target).await?,
-            (true, false) => self.hypr.hide(&target).await?,
-            _ => {}
-        }
-        if show {
-            self.last.set(&target);
-            self.opened.insert(target.clone());
-            self.sync().await?;
-        }
-        Ok(json!({"workspace": target, "shown": show}))
+        self.hypr.show(&target).await?;
+        self.last.set(&target);
+        self.opened.insert(target.clone());
+        self.sync().await?;
+        Ok(json!({"workspace": target, "shown": true}))
     }
 
     /// Change a session on Rex, and take in the outcome.

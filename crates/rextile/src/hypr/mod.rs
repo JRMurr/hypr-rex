@@ -56,6 +56,7 @@ struct WorkspaceRef {
 
 #[derive(Debug, Deserialize)]
 struct Monitor {
+    name: String,
     focused: bool,
     #[serde(rename = "specialWorkspace")]
     special: WorkspaceRef,
@@ -175,14 +176,28 @@ impl Hypr {
         self.dispatch(&exec_silent(command, tab)).await
     }
 
-    /// Show a hidden tab on the focused monitor.
+    /// Show a tab on the focused monitor, or focus the one that shows it.
     pub async fn show(&self, tab: &str) -> Result<()> {
-        self.dispatch(&toggle_special(tab)).await
+        match self.showing(tab).await? {
+            None => self.dispatch(&toggle_special(tab)).await,
+            Some(monitor) if monitor.focused => Ok(()),
+            Some(monitor) => self.dispatch(&focus_monitor(&monitor.name)).await,
+        }
     }
 
-    /// Hide the tab shown on the focused monitor.
+    /// Hide a tab, on whichever monitor shows it, leaving focus on another be.
     pub async fn hide(&self, tab: &str) -> Result<()> {
-        self.dispatch(&toggle_special(tab)).await
+        match self.showing(tab).await? {
+            None => Ok(()),
+            Some(monitor) if monitor.focused => self.dispatch(&toggle_special(tab)).await,
+            Some(monitor) => self.eval(&clear_special(&monitor.name)).await,
+        }
+    }
+
+    /// The monitor that shows a tab.
+    async fn showing(&self, tab: &str) -> Result<Option<Monitor>> {
+        let mut monitors = self.monitors().await?.into_iter();
+        Ok(monitors.find(|m| special_name(&m.special.name).as_deref() == Some(tab)))
     }
 
     /// Move a window to a tab, without moving focus.
@@ -215,12 +230,6 @@ impl Hypr {
         let answer = self.request("j/activewindow").await?;
         let active: Active = serde_json::from_str(&answer).context("reading the active window")?;
         Ok(active.class)
-    }
-
-    /// The tab shown on the focused monitor.
-    pub async fn focused_tab(&self) -> Result<Option<String>> {
-        let focused = self.monitors().await?.into_iter().find(|m| m.focused);
-        Ok(focused.and_then(|m| special_name(&m.special.name)))
     }
 
     /// The tabs shown on any monitor.
@@ -335,6 +344,17 @@ fn exec_silent(command: &str, workspace: &str) -> String {
 
 fn toggle_special(name: &str) -> String {
     format!("hl.dsp.workspace.toggle_special({})", lua_string(name))
+}
+
+fn focus_monitor(name: &str) -> String {
+    format!("hl.dsp.focus({{ monitor = {} }})", lua_string(name))
+}
+
+/// Lua that hides a monitor's special workspace. A toggle acts on the focused monitor only, and
+/// would move the workspace there.
+fn clear_special(monitor: &str) -> String {
+    let monitor = lua_string(monitor);
+    format!("hl.get_monitor({monitor}):set_special_workspace(nil)")
 }
 
 fn close(address: &str) -> String {
@@ -475,6 +495,14 @@ mod tests {
         assert_eq!(
             toggle_special("rex-a"),
             r#"hl.dsp.workspace.toggle_special("rex-a")"#
+        );
+        assert_eq!(
+            focus_monitor("DP-1"),
+            r#"hl.dsp.focus({ monitor = "DP-1" })"#
+        );
+        assert_eq!(
+            clear_special("DP-1"),
+            r#"hl.get_monitor("DP-1"):set_special_workspace(nil)"#
         );
         assert_eq!(
             close("0x55e6"),
