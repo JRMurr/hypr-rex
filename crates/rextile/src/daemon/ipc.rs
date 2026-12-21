@@ -160,7 +160,9 @@ pub fn listen(path: &Path) -> Result<UnixListener> {
 }
 
 /// Connect to the running daemon and send one request. Dropping the write half hangs up.
-async fn open(request: &Request) -> Result<(Lines<BufReader<OwnedReadHalf>>, OwnedWriteHalf)> {
+pub(super) async fn open(
+    request: &Request,
+) -> Result<(Lines<BufReader<OwnedReadHalf>>, OwnedWriteHalf)> {
     let path = socket()?;
     let stream = UnixStream::connect(&path).await.with_context(|| {
         format!(

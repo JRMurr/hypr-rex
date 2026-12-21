@@ -2,6 +2,7 @@
 
 use serde_json::{Value, json};
 
+use std::collections::BTreeSet;
 use std::process::Stdio;
 
 use tokio::io::AsyncWriteExt;
@@ -15,6 +16,13 @@ use crate::status::Status;
 
 /// Names the event to the hook.
 const HOOK_EVENT_VAR: &str = "REXTILE_EVENT";
+
+/// The state events were last told from.
+pub(super) struct Told {
+    listing: Listing,
+    /// Keys of the hosts that hadn't been read by then.
+    unread: BTreeSet<String>,
+}
 
 impl Daemon {
     /// Send the state to the clients that follow it, if it changed.
@@ -98,15 +106,23 @@ impl Daemon {
 
     /// Send what happened since the state last told, and run the hook on it.
     fn tell(&mut self, listing: &Listing) {
-        // Until every host is read, its sessions would seem to come from nowhere.
-        if !self.hosts.hosts.values().all(|h| h.loaded) {
+        let hosts = self.hosts.hosts.iter();
+        let unread: BTreeSet<String> = hosts
+            .filter(|(_, host)| !host.loaded)
+            .map(|(key, _)| key.clone())
+            .collect();
+        if unread.contains(LOCAL) {
             return;
         }
-        let Some(told) = self.told.replace(listing.clone()) else {
+
+        let now = Told {
+            listing: listing.clone(),
+            unread,
+        };
+        let Some(told) = self.told.replace(now) else {
             return;
         };
-
-        for event in events::between(&told, listing) {
+        for event in events::between(&self.without_first_reads(told, listing), listing) {
             let line = json!(event).to_string();
             if let Some(hook) = &self.hook {
                 tokio::spawn(hook_run(hook.clone(), event, line.clone()));
@@ -114,6 +130,36 @@ impl Daemon {
             // Nobody follows them: no matter.
             let _ = self.events.send(line);
         }
+    }
+
+    /// What was told, as if it held what `now` has of the hosts not read by then: that was
+    /// there before, and is no news.
+    fn without_first_reads(&self, told: Told, now: &Listing) -> Listing {
+        let Told {
+            mut listing,
+            unread,
+        } = told;
+        let known: BTreeSet<String> = listing
+            .sessions
+            .iter()
+            .map(|s| s.session_id.clone())
+            .collect();
+        let first_read = now.sessions.iter().filter(|session| {
+            let held = &self.sessions[&session.session_id];
+            unread.contains(&held.host) && !known.contains(&session.session_id)
+        });
+        listing.sessions.extend(first_read.cloned());
+
+        for (key, host) in &self.hosts.hosts {
+            if host.loaded && !unread.contains(key) {
+                continue;
+            }
+            let was = listing.hosts.iter_mut();
+            for entry in was.filter(|h| Some(&h.label) == host.label.as_ref()) {
+                entry.connected = host.control.is_some();
+            }
+        }
+        listing
     }
 }
 

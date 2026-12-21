@@ -25,7 +25,6 @@ use tokio::net::UnixListener;
 use tokio::sync::{broadcast, watch};
 
 use crate::hypr::{self, Client, Event, Hypr};
-use crate::listing::Listing;
 use crate::model::{LOCAL, Session, Tree, class_block, workspace};
 use crate::rex::control::{Control, Lost, unless_lost};
 use crate::rex::event::Event as RexEvent;
@@ -65,8 +64,7 @@ struct Daemon {
     shown: BTreeSet<String>,
     /// The state as a JSON line, for the clients that follow it.
     state: watch::Sender<String>,
-    /// The state events were last told from.
-    told: Option<Listing>,
+    told: Option<state::Told>,
     /// Each event as a JSON line, for the clients that follow them.
     events: broadcast::Sender<String>,
     hook: Option<String>,
@@ -473,10 +471,12 @@ fn placed(client: &Client) -> Placed {
 
 #[cfg(test)]
 mod tests {
+    use super::ipc::{Rename, open};
     use super::ipc::{Request, send};
     use super::rig::{BLOCK, Rig, SESSION, TAB, one_session};
-    use crate::testing::{Answer, eventually, fake_rex, scratch, view};
-    use serde_json::json;
+    use crate::model::TERMINAL_CREATOR;
+    use crate::testing::{Answer, PATIENCE, eventually, fake_rex, scratch, view};
+    use serde_json::{Value, json};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
@@ -525,6 +525,58 @@ mod tests {
         let listing = listed.expect("a prompt answer").unwrap();
         assert!(listing.to_string().contains(SESSION), "{listing}");
         assert!(!rig.daemon.is_finished());
+    }
+
+    /// A host that is off when the daemon starts keeps no news back, and its sessions are no
+    /// news once it is on.
+    #[tokio::test]
+    async fn an_unread_host_silences_only_itself() {
+        // Both states come from renames: the label is the state to report.
+        let reported = |payload: &Value| {
+            json!({"type": "session_event", "payload": {
+                "session_id": SESSION, "event": {"type": "block_event", "payload": {
+                    "block_id": BLOCK, "creator_name": TERMINAL_CREATOR,
+                    "name": "program_status_changed", "payload": {"record": {
+                        "state": payload["label"], "updated_at": "2026-12-21T00:00:00Z",
+                    }},
+                }},
+            }})
+        };
+        let attic_dir = scratch("unread-attic");
+        let attic = format!("unix://{}", attic_dir.join("rex.sock").display());
+        let rig = Rig::start("unread-host", move |method, payload| match method {
+            "hosts.list" => Answer::Ok(json!({"hosts": [
+                {"id": "host:attic", "label": "attic", "endpoints": [attic]},
+            ]})),
+            "session.set_label" => Answer::Then(json!({}), vec![reported(payload)]),
+            _ => one_session(method, payload),
+        })
+        .await;
+        rig.until(|listing| listing.contains(SESSION)).await;
+        let (mut events, _open) = open(&Request::Events).await.unwrap();
+        let mut told_after = async |state: &str| {
+            let rename = Rename {
+                target: SESSION.into(),
+                label: state.into(),
+            };
+            send(&Request::Rename(rename)).await.unwrap();
+            let line = timeout(PATIENCE, events.next_line()).await;
+            let line = line.expect("an event").unwrap().unwrap();
+            serde_json::from_str::<Value>(&line).unwrap()
+        };
+
+        let told = told_after("blocked").await;
+        assert_eq!(told["level"], "needs_user", "{told}");
+
+        const ATTICS: &str = "session:00000000-0000-0000-0000-0000000000a0";
+        fake_rex(&attic_dir, |method, _| match method {
+            "session.attach_all" => Answer::Ok(json!({"sessions": [{"session_id": ATTICS}]})),
+            "session.view" => Answer::Ok(view(ATTICS, "window:attic", &["block:attic"])),
+            _ => Answer::Ok(json!({})),
+        });
+        rig.until(|listing| listing.contains(ATTICS)).await;
+        let told = told_after("working").await;
+        assert_eq!(told["level"], "working", "{told}");
     }
 
     /// Listing ports asks every pane, and one that never answers takes up the whole timeout.

@@ -96,8 +96,8 @@ another at each change.
   `tab_shown`, `notice`, `host_connected` and `host_disconnected`. The two `host_` events
   carry only `host`, which is `null` for the configured server.
 - A `notice` event comes when a tab's level changes, such as from `working` to `needs_user`.
-- Nothing is sent until every host has been read, so starting the daemon doesn't report
-  every existing session as new.
+- What a host has when the daemon first reads it isn't reported, nor is that it connected, so
+  starting the daemon doesn't report every existing session as new.
 
 For a script that should run on each event, set `hook` in `config.toml`. It runs through
 `sh -c`, with the event's JSON on stdin and the event's name in `$REXTILE_EVENT`:

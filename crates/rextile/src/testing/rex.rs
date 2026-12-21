@@ -35,6 +35,8 @@ pub enum Answer {
     Ok(Value),
     /// An error response with this code.
     Refuse(&'static str),
+    /// This response payload, and then these events.
+    Then(Value, Vec<Value>),
     /// No response, ever.
     Silence,
     /// The connection drops instead.
@@ -130,11 +132,17 @@ async fn connection(
             continue;
         };
         let id = &request["id"];
+        let mut events = Vec::new();
         let response = match handler(
             request["method"].as_str().unwrap_or(""),
             &request["payload"],
         ) {
             Answer::Ok(payload) => json!({"type": "response", "id": id, "payload": payload}),
+            Answer::Then(payload, then) => {
+                let envelope = |event| json!({"type": "event", "payload": event});
+                events = then.into_iter().map(envelope).collect();
+                json!({"type": "response", "id": id, "payload": payload})
+            }
             Answer::Silence => continue,
             Answer::HangUp => return,
             Answer::Refuse(code) => {
@@ -142,12 +150,11 @@ async fn connection(
                 json!({"type": "response", "id": id, "error": error})
             }
         };
-        if websocket
-            .send(Message::text(response.to_string()))
-            .await
-            .is_err()
-        {
-            return;
+        for message in std::iter::once(response).chain(events) {
+            let message = Message::text(message.to_string());
+            if websocket.send(message).await.is_err() {
+                return;
+            }
         }
     }
 }
