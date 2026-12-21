@@ -101,7 +101,7 @@ pub struct Notice {
 pub struct Overview {
     /// The shown tab; of several, the last one shown.
     pub current: Option<Current>,
-    /// The session a list offers tab actions for, by ID: the current tab's, else the last shown
+    /// The session a list offers changes to, by ID: the current tab's, else the last shown
     /// tab's, else the first.
     pub focused: Option<String>,
     pub counts: Counts,

@@ -544,23 +544,25 @@ mod tests {
     #[test]
     fn a_verb_lists_its_targets() {
         let (args, script) = walk(vec![
-            containing("Kill"),
-            containing("play"),
+            containing("Close tab"),
+            containing("logs"),
             containing(YES),
         ]);
-        assert_eq!(args, argv(&["kill", "session:play"]));
-        assert_eq!(script.prompts[1].0, "Kill session");
-        assert_eq!(script.prompts[1].1, ["work", "play @ attic"]);
+        assert_eq!(args, argv(&["close-tab", "window:2"]));
+        assert_eq!(script.prompts[1].0, "Close tab");
+        assert_eq!(script.prompts[1].1, ["editor · work", "logs · work"]);
     }
 
     #[test]
-    fn tab_verbs_list_the_focused_session_only() {
+    fn verbs_change_the_focused_session_only() {
         let targets = |verb| {
             walk(vec![containing(verb), dismissed()]).1.prompts[1]
                 .1
                 .clone()
         };
         assert_eq!(targets("New tab"), ["work"]);
+        assert_eq!(targets("Kill"), ["work"]);
+        assert_eq!(targets("Rename"), ["work", "editor · work", "logs · work"]);
         assert_eq!(targets("Close tab"), ["editor · work", "logs · work"]);
     }
 

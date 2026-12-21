@@ -77,8 +77,8 @@ another at each change.
 - `target` matches a row's `target`. An action with no target acts on nothing in particular,
   such as `new-session`.
 - `icon` is a Material Symbols name.
-- A list of every action, such as a launcher, shows only those with `listed`: a new tab, and
-  what changes a tab, only in the `focused` session. A menu on one row shows all of its own.
+- A list of every action, such as a launcher, shows only those with `listed`: what changes a
+  session or its tabs, only for the `focused` session. A menu on one row shows all of its own.
 - Listing actions asks every pane which ports it listens on, so the answer can take up to
   2 seconds. Fetch it when a menu opens, not on every state change.
 

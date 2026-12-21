@@ -29,8 +29,8 @@ pub struct Action {
     pub confirm: Option<String>,
     /// The `rextile` arguments. Typed input, when not empty, goes after them.
     pub command: Vec<String>,
-    /// Whether a list of every action, such as a launcher, offers it. Such a list offers a new
-    /// tab, and what changes a tab, only in the focused session.
+    /// Whether a list of every action, such as a launcher, offers it. Such a list offers what
+    /// changes a session or its tabs only for the focused session.
     pub listed: bool,
 }
 
@@ -203,14 +203,14 @@ fn on_session(session: &SessionEntry, focus: Focus) -> [Action; 3] {
     let id = &session.session_id;
     let name = session_name(session);
     [
-        Action::new("new-tab", "New tab", "add", args(["new-tab", id])).scoped(focus),
+        Action::new("new-tab", "New tab", "add", args(["new-tab", id])),
         rename(id, &session.label),
         Action {
             confirm: Some(format!("Kill “{}” and end its programs?", session.label)),
             ..Action::new("kill", "Kill session", "close", args(["kill", id]))
         },
     ]
-    .map(|action| action.on(id, name.clone()))
+    .map(|action| action.on(id, name.clone()).scoped(focus))
 }
 
 fn on_tab(session: &SessionEntry, tab: &TabEntry, focus: Focus) -> [Action; 3] {
@@ -311,6 +311,16 @@ mod tests {
     /// Input as a person might type it.
     const TYPED: &str = "build server";
     const ENDING: [&str; 3] = ["kill", "close-tab", "remove-host"];
+    /// What changes a session or its tabs.
+    const CHANGING: [&str; 7] = [
+        "new-tab",
+        "rename",
+        "kill",
+        "close-tab",
+        "move-left",
+        "move-right",
+        "move-to",
+    ];
 
     fn listing(sessions: Vec<SessionEntry>) -> Listing {
         let hosts = vec![HostEntry {
@@ -440,7 +450,7 @@ mod tests {
     }
 
     #[hegel::test]
-    fn lists_offer_tab_actions_for_the_focused_session_only(tc: hegel::TestCase) {
+    fn lists_change_the_focused_session_only(tc: hegel::TestCase) {
         let listing = draw_listing(&tc);
         let focused = listing.overview.focused.clone();
         let tabs: Vec<(&String, &String)> = listing
@@ -457,11 +467,7 @@ mod tests {
                 None => target,
             };
             let in_focus = session.is_some() && session == focused.as_ref();
-            let scoped = match action.id.as_str() {
-                "new-tab" | "close-tab" | "move-left" | "move-right" | "move-to" => true,
-                "rename" => on_tab.is_some(),
-                _ => false,
-            };
+            let scoped = CHANGING.contains(&action.id.as_str());
             assert_eq!(action.listed, !scoped || in_focus, "{action:?}");
         }
     }
