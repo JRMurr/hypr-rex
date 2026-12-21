@@ -1,6 +1,9 @@
-//! Every Hyprland call: the command socket, the event socket and the Lua dispatchers.
+//! Hyprland: its command and event sockets, its dispatchers and its Lua layout. What the rest of
+//! rextile calls a tab's workspace is a special one here, and the names say so only here.
 //!
 //! Targets Hyprland 0.57, where `dispatch` takes Lua dispatcher expressions only.
+
+mod layout;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -11,6 +14,8 @@ use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::net::unix::OwnedReadHalf;
+
+use crate::model::{Intent, Tree};
 
 const COMMAND_SOCKET: &str = ".socket.sock";
 const EVENT_SOCKET: &str = ".socket2.sock";
@@ -27,17 +32,26 @@ pub struct Hypr {
     dir: PathBuf,
 }
 
-/// A window, as `clients` lists it.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct Client {
+/// A window on the screen or in a tab.
+#[derive(Clone, Debug)]
+pub struct Placed {
     pub address: String,
     pub class: String,
-    pub workspace: WorkspaceRef,
+    /// The hidden workspace it sits in, by name; `None` on one the user sees as usual.
+    pub hidden: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct WorkspaceRef {
-    pub name: String,
+/// A window, as `clients` lists it.
+#[derive(Deserialize)]
+struct Client {
+    address: String,
+    class: String,
+    workspace: WorkspaceRef,
+}
+
+#[derive(Debug, Deserialize)]
+struct WorkspaceRef {
+    name: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -64,11 +78,11 @@ pub enum Event {
     WindowFocused {
         class: String,
     },
-    /// A special workspace was shown, by name without `special:`; `None` when one was hidden.
-    SpecialShown(Option<String>),
-    /// `hl.dsp.event`'s data, as sent.
-    Custom(String),
-    /// The config was read again, which drops what `eval` loaded.
+    /// A hidden workspace was shown, by name; `None` when one was hidden.
+    TabShown(Option<String>),
+    /// The user moved, swapped or resized windows of a tab.
+    Arranged(Intent),
+    /// The config was read again, which drops what [`Hypr::install`] loaded.
     ConfigReloaded,
     Other,
 }
@@ -120,7 +134,7 @@ impl Hypr {
         Ok(answer)
     }
 
-    pub async fn dispatch(&self, dispatcher: &str) -> Result<()> {
+    async fn dispatch(&self, dispatcher: &str) -> Result<()> {
         let answer = self.request(&format!("/dispatch {dispatcher}")).await?;
         if answer.trim() != OK {
             bail!("dispatch {dispatcher}: {}", answer.trim());
@@ -129,7 +143,7 @@ impl Hypr {
     }
 
     /// Run Lua in Hyprland's config state.
-    pub async fn eval(&self, code: &str) -> Result<()> {
+    async fn eval(&self, code: &str) -> Result<()> {
         let answer = self.request(&format!("/eval {code}")).await?;
         if answer.trim() != OK {
             bail!("eval {code}: {}", answer.trim());
@@ -137,13 +151,62 @@ impl Hypr {
         Ok(())
     }
 
-    pub async fn clients(&self) -> Result<Vec<Client>> {
+    /// Load the layout that [`Self::arrange`] feeds, which knows no tab yet.
+    pub async fn install(&self) -> Result<()> {
+        self.eval(&layout::install()?)
+            .await
+            .context("loading the Lua layout; Hyprland 0.57 with a Lua config is needed")?;
+        eprintln!("rextile: loaded the Lua layout");
+        Ok(())
+    }
+
+    /// Lay a tab's windows out as its tree has them; without a tree, forget the tab.
+    pub async fn arrange(&self, tab: &str, tree: Option<&Tree>) -> Result<()> {
+        self.eval(&layout::set(&special(tab), tree)).await
+    }
+
+    /// Run `command` through the shell, as a key binding would.
+    pub async fn run(&self, command: &str) -> Result<()> {
+        self.dispatch(&exec(command)).await
+    }
+
+    /// Run `command` through the shell, its window in `tab`, without moving focus.
+    pub async fn spawn(&self, command: &str, tab: &str) -> Result<()> {
+        self.dispatch(&exec_silent(command, tab)).await
+    }
+
+    /// Show a hidden tab on the focused monitor.
+    pub async fn show(&self, tab: &str) -> Result<()> {
+        self.dispatch(&toggle_special(tab)).await
+    }
+
+    /// Hide the tab shown on the focused monitor.
+    pub async fn hide(&self, tab: &str) -> Result<()> {
+        self.dispatch(&toggle_special(tab)).await
+    }
+
+    /// Move a window to a tab, without moving focus.
+    pub async fn move_to(&self, address: &str, tab: &str) -> Result<()> {
+        self.dispatch(&move_silent(address, tab)).await
+    }
+
+    pub async fn close(&self, address: &str) -> Result<()> {
+        self.dispatch(&close(address)).await
+    }
+
+    pub async fn windows(&self) -> Result<Vec<Placed>> {
         let answer = self.request("j/clients").await?;
-        serde_json::from_str(&answer).context("reading clients")
+        let clients: Vec<Client> = serde_json::from_str(&answer).context("reading clients")?;
+        let placed = clients.into_iter().map(|client| Placed {
+            address: client.address,
+            class: client.class,
+            hidden: special_name(&client.workspace.name),
+        });
+        Ok(placed.collect())
     }
 
     /// The focused window's class; `None` without a focused window.
-    pub async fn active_class(&self) -> Result<Option<String>> {
+    pub async fn focused(&self) -> Result<Option<String>> {
         #[derive(Deserialize)]
         struct Active {
             class: Option<String>,
@@ -154,14 +217,14 @@ impl Hypr {
         Ok(active.class)
     }
 
-    /// The special workspace shown on the focused monitor, by name without `special:`.
-    pub async fn shown_special(&self) -> Result<Option<String>> {
+    /// The tab shown on the focused monitor.
+    pub async fn focused_tab(&self) -> Result<Option<String>> {
         let focused = self.monitors().await?.into_iter().find(|m| m.focused);
         Ok(focused.and_then(|m| special_name(&m.special.name)))
     }
 
-    /// The special workspaces shown on any monitor, by name without `special:`.
-    pub async fn shown_specials(&self) -> Result<BTreeSet<String>> {
+    /// The tabs shown on any monitor.
+    pub async fn shown_tabs(&self) -> Result<BTreeSet<String>> {
         let monitors = self.monitors().await?;
         Ok(monitors
             .iter()
@@ -227,8 +290,8 @@ impl Event {
                 address: address(&field()),
             },
             "activewindow" => Event::WindowFocused { class: field() },
-            "activespecial" => Event::SpecialShown(special_name(&field())),
-            "custom" => Event::Custom(args.to_string()),
+            "activespecial" => Event::TabShown(special_name(&field())),
+            "custom" => layout::parse(args).map_or(Event::Other, Event::Arranged),
             "configreloaded" => Event::ConfigReloaded,
             _ => Event::Other,
         }
@@ -246,7 +309,7 @@ fn address(raw: &str) -> String {
     format!("0x{raw}")
 }
 
-pub fn special_name(workspace: &str) -> Option<String> {
+fn special_name(workspace: &str) -> Option<String> {
     workspace
         .strip_prefix(SPECIAL_PREFIX)
         .filter(|name| !name.is_empty())
@@ -254,17 +317,15 @@ pub fn special_name(workspace: &str) -> Option<String> {
 }
 
 /// The workspace name `clients` reports for a special workspace.
-pub fn special(name: &str) -> String {
+fn special(name: &str) -> String {
     format!("{SPECIAL_PREFIX}{name}")
 }
 
-/// Run `command` through the shell, as a key binding would.
-pub fn exec(command: &str) -> String {
+fn exec(command: &str) -> String {
     format!("hl.dsp.exec_cmd({})", lua_string(command))
 }
 
-/// Run `command` through the shell in a hidden special workspace, without moving focus.
-pub fn exec_silent(command: &str, workspace: &str) -> String {
+fn exec_silent(command: &str, workspace: &str) -> String {
     let rule = lua_string(&format!("{} silent", special(workspace)));
     format!(
         "hl.dsp.exec_cmd({}, {{ workspace = {rule} }})",
@@ -272,15 +333,15 @@ pub fn exec_silent(command: &str, workspace: &str) -> String {
     )
 }
 
-pub fn toggle_special(name: &str) -> String {
+fn toggle_special(name: &str) -> String {
     format!("hl.dsp.workspace.toggle_special({})", lua_string(name))
 }
 
-pub fn close(address: &str) -> String {
+fn close(address: &str) -> String {
     format!("hl.dsp.window.close({{ window = {} }})", window(address))
 }
 
-pub fn move_silent(address: &str, workspace: &str) -> String {
+fn move_silent(address: &str, workspace: &str) -> String {
     let workspace = lua_string(&special(workspace));
     format!(
         "hl.dsp.window.move({{ workspace = {workspace}, follow = false, window = {} }})",
@@ -293,7 +354,7 @@ fn window(address: &str) -> String {
 }
 
 /// A Lua string literal that reads back as `text`.
-pub fn lua_string(text: &str) -> String {
+fn lua_string(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     out.push('"');
     for c in text.chars() {
@@ -376,21 +437,25 @@ mod tests {
     fn parses_special_shown_and_hidden() {
         assert_eq!(
             Event::parse("activespecial>>special:rexA,WAYLAND-1"),
-            Event::SpecialShown(Some("rexA".into()))
+            Event::TabShown(Some("rexA".into()))
         );
         assert_eq!(
             Event::parse("activespecial>>,WAYLAND-1"),
-            Event::SpecialShown(None)
+            Event::TabShown(None)
         );
     }
 
-    /// As the probe VM saw them, commas and `>>` in the data kept.
+    /// As the probe VM saw them.
     #[test]
     fn parses_custom_events_and_reloads() {
         assert_eq!(
-            Event::parse("custom>>rextile>>pong B,C"),
-            Event::Custom("rextile>>pong B,C".into())
+            Event::parse("custom>>rextile>>swap dev.rextile.ba dev.rextile.bb"),
+            Event::Arranged(Intent::Swap {
+                block: "block:a".into(),
+                other: "block:b".into(),
+            })
         );
+        assert_eq!(Event::parse("custom>>rextile>>pong B,C"), Event::Other);
         assert_eq!(Event::parse("configreloaded>>"), Event::ConfigReloaded);
     }
 

@@ -17,7 +17,7 @@ use super::forwards::{Forwards, Route, Until};
 use super::ipc::{self, ListedPort, Listener};
 use super::kind;
 use super::launch::quote;
-use crate::hypr::{self, Hypr};
+use crate::hypr::Hypr;
 use crate::listing::ForwardEntry;
 use crate::model::LOCAL;
 use crate::rex::control::{Block, Control};
@@ -307,7 +307,7 @@ impl Opening {
     async fn show(&self, target: &str) -> Result<()> {
         ensure!(!target.starts_with('-'), "not a link: {target}");
         let command = format!("xdg-open {}", quote(target));
-        self.hypr.dispatch(&hypr::exec(&command)).await
+        self.hypr.run(&command).await
     }
 }
 

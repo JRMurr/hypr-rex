@@ -14,7 +14,6 @@ use super::Daemon;
 use super::arrange::{AFTER, BEFORE, direction_name};
 use super::ipc::{MoveTab, NewSession, Rename, Reply, Request, Side};
 use crate::actions;
-use crate::hypr;
 use crate::listing::SessionEntry;
 use crate::model::{Direction, LOCAL, class_block, workspace};
 
@@ -198,7 +197,7 @@ impl Daemon {
     }
 
     async fn apply(&mut self, target: String, visibility: Visibility) -> Result<Value> {
-        let shown = self.hypr.shown_special().await?;
+        let shown = self.hypr.focused_tab().await?;
         let visible = shown.as_deref() == Some(target.as_str());
 
         let show = match visibility {
@@ -208,8 +207,10 @@ impl Daemon {
         };
         // Before its windows open: Hyprland gives the focus back to the tab on screen when they
         // were started, which would show that one again.
-        if show != visible {
-            self.hypr.dispatch(&hypr::toggle_special(&target)).await?;
+        match (visible, show) {
+            (false, true) => self.hypr.show(&target).await?,
+            (true, false) => self.hypr.hide(&target).await?,
+            _ => {}
         }
         if show {
             self.last.set(&target);
@@ -395,9 +396,7 @@ impl Daemon {
             .address
             .clone();
 
-        self.hypr
-            .dispatch(&hypr::move_silent(&address, &home))
-            .await?;
+        self.hypr.move_to(&address, &home).await?;
         self.apply(home, Visibility::Shown).await
     }
 
@@ -442,11 +441,7 @@ impl Daemon {
 
     /// The focused window's block, and the session holding it.
     async fn focused_block(&self) -> Result<(String, String)> {
-        let class = self
-            .hypr
-            .active_class()
-            .await?
-            .context("no focused window")?;
+        let class = self.hypr.focused().await?.context("no focused window")?;
         let block = class_block(&class).context("the focused window isn't a Rex pane")?;
         let (session, _) = self
             .sessions

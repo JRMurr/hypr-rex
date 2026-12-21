@@ -3,19 +3,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::hypr::Placed;
 use crate::model::{Session, class_block, workspace};
 
 /// Workspaces this client names start with it; see [`workspace`].
 const WORKSPACE_PREFIX: &str = "rex-";
-
-/// A window, as the planner sees it.
-#[derive(Clone, Debug)]
-pub struct Placed {
-    pub address: String,
-    pub class: String,
-    /// The hidden workspace it sits in, by name; `None` on one the user sees as usual.
-    pub hidden: Option<String>,
-}
 
 /// Whether every host's sessions have been read since the daemon started.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -135,7 +127,6 @@ mod tests {
     use hegel::generators as gs;
 
     use super::*;
-    use crate::hypr::special;
     use crate::model::{Window, block_class};
 
     const SESSION: &str = "session:00000000-0000-0000-0000-00000000000a";
@@ -171,17 +162,17 @@ mod tests {
         workspace(SESSION, tab)
     }
 
-    /// On `workspace`, by Hyprland's name for it.
-    fn client(address: &str, class: &str, workspace: &str) -> Placed {
+    /// In the `hidden` workspace, or on one the user sees.
+    fn client(address: &str, class: &str, hidden: Option<&str>) -> Placed {
         Placed {
             address: address.into(),
             class: class.into(),
-            hidden: workspace.strip_prefix("special:").map(str::to_string),
+            hidden: hidden.map(str::to_string),
         }
     }
 
     fn pane_window(address: &str, n: usize, tab: &str) -> Placed {
-        client(address, &block_class(&block(n)), &special(&ws(tab)))
+        client(address, &block_class(&block(n)), Some(&ws(tab)))
     }
 
     fn run(
@@ -256,7 +247,7 @@ mod tests {
         let clients = [
             pane_window("0x1", 1, TAB_1),
             pane_window("0x9", 9, TAB_1),
-            client("0xf", "firefox", "1"),
+            client("0xf", "firefox", None),
         ];
         let actions = run(&[session(&[(TAB_1, &[1])])], &clients, &[ws(TAB_1)], &[]);
         assert_eq!(
@@ -308,7 +299,7 @@ mod tests {
 
     #[test]
     fn leaves_a_window_the_user_moved_out() {
-        let clients = [client("0x1", &block_class(&block(1)), "3")];
+        let clients = [client("0x1", &block_class(&block(1)), None)];
         let actions = run(&[session(&[(TAB_1, &[1])])], &clients, &[ws(TAB_1)], &[]);
         assert_eq!(actions, []);
     }
@@ -317,8 +308,8 @@ mod tests {
     fn adopts_workspaces_holding_our_windows() {
         let clients = [
             pane_window("0x1", 1, TAB_1),
-            client("0xf", "firefox", "special:scratch"),
-            client("0x2", "x", "special:rex-a-b"),
+            client("0xf", "firefox", Some("scratch")),
+            client("0x2", "x", Some("rex-a-b")),
         ];
         assert_eq!(adopted(&clients), BTreeSet::from([ws(TAB_1)]));
     }
@@ -343,10 +334,10 @@ mod tests {
         let session = session(&layout);
 
         let workspaces = vec![
-            special(&ws(TAB_1)),
-            special(&ws(TAB_2)),
-            "special:rex-0-0".into(),
-            "1".into(),
+            Some(ws(TAB_1)),
+            Some(ws(TAB_2)),
+            Some("rex-0-0".into()),
+            None,
         ];
         let count = tc.draw(gs::integers::<usize>().max_value(8));
         let clients = (0..count)
@@ -356,7 +347,7 @@ mod tests {
                     n => block_class(&block(n)),
                 };
                 let workspace = tc.draw(gs::sampled_from(workspaces.clone()));
-                client(&format!("0x{i}"), &class, &workspace)
+                client(&format!("0x{i}"), &class, workspace.as_deref())
             })
             .collect();
 
@@ -388,7 +379,7 @@ mod tests {
                 Action::Spawn(pane) => clients.push(client(
                     &format!("0xnew{i}"),
                     &block_class(&pane.block),
-                    &special(&pane.workspace),
+                    Some(&pane.workspace),
                 )),
                 Action::Close { address } => clients.retain(|c| c.address != address),
                 Action::Move { address, workspace } => {

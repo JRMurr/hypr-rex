@@ -1,5 +1,5 @@
-//! The daemon: keeps one Ghostty window per placed Rex terminal block, places them with a Lua
-//! layout, and serves the CLI.
+//! The daemon: keeps one Ghostty window per placed Rex terminal block, places them as Rex lays
+//! them out, and serves the CLI.
 
 mod arrange;
 mod forwards;
@@ -25,17 +25,16 @@ use serde_json::Value;
 use tokio::net::UnixListener;
 use tokio::sync::{broadcast, watch};
 
-use crate::hypr::{self, Client, Event, Hypr};
+use crate::hypr::{Event, Hypr, Placed};
 use crate::model::{LOCAL, Session, Tree, class_block, workspace};
 use crate::rex::control::{Control, Lost, unless_lost};
 use crate::rex::event::Event as RexEvent;
 use crate::status::{Report, Reports, Sight};
-use arrange::Intent;
 use forwards::Forwards;
 use hosts::{Hosts, Listed};
 use last::Last;
 pub use launch::Launcher;
-use plan::{Action, Known, Pane, Placed, World, adopted, plan};
+use plan::{Action, Known, Pane, World, adopted, plan};
 use reader::{News, Read, Up};
 use sessions::Sessions;
 
@@ -74,8 +73,8 @@ struct Daemon {
     last: Last,
     /// The host of each block closed and not brought back, the newest last.
     closed: Vec<String>,
-    /// What the Lua layout was last told for each workspace, by Hyprland name.
-    pushed: BTreeMap<String, String>,
+    /// The tree Hyprland was last given for each tab, by workspace.
+    pushed: BTreeMap<String, Tree>,
 }
 
 /// Run against the Rex server at `endpoint`, and the hosts in its `hosts.list`.
@@ -319,7 +318,7 @@ impl Daemon {
 
     /// Read which tabs are on screen; what finished in them has been seen.
     async fn look(&mut self) -> Result<()> {
-        self.shown = self.hypr.shown_specials().await?;
+        self.shown = self.hypr.shown_tabs().await?;
         for block in self.shown_blocks() {
             if let Some(reports) = self.reports.get_mut(&block) {
                 reports.unseen_done = false;
@@ -340,14 +339,12 @@ impl Daemon {
         match event {
             Event::WindowOpened { .. } | Event::WindowClosed { .. } | Event::WindowMoved { .. } => {
             }
-            Event::Custom(data) => {
-                if let Some(intent) = Intent::parse(&data) {
-                    self.relay(intent).await;
-                }
+            Event::Arranged(intent) => {
+                self.relay(intent).await;
                 return Ok(());
             }
             Event::ConfigReloaded => self.install().await?,
-            Event::SpecialShown(name) => {
+            Event::TabShown(name) => {
                 self.look().await?;
                 // A tab shown some other way, such as by hand, gets its windows too.
                 if let Some(name) = name.filter(|n| self.sessions.at(n).is_some()) {
@@ -363,7 +360,7 @@ impl Daemon {
     /// Read Hyprland's windows and bring them in line with Rex. A host that is away is taken to
     /// hold what it last said.
     async fn sync(&mut self) -> Result<()> {
-        self.windows = self.hypr.clients().await?.iter().map(placed).collect();
+        self.windows = self.hypr.windows().await?;
         self.opened.extend(adopted(&self.windows));
 
         let open: BTreeSet<_> = self
@@ -398,6 +395,39 @@ impl Daemon {
         Ok(())
     }
 
+    async fn install(&mut self) -> Result<()> {
+        self.hypr.install().await?;
+        self.pushed.clear();
+        Ok(())
+    }
+
+    /// Give Hyprland each tab's tree, where it changed.
+    async fn push(&mut self) {
+        let wanted = self.trees();
+        let gone: Vec<String> = self
+            .pushed
+            .keys()
+            .filter(|tab| !wanted.contains_key(*tab))
+            .cloned()
+            .collect();
+
+        for tab in gone {
+            match self.hypr.arrange(&tab, None).await {
+                Ok(()) => drop(self.pushed.remove(&tab)),
+                Err(err) => eprintln!("rextile: {err:#}"),
+            }
+        }
+        for (tab, tree) in wanted {
+            if self.pushed.get(&tab) == Some(&tree) {
+                continue;
+            }
+            match self.hypr.arrange(&tab, Some(&tree)).await {
+                Ok(()) => drop(self.pushed.insert(tab, tree)),
+                Err(err) => eprintln!("rextile: {err:#}"),
+            }
+        }
+    }
+
     /// Each tab's split tree, by workspace.
     fn trees(&self) -> BTreeMap<String, Tree> {
         self.sessions
@@ -409,12 +439,8 @@ impl Daemon {
     async fn act(&mut self, action: Action) -> Result<()> {
         match action {
             Action::Spawn(pane) => self.launch(pane).await?,
-            Action::Close { address } => self.hypr.dispatch(&hypr::close(&address)).await?,
-            Action::Move { address, workspace } => {
-                self.hypr
-                    .dispatch(&hypr::move_silent(&address, &workspace))
-                    .await?
-            }
+            Action::Close { address } => self.hypr.close(&address).await?,
+            Action::Move { address, workspace } => self.hypr.move_to(&address, &workspace).await?,
         }
         Ok(())
     }
@@ -428,9 +454,7 @@ impl Daemon {
             .map(|h| h.endpoints.clone())
             .unwrap_or_default();
         let command = self.launcher.command(&pane, &endpoints);
-        self.hypr
-            .dispatch(&hypr::exec_silent(&command, &pane.workspace))
-            .await?;
+        self.hypr.spawn(&command, &pane.workspace).await?;
         let spawn = Spawn {
             at: Instant::now(),
             command,
@@ -464,14 +488,6 @@ impl Daemon {
 fn logged(handled: Result<()>) {
     if let Err(err) = unless_lost(handled) {
         eprintln!("rextile: {err:#}");
-    }
-}
-
-fn placed(client: &Client) -> Placed {
-    Placed {
-        address: client.address.clone(),
-        class: client.class.clone(),
-        hidden: hypr::special_name(&client.workspace.name),
     }
 }
 

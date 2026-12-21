@@ -1,4 +1,4 @@
-//! Rex sessions as the daemon sees them, and the names that tie them to Hyprland.
+//! Rex sessions as the daemon sees them, and the names that tie them to their windows.
 
 use std::collections::BTreeMap;
 
@@ -30,7 +30,7 @@ pub struct Session {
     pub relayed: BTreeMap<String, String>,
 }
 
-/// One Rex window, a tab: one special workspace.
+/// One Rex window, a tab: one hidden workspace.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Window {
     pub id: String,
@@ -67,6 +67,47 @@ pub enum Direction {
     Horizontal,
     /// Stacked.
     Vertical,
+}
+
+/// Which part of a split a moved block takes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Half {
+    Before,
+    After,
+}
+
+/// A change the user made to the windows, for Rex to apply.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Intent {
+    Swap {
+        block: String,
+        other: String,
+    },
+    /// Set the ratio of the innermost `direction` split between `before` and `after`.
+    Resize {
+        direction: Direction,
+        before: String,
+        after: String,
+        ratio: f64,
+    },
+    /// Put `block` in a new split beside `anchor`.
+    Move {
+        block: String,
+        anchor: String,
+        direction: Direction,
+        half: Half,
+    },
+}
+
+impl Intent {
+    /// The blocks it names.
+    pub fn blocks(&self) -> Vec<&str> {
+        match self {
+            Intent::Swap { block, other } => vec![block, other],
+            Intent::Resize { before, after, .. } => vec![before, after],
+            Intent::Move { block, anchor, .. } => vec![block, anchor],
+        }
+    }
 }
 
 impl Tree {
@@ -205,7 +246,7 @@ impl Labels {
     }
 }
 
-/// Hyprland's special workspace for a Rex window: `rex-<session>-<window>`, from the random tail
+/// The workspace for a Rex window: `rex-<session>-<window>`, from the random tail
 /// of each ID, so it stays the same when either is renamed.
 pub fn workspace(session: &str, window: &str) -> String {
     format!("rex-{}-{}", tail(session), tail(window))
