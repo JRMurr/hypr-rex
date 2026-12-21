@@ -3,9 +3,13 @@
 mod rex;
 mod wm;
 
+use anyhow::Result;
+use futures_util::FutureExt;
 use serde_json::{Value, json};
+use tokio::io::{AsyncWriteExt, DuplexStream};
 
 use crate::model::{Direction, Split, TERMINAL_CREATOR, Tree};
+use crate::wm::{Event, Events};
 pub use rex::{Answer, PATIENCE, fake_rex, scratch};
 pub use wm::FakeWm;
 
@@ -34,6 +38,47 @@ pub fn view(session: &str, window: &str, blocks: &[&str]) -> Value {
             "label": "tab",
             "layers": [{"kind": "tiled", "layout": layout, "blocks": block_info}],
         }],
+    })
+}
+
+/// Cut `raw` in parts, anywhere.
+pub fn draw_parts(tc: &hegel::TestCase, mut raw: &[u8]) -> Vec<Vec<u8>> {
+    use hegel::generators::integers;
+
+    let mut parts = Vec::new();
+    while !raw.is_empty() {
+        let size = integers::<usize>().min_value(1).max_value(raw.len());
+        let (part, rest) = raw.split_at(tc.draw(size));
+        parts.push(part.to_vec());
+        raw = rest;
+    }
+    parts
+}
+
+/// The events `open` reads from a socket that gets `parts` one by one. Whoever waits for the next
+/// event gives up after each part, and asks again.
+pub fn read_parts<E: Events>(
+    parts: Vec<Vec<u8>>,
+    open: impl FnOnce(DuplexStream) -> E,
+) -> Result<Vec<Event>> {
+    let size = parts.iter().map(Vec::len).sum::<usize>().max(1);
+    let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+    runtime.block_on(async {
+        let (mut to, from) = tokio::io::duplex(size);
+        let mut events = open(from);
+        let mut read = Vec::new();
+        for part in parts {
+            to.write_all(&part).await?;
+            while let Some(event) = events.next().now_or_never() {
+                read.extend(event?);
+            }
+        }
+
+        drop(to);
+        while let Some(event) = events.next().await? {
+            read.push(event);
+        }
+        Ok(read)
     })
 }
 

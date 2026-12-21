@@ -15,13 +15,13 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use tokio::io::{AsyncRead, BufReader};
+use tokio::io::AsyncRead;
 use tokio::net::UnixStream;
 
 use crate::model::{Tree, is_workspace};
 use crate::wm::{self, Event, Placed, Rearranged, Wm, answers, newest};
 use layout::{Held, Size};
-use wire::Kind;
+use wire::{Kind, Reader};
 
 /// Sway's socket in the runtime directory is `sway-ipc.<uid>.<pid>.sock`.
 const SOCKET_PREFIX: &str = "sway-ipc.";
@@ -182,7 +182,8 @@ impl Sway {
     async fn ask<T: DeserializeOwned>(&self, kind: Kind, payload: &str) -> Result<T> {
         let mut socket = self.connect().await?;
         wire::write(&mut socket, kind, payload).await?;
-        let answer = wire::read(&mut socket)
+        let answer = Reader::new(socket)
+            .next()
             .await?
             .context("sway closed the connection")?;
         ensure!(answer.kind == kind as u32, "sway answered something else");
@@ -404,12 +405,14 @@ impl Wm for Sway {
         let mut socket = self.connect().await?;
         let wanted = json!(EVENTS).to_string();
         wire::write(&mut socket, Kind::Subscribe, &wanted).await?;
-        let answer = wire::read(&mut socket)
+        let mut messages = Reader::new(socket);
+        let answer = messages
+            .next()
             .await?
             .context("sway closed the connection")?;
         let outcome: Outcome = serde_json::from_str(&answer.payload)?;
         ensure!(outcome.success, "sway sends no events");
-        Ok(Box::new(Events(BufReader::new(socket))))
+        Ok(Box::new(Events(messages)))
     }
 }
 
@@ -474,12 +477,12 @@ fn shown(workspaces: Vec<Workspace>) -> BTreeSet<String> {
         .collect()
 }
 
-pub struct Events<R = UnixStream>(BufReader<R>);
+pub struct Events<R = UnixStream>(Reader<R>);
 
 #[async_trait]
 impl<R: AsyncRead + Send + Unpin> wm::Events for Events<R> {
     async fn next(&mut self) -> Result<Option<Event>> {
-        let Some(message) = wire::read(&mut self.0).await? else {
+        let Some(message) = self.0.next().await? else {
             return Ok(None);
         };
         Ok(Some(event(message.kind, &message.payload)))

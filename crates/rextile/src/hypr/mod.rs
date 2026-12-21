@@ -219,11 +219,18 @@ impl Wm for Hypr {
     }
 }
 
-pub struct Events<R = OwnedReadHalf>(BufReader<R>);
+pub struct Events<R = OwnedReadHalf> {
+    from: BufReader<R>,
+    /// The line being read. It may have come in part when a wait for the next event is dropped.
+    line: Vec<u8>,
+}
 
 impl<R: AsyncRead + Unpin> Events<R> {
     pub fn new(read: R) -> Self {
-        Self(BufReader::new(read))
+        Self {
+            from: BufReader::new(read),
+            line: Vec::new(),
+        }
     }
 }
 
@@ -232,10 +239,11 @@ impl<R: AsyncRead + Send + Unpin> wm::Events for Events<R> {
     /// Hyprland cuts long event data at a byte count, which can split a character: what is cut
     /// reads as U+FFFD.
     async fn next(&mut self) -> Result<Option<Event>> {
-        let mut line = Vec::new();
-        if self.0.read_until(b'\n', &mut line).await? == 0 {
+        self.from.read_until(b'\n', &mut self.line).await?;
+        if self.line.is_empty() {
             return Ok(None);
         }
+        let line = std::mem::take(&mut self.line);
         let line = String::from_utf8_lossy(&line);
         Ok(Some(parse(line.trim_end_matches('\n'))))
     }
@@ -360,7 +368,7 @@ fn lua_string(text: &str) -> String {
 mod tests {
     use super::*;
     use crate::model::Intent;
-    use crate::testing::scratch;
+    use crate::testing::{draw_parts, read_parts, scratch};
     use crate::wm::Events as _;
 
     #[test]
@@ -527,6 +535,23 @@ mod tests {
             read
         });
         assert_eq!(read, titles.len());
+    }
+
+    /// The daemon waits for much else, and drops the wait for an event whenever that comes first.
+    #[hegel::test]
+    fn reads_events_that_arrive_in_parts(tc: hegel::TestCase) {
+        use hegel::generators::{integers, vecs};
+
+        let windows: Vec<u32> = tc.draw(vecs(integers()).max_size(5));
+        let lines = windows
+            .iter()
+            .map(|n| format!("activewindow>>dev.rextile.b{n},é"));
+        let lines: Vec<String> = lines.collect();
+        let raw: String = lines.iter().map(|line| format!("{line}\n")).collect();
+
+        let parts = draw_parts(&tc, raw.as_bytes());
+        let sent: Vec<Event> = lines.iter().map(|line| parse(line)).collect();
+        assert_eq!(read_parts(parts, Events::new).unwrap(), sent);
     }
 
     /// Lua reads the literal back as the original text.

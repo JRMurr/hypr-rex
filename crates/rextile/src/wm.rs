@@ -121,7 +121,7 @@ pub trait Wm: Send + Sync {
 
 #[async_trait]
 pub trait Events: Send {
-    /// The next event; `None` once the window manager is gone.
+    /// The next event; `None` once the window manager is gone. A dropped wait loses no event.
     async fn next(&mut self) -> Result<Option<Event>>;
 }
 

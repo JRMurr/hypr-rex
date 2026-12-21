@@ -1,7 +1,7 @@
 use super::*;
 use crate::changes::{changes, tests::follow};
 use crate::model::{Direction, block_class, class_block};
-use crate::testing::{PATIENCE, draw_tree, scratch};
+use crate::testing::{PATIENCE, draw_parts, draw_tree, read_parts, scratch};
 
 const TREE: &str = include_str!("../../../../docs/fixtures/sway-tree.json");
 const WORKSPACES: &str = include_str!("../../../../docs/fixtures/sway-workspaces.json");
@@ -109,6 +109,34 @@ fn reads_events() {
         ]
     );
     assert_eq!(event(wire::WINDOW_EVENT, "garbage"), Event::Other);
+}
+
+/// The daemon waits for much else, and drops the wait for an event whenever that comes first.
+#[hegel::test]
+fn reads_events_that_arrive_in_parts(tc: hegel::TestCase) {
+    use hegel::generators::{integers, vecs};
+
+    let windows: Vec<u32> = tc.draw(vecs(integers()).max_size(5));
+    let payloads: Vec<String> = windows
+        .iter()
+        .map(|n| {
+            let app = format!("dev.rextile.b{n}");
+            let window = json!({"id": n, "type": "con", "name": "é", "pid": 1, "app_id": app});
+            json!({"change": "focus", "container": window}).to_string()
+        })
+        .collect();
+    let raw: Vec<u8> = payloads
+        .iter()
+        .flat_map(|payload| wire::encode(wire::WINDOW_EVENT, payload).unwrap())
+        .collect();
+
+    let parts = draw_parts(&tc, &raw);
+    let sent = payloads.iter().map(|p| event(wire::WINDOW_EVENT, p));
+    let sent: Vec<Event> = sent.collect();
+    assert_eq!(
+        read_parts(parts, |from| Events(Reader::new(from))).unwrap(),
+        sent
+    );
 }
 
 /// The sway whose socket answers; one left behind by a crash doesn't.
