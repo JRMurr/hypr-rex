@@ -108,6 +108,29 @@ async fn a_pane_without_its_snapshot_stops_on_terminate() {
     stops_on("terminate", Signal::TERM).await;
 }
 
+/// A live pane whose window was killed, which took its terminal, stops when told to.
+#[tokio::test]
+async fn a_pane_without_its_terminal_stops_on_terminate() {
+    const SHOWN: &str = "the program's output";
+
+    let dir = scratch("no-terminal");
+    let endpoint = fake_rex_streaming(&dir, answer, |_| {
+        let mut shown = SHELL.to_vec();
+        shown.extend_from_slice(SHOWN.as_bytes());
+        Play::Hold(shown)
+    });
+    let (mut child, screen) = pane(&dir, &endpoint);
+    shows(screen, SHOWN).await;
+
+    // Given time to notice, if it does.
+    sleep(Duration::from_millis(200)).await;
+    let pid = Pid::from_raw(child.id().unwrap() as i32).unwrap();
+    // It may have stopped already.
+    let _ = kill_process(pid, Signal::TERM);
+    let ended = timeout(PROMPTLY, child.wait()).await;
+    ended.expect("the pane to stop").unwrap();
+}
+
 /// Until the pane has written `text`; gives all it wrote.
 async fn shows(mut screen: std::fs::File, text: &'static str) -> String {
     let read = tokio::task::spawn_blocking(move || {
