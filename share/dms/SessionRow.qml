@@ -167,8 +167,7 @@ Rectangle {
             topPadding: 0
             bottomPadding: 0
             maximumLength: row.maxNameLength
-            // What an empty name gives.
-            placeholderText: "Default name"
+            placeholderText: "New name"
             hidePlaceholderOnFocus: false
             onAccepted: row.renamed()
             Keys.onEscapePressed: row.renameCancelled()

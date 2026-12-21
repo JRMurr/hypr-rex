@@ -61,6 +61,7 @@ pkgs.testers.runNixOSTest {
   testScript =
     { nodes, ... }:
     ''
+      import re
       import shlex
       import subprocess
 
@@ -163,6 +164,9 @@ pkgs.testers.runNixOSTest {
 
       def sessions():
           return {s["label"]: s["windows"] for s in listing()["sessions"]}
+
+      def session_id(label):
+          return next(s["session_id"] for s in listing()["sessions"] if s["label"] == label)
 
       def icon_pixels(screenshot):
           """How much of a screenshot is in the icon's colour."""
@@ -363,6 +367,22 @@ pkgs.testers.runNixOSTest {
           wait_for(lambda: sessions()["calm one"][1]["label"] == "notes", "the tab's new name")
           assert sessions()["calm one"][1]["window_id"] == window
 
+          # Enter on an untouched name changes nothing, and nor does an emptied one.
+          named = item_of(window, "clear-name")
+          for keys in [[], ["delete"]]:
+              reopen_popout()
+              click_item(open_menu("notes"), 0)
+              for key in keys:
+                  machine.send_key(key)
+              machine.send_key("ret")
+              time.sleep(1)
+              assert sessions()["calm one"][1]["label"] == "notes", sessions()
+
+          reopen_popout()
+          click_item(open_menu("notes"), named)
+          wait_for(lambda: sessions()["calm one"][1]["label"] != "notes", "the name to clear")
+          rextile(f"rename {window} notes")
+
           # Escape keeps the name, and the popout open.
           open_popout()
           click_item(open_menu("notes"), 0)
@@ -404,9 +424,20 @@ pkgs.testers.runNixOSTest {
 
           rex("new doomed")
           wait_for(lambda: "doomed" in sessions(), "the session")
+
+          # A move shows the tab, so the popout gets out of its way.
+          rextile(f"new-tab {session_id('doomed')}")
+          moving = sessions()["doomed"][1]["window_id"]
+          rextile(f"rename {moving} moving")
+          reopen_popout()
+          click_item(open_menu("moving"), item_of(moving, "move-to"))
+          wait_for(lambda: all(w["window_id"] != moving for w in sessions()["doomed"]), "the tab to move")
+          wait_for(lambda: popout() is None, "the popout to close")
+          rextile(f"close-tab {moving}")
+
           reopen_popout()
           corner = open_menu("doomed")
-          click_item(corner, 2)
+          click_item(corner, item_of(session_id("doomed"), "kill"))
           assert "doomed" in sessions(), "killed without asking"
           click_item(corner, 0)
           wait_for(lambda: "doomed" not in sessions(), "the session to go")
@@ -464,8 +495,7 @@ pkgs.testers.runNixOSTest {
           corner = open_menu("web")
           machine.screenshot("port-menu")
           machine.succeed("rm -f /tmp/opened")
-          # After Rename.
-          click_item(corner, 1)
+          click_item(corner, item_of(tab("upstairs")["window_id"], "open-port"))
           machine.wait_until_succeeds("test -s /tmp/opened", timeout=20 * SLOW)
           assert machine.succeed("cat /tmp/opened").strip() == "http://localhost:7000/"
           assert machine.succeed("curl -sS --max-time 5 http://localhost:7000/index.html").strip() == "from-the-attic"
@@ -535,6 +565,26 @@ pkgs.testers.runNixOSTest {
           type_in_launcher("pad")
           enter()
           wait_for(lambda: "scratchpad" in sessions(), "the session's new name")
+
+          # Enter on the name it starts from changes nothing: an unnamed tab stays unnamed.
+          [unnamed] = sessions()["scratchpad"]
+          word = max(re.findall(r"[a-z0-9]+", unnamed["name"].lower()), key=len)
+          open_launcher()
+          type_in_launcher(f"rename {word} scratchpad")
+          enter()
+          wait_for(launcher, "the launcher to ask for the name")
+          enter()
+          wait_for(lambda: launcher() is None, "the launcher to close")
+          time.sleep(1)
+          [after] = sessions()["scratchpad"]
+          assert after["label"] == unnamed["label"], (unnamed, after)
+
+          scratch = session_id("scratchpad")
+          open_launcher()
+          type_in_launcher("clear name scratchpad")
+          enter()
+          wait_for(lambda: "scratchpad" not in sessions(), "the name to clear")
+          rextile(f"rename {scratch} scratchpad")
 
           # A kill asks first.
           open_launcher()

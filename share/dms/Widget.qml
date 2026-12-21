@@ -33,8 +33,6 @@ PluginComponent {
     // they act on changes: it asks every pane for its ports, which takes a while.
     property var actions: []
     property string actedOn: ""
-    // Those that show a tab, which the popout would hide.
-    readonly property var showing: ["new-tab"]
     property var forwards: []
     // Typing a new host's label and addresses.
     property bool addingHost: false
@@ -113,7 +111,8 @@ PluginComponent {
         if (action.input.kind !== "none")
             return root.edit(action);
         root.runAction(action);
-        if (root.showing.includes(action.id))
+        // It would cover the tab.
+        if (action.shows)
             root.closePopout();
     }
 
@@ -128,10 +127,10 @@ PluginComponent {
     }
 
     function finishEdit() {
-        const initial = root.editing.input.initial ?? "";
-        // Unchanged, an unnamed tab keeps going by its program.
-        if (root.draft !== initial)
-            root.runAction(root.editing, root.draft === "" ? [] : [root.draft]);
+        const { initial, optional } = root.editing.input;
+        const typed = root.draft.trim();
+        if (typed === "" ? optional : typed !== initial)
+            root.runAction(root.editing, typed === "" ? [] : [typed]);
         root.editing = null;
     }
 

@@ -400,7 +400,7 @@ fn one_line(text: &str) -> Option<String> {
 }
 
 /// Whether a tab's label is Rex's, for one nobody named.
-fn unnamed(label: &str) -> bool {
+pub fn unnamed(label: &str) -> bool {
     let tail = |tail: &str| {
         tail.len() == UNNAMED_TAIL && tail.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     };

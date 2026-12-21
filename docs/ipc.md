@@ -62,16 +62,18 @@ another at each change.
   "input": { "kind": "none" },
   "confirm": "Close “nvim” and end its programs?",
   "command": ["close-tab", "window:…"],
+  "shows": false,
   "listed": true
 }
 ```
 
 - To run an action, run `rextile` with its `command`. For `input`:
   - `none`: nothing to ask.
-  - `text`: ask for a line, starting from `initial`, and pass it as one more argument.
-  - `words`: ask, and pass each word as its own argument.
-
-  Pass typed input only when it isn't empty.
+  - `text`: ask for a line, starting from `initial`, and pass it as one more argument. Don't run
+    the action while the line is still `initial`. Without a line, run it only when `optional`.
+  - `words`: ask, and pass each word as its own argument. Don't run the action without any.
+- `clear-name` gives back Rex's own name, since an empty `rename` doesn't run.
+- `shows` tells that the action puts a tab on screen, so a popout should close.
 - When `confirm` is set, ask that question first: the action ends programs or forgets
   something.
 - `target` matches a row's `target`. An action with no target acts on nothing in particular,

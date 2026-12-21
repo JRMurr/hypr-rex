@@ -237,21 +237,11 @@ fn target_lines<'a>(actions: &'a [Action], id: &str) -> Vec<(String, &'a Action)
 
 /// Asks for the action's input and confirmation, then gives its arguments.
 fn finish(picker: &mut impl Pick, action: &Action) -> Option<Vec<String>> {
-    let mut args = action.command.clone();
-    match &action.input {
-        Input::None => {}
-        Input::Text { prompt, .. } => {
-            let text = picker.pick(prompt, &[])?;
-            let text = text.trim();
-            if !text.is_empty() {
-                args.push(text.to_string());
-            }
-        }
-        Input::Words { prompt } => {
-            let words = picker.pick(prompt, &[])?;
-            args.extend(words.split_whitespace().map(String::from));
-        }
-    }
+    let typed = match &action.input {
+        Input::None => String::new(),
+        Input::Text { prompt, .. } | Input::Words { prompt } => picker.pick(prompt, &[])?,
+    };
+    let args = action.argv(&typed)?;
 
     if let Some(question) = &action.confirm {
         confirm(picker, question)?;
@@ -471,6 +461,7 @@ mod tests {
                 "Add host",
                 "New tab…",
                 "Rename…",
+                "Clear name…",
                 "Kill session…",
                 "Close tab…",
                 "Move right…",
@@ -595,7 +586,16 @@ mod tests {
         ]);
         assert_eq!(args, argv(&["rename", "--", "window:2", "tail"]));
 
-        let (args, _) = walk(vec![containing("Rename"), containing("logs"), typed("")]);
+        for untouched in ["", "logs"] {
+            let (args, _) = walk(vec![
+                containing("Rename"),
+                containing("logs"),
+                typed(untouched),
+            ]);
+            assert_eq!(args, None, "{untouched:?}");
+        }
+
+        let (args, _) = walk(vec![containing("Clear name"), containing("logs")]);
         assert_eq!(args, argv(&["rename", "--", "window:2"]), "Rex's own name");
     }
 

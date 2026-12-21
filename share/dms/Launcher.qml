@@ -70,16 +70,9 @@ Scope {
         return words.every(word => text.includes(word));
     }
 
-    // Whether it can run with `input`: a rename needs a name, so that Enter doesn't undo one.
+    // Whether it has the input it needs.
     function ready(action, input) {
-        switch (action.input.kind) {
-        case "none":
-            return true;
-        case "words":
-            return input !== null;
-        default:
-            return input !== null || action.input.initial === "";
-        }
+        return input !== null || action.input.kind === "none" || !!action.input.optional;
     }
 
     function argv(action, input) {
@@ -150,6 +143,11 @@ Scope {
 
         if (!root.ready(action, input))
             return root.arm(action, filter, `${filter} ${root.inputMark} ${action.input.initial ?? ""}`);
+
+        if (input !== null && input === action.input.initial) {
+            root.armed = null;
+            return;
+        }
 
         const asked = root.armed?.key === root.key(action);
         if (action.confirm && !asked)

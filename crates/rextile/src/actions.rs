@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::daemon::ipc::ListedPort;
-use crate::listing::{Listing, SessionEntry, TabEntry};
+use crate::listing::{Listing, SessionEntry, TabEntry, unnamed};
 
 /// Marks a host that can't be reached.
 const AWAY: &str = "away";
@@ -27,8 +27,10 @@ pub struct Action {
     pub input: Input,
     /// The question to ask first, when it ends programs or forgets something.
     pub confirm: Option<String>,
-    /// The `rextile` arguments. Typed input, when not empty, goes after them.
+    /// The `rextile` arguments. Typed input goes after them.
     pub command: Vec<String>,
+    /// Whether it puts a tab on screen, which a popout would cover.
+    pub shows: bool,
     /// Whether a list of every action, such as a launcher, offers it. Such a list offers what
     /// changes a session or its tabs only for the focused session.
     pub listed: bool,
@@ -49,7 +51,10 @@ pub enum Input {
     /// A line of text, as one argument.
     Text {
         prompt: String,
+        /// To start from; it doesn't run while the text is still this.
         initial: String,
+        /// Whether it runs without any text.
+        optional: bool,
     },
     /// Words, each an argument.
     Words {
@@ -140,8 +145,28 @@ impl Action {
             input: Input::None,
             confirm: None,
             command,
+            shows: false,
             listed: true,
         }
+    }
+
+    /// The `rextile` arguments with typed input; `None` when it shouldn't run with that.
+    pub fn argv(&self, typed: &str) -> Option<Vec<String>> {
+        let typed = typed.trim();
+        let words: Vec<&str> = match &self.input {
+            Input::None => vec![],
+            Input::Text { optional, .. } if typed.is_empty() => {
+                return optional.then(|| self.command.clone());
+            }
+            Input::Text { initial, .. } if typed == initial.trim() => return None,
+            Input::Text { .. } => vec![typed],
+            Input::Words { .. } if typed.is_empty() => return None,
+            Input::Words { .. } => typed.split_whitespace().collect(),
+        };
+
+        let mut argv = self.command.clone();
+        argv.extend(words.into_iter().map(String::from));
+        Some(argv)
     }
 
     /// Listed only in the focused session.
@@ -167,10 +192,17 @@ fn rename(target: &str, initial: &str) -> Action {
         input: Input::Text {
             prompt: "new name".into(),
             initial: initial.into(),
+            optional: false,
         },
         // `--`: a label may start with a dash.
         ..Action::new("rename", "Rename", "edit", args(["rename", "--", target]))
     }
+}
+
+/// Back to the name Rex gives.
+fn clear_name(target: &str) -> Action {
+    let command = args(["rename", "--", target]);
+    Action::new("clear-name", "Clear name", "backspace", command)
 }
 
 /// On the configured server, or on the host with this label.
@@ -182,7 +214,9 @@ fn new_session(host: Option<&str>) -> Action {
         input: Input::Text {
             prompt: "label".into(),
             initial: String::new(),
+            optional: true,
         },
+        shows: true,
         ..Action::new("new-session", "New session", "add", command)
     }
 }
@@ -199,12 +233,17 @@ fn tab_name(session: &SessionEntry, tab: &TabEntry) -> String {
     format!("{} · {}", tab.name, session_name(session))
 }
 
-fn on_session(session: &SessionEntry, focus: Focus) -> [Action; 3] {
+fn on_session(session: &SessionEntry, focus: Focus) -> [Action; 4] {
     let id = &session.session_id;
     let name = session_name(session);
     [
-        Action::new("new-tab", "New tab", "add", args(["new-tab", id])),
+        Action {
+            shows: true,
+            ..Action::new("new-tab", "New tab", "add", args(["new-tab", id]))
+        },
         rename(id, &session.label),
+        // Rex names every session, so one it named looks the same.
+        clear_name(id),
         Action {
             confirm: Some(format!("Kill “{}” and end its programs?", session.label)),
             ..Action::new("kill", "Kill session", "close", args(["kill", id]))
@@ -213,19 +252,28 @@ fn on_session(session: &SessionEntry, focus: Focus) -> [Action; 3] {
     .map(|action| action.on(id, name.clone()).scoped(focus))
 }
 
-fn on_tab(session: &SessionEntry, tab: &TabEntry, focus: Focus) -> [Action; 3] {
+fn on_tab(session: &SessionEntry, tab: &TabEntry, focus: Focus) -> Vec<Action> {
     let id = &tab.window_id;
     let name = tab_name(session, tab);
-    [
-        Action::new("show", "Show", "visibility", args(["show", id])),
+    let mut actions = vec![
+        Action {
+            shows: true,
+            ..Action::new("show", "Show", "visibility", args(["show", id]))
+        },
         rename(id, &tab.name).scoped(focus),
+    ];
+    if !unnamed(&tab.label) {
+        actions.push(clear_name(id).scoped(focus));
+    }
+    actions.push(
         Action {
             confirm: Some(format!("Close “{}” and end its programs?", tab.name)),
             ..Action::new("close-tab", "Close tab", "close", args(["close-tab", id]))
         }
         .scoped(focus),
-    ]
-    .map(|action| action.on(id, name.clone()))
+    );
+    let on = |action: Action| action.on(id, name.clone());
+    actions.into_iter().map(on).collect()
 }
 
 /// Moving the session's tab at `index` beside its neighbours, or to another session on its server.
@@ -261,6 +309,7 @@ fn moves(listing: &Listing, session: &SessionEntry, index: usize, focus: Focus) 
         .filter(|other| other.session_id != session.session_id && server(other) == server(session));
     moves.extend(others.map(|other| Action {
         detail: Some(format!("to {}", session_name(other))),
+        shows: true,
         ..Action::new(
             "move-to",
             "Move to session",
@@ -300,7 +349,7 @@ fn open_port(session: &SessionEntry, tab: &TabEntry, port: &ListedPort) -> Actio
 #[cfg(test)]
 mod tests {
     use clap::Parser;
-    use hegel::generators::{integers, vecs};
+    use hegel::generators::{integers, sampled_from, vecs};
 
     use super::*;
     use crate::daemon::ipc::Listener;
@@ -310,11 +359,14 @@ mod tests {
     const ATTIC: &str = "attic";
     /// Input as a person might type it.
     const TYPED: &str = "build server";
+    /// What puts a tab on screen.
+    const SHOWING: [&str; 4] = ["show", "new-tab", "new-session", "move-to"];
     const ENDING: [&str; 3] = ["kill", "close-tab", "remove-host"];
     /// What changes a session or its tabs.
-    const CHANGING: [&str; 7] = [
+    const CHANGING: [&str; 8] = [
         "new-tab",
         "rename",
+        "clear-name",
         "kill",
         "close-tab",
         "move-left",
@@ -372,15 +424,10 @@ mod tests {
         listing(sessions)
     }
 
-    /// The arguments it runs with, given typed input.
+    /// The command line it runs as, given typed input.
     fn argv(action: &Action) -> Vec<String> {
         let mut argv = vec!["rextile".to_string()];
-        argv.extend(action.command.clone());
-        match action.input {
-            Input::None => {}
-            Input::Text { .. } => argv.push(TYPED.into()),
-            Input::Words { .. } => argv.extend(TYPED.split_whitespace().map(String::from)),
-        }
+        argv.extend(action.argv(TYPED).expect("runs with input"));
         argv
     }
 
@@ -433,6 +480,65 @@ mod tests {
                 "{action:?}"
             );
         }
+    }
+
+    #[hegel::test]
+    fn only_a_new_session_runs_without_the_input_it_asks_for(tc: hegel::TestCase) {
+        let blank = tc.draw(sampled_from(vec!["", " ", "\t "]));
+        let listing = draw_listing(&tc);
+        for action in of(&listing, &[]) {
+            let asks = action.input != Input::None;
+            let runs = !asks || action.id == "new-session";
+            let argv = action.argv(blank);
+            assert_eq!(argv, runs.then(|| action.command.clone()), "{action:?}");
+        }
+    }
+
+    /// Also under a title a program padded.
+    #[hegel::test]
+    fn an_untouched_rename_never_runs(tc: hegel::TestCase) {
+        let title = tc.draw(sampled_from(vec!["vim", "vim ", " vim  notes "]));
+        let mut listing = draw_listing(&tc);
+        let tabs = listing.sessions.iter_mut().flat_map(|s| &mut s.windows);
+        tabs.for_each(|tab| tab.name = title.into());
+
+        for action in of(&listing, &[]) {
+            let Input::Text { initial, .. } = &action.input else {
+                continue;
+            };
+            if initial.is_empty() {
+                continue;
+            }
+            assert_eq!(action.argv(initial), None, "{action:?}");
+        }
+    }
+
+    #[hegel::test]
+    fn says_what_puts_a_tab_on_screen(tc: hegel::TestCase) {
+        let listing = draw_listing(&tc);
+        for action in of(&listing, &[]) {
+            let shows = SHOWING.contains(&action.id.as_str());
+            assert_eq!(action.shows, shows, "{action:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_name_someone_gave_can_be_cleared() {
+        let tabs = vec![
+            tab("window:1", "Shell", vec![]),
+            tab("window:2", "logs", vec![]),
+        ];
+        let actions = of(&listing(vec![session("work", None, tabs)]), &[]);
+
+        let clear: Vec<&Action> = actions.iter().filter(|a| a.id == "clear-name").collect();
+        let commands: Vec<&Vec<String>> = clear.iter().map(|a| &a.command).collect();
+        assert_eq!(
+            commands,
+            [
+                &["rename", "--", "session:work"],
+                &["rename", "--", "window:2"]
+            ]
+        );
     }
 
     #[hegel::test]
@@ -561,7 +667,8 @@ mod tests {
             rename.input,
             Input::Text {
                 prompt: "new name".into(),
-                initial: name
+                initial: name,
+                optional: false,
             }
         );
     }
