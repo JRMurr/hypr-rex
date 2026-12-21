@@ -2,14 +2,14 @@
 //! states.
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
-use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::net::{UnixListener, UnixStream};
 
 const SOCKET: &str = "rextile.sock";
 
@@ -149,6 +149,16 @@ pub fn socket() -> Result<PathBuf> {
     Ok(PathBuf::from(runtime).join(SOCKET))
 }
 
+/// Take the daemon's socket at `path`, replacing one left by a daemon that ended. Fails while
+/// another daemon answers there: both would open windows for the same blocks.
+pub fn listen(path: &Path) -> Result<UnixListener> {
+    if std::os::unix::net::UnixStream::connect(path).is_ok() {
+        bail!("a daemon already runs at {}", path.display());
+    }
+    let _ = std::fs::remove_file(path);
+    UnixListener::bind(path).with_context(|| format!("binding {}", path.display()))
+}
+
 /// Connect to the running daemon and send one request. Dropping the write half hangs up.
 async fn open(request: &Request) -> Result<(Lines<BufReader<OwnedReadHalf>>, OwnedWriteHalf)> {
     let path = socket()?;
@@ -186,5 +196,28 @@ pub async fn send(request: &Request) -> Result<Value> {
     match serde_json::from_str(&answer)? {
         Reply::Ok(value) => Ok(value),
         Reply::Error(message) => Err(anyhow!(message)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::scratch;
+
+    #[tokio::test]
+    async fn a_second_daemon_wont_start() {
+        let path = scratch("second-daemon").join(SOCKET);
+        let _first = listen(&path).unwrap();
+        let second = listen(&path).unwrap_err().to_string();
+        assert!(second.contains("already"), "{second}");
+    }
+
+    #[tokio::test]
+    async fn a_socket_left_by_an_ended_daemon_is_replaced() {
+        let path = scratch("stale-socket").join(SOCKET);
+        drop(listen(&path).unwrap());
+        assert!(path.exists());
+        let _daemon = listen(&path).unwrap();
+        UnixStream::connect(&path).await.unwrap();
     }
 }

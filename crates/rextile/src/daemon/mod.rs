@@ -81,10 +81,7 @@ struct Daemon {
 /// Run against the Rex server at `endpoint`, and the hosts in its `hosts.list`.
 pub async fn run(endpoint: String, launcher: Launcher, hook: Option<String>) -> Result<()> {
     let hypr = Hypr::from_env()?;
-    let path = ipc::socket()?;
-    let _ = std::fs::remove_file(&path);
-    let listener =
-        UnixListener::bind(&path).with_context(|| format!("binding {}", path.display()))?;
+    let listener = ipc::listen(&ipc::socket()?)?;
     run_in(hypr, endpoint, launcher, hook, Last::load()?, listener).await
 }
 
