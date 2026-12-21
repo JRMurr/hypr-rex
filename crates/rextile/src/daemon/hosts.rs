@@ -21,7 +21,7 @@ pub struct Host {
     pub label: Option<String>,
     /// Where to reach it, in order; panes are given the same.
     pub endpoints: Vec<String>,
-    /// What identifies its machine, once it said.
+    /// What identifies the server, once it said: Rex keeps it with the server's state.
     pub machine: Option<String>,
     /// `None` while it is away.
     pub control: Option<Control>,
@@ -87,6 +87,13 @@ impl Hosts {
             reader,
         };
         self.hosts.insert(key, host);
+    }
+
+    /// Whether a listed host is the configured server itself: devices can share one list. Its
+    /// sessions are read from the configured server only.
+    pub fn is_local(&self, key: &str) -> bool {
+        let id = |key| self.hosts.get(key).and_then(|h| h.machine.as_ref());
+        key != LOCAL && id(key).is_some() && id(key) == id(LOCAL)
     }
 
     /// The key of the host labeled or keyed `name`; never the configured server's.

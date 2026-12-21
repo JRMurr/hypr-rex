@@ -207,6 +207,7 @@ impl Daemon {
                 }
                 return Ok(());
             }
+            News::Session(_) | News::Ended(_) if self.hosts.is_local(host) => return Ok(()),
             News::Session(read) => self.hold(read),
             News::Ended(id) => {
                 self.sessions.remove(&id);
@@ -230,7 +231,7 @@ impl Daemon {
             self.follow(&listed);
         }
 
-        let Some(sessions) = up.sessions else {
+        let Some(sessions) = up.sessions.filter(|_| !self.hosts.is_local(host)) else {
             return;
         };
         self.sessions
@@ -284,6 +285,11 @@ impl Daemon {
 
     /// Read a session now, after a change made here. The host's reader reads it too, but later.
     async fn refresh(&mut self, host: &str, session: &str) -> Result<()> {
+        let host = if self.hosts.is_local(host) {
+            LOCAL
+        } else {
+            host
+        };
         let known = self.reports.keys().collect();
         match reader::read(self.rex(host)?, host, session, &known).await? {
             Some(read) => self.hold(read),
@@ -471,7 +477,7 @@ fn placed(client: &Client) -> Placed {
 
 #[cfg(test)]
 mod tests {
-    use super::ipc::{Rename, open};
+    use super::ipc::{NewSession, Rename, open};
     use super::ipc::{Request, send};
     use super::rig::{BLOCK, Rig, SESSION, TAB, one_session};
     use crate::model::TERMINAL_CREATOR;
@@ -577,6 +583,37 @@ mod tests {
         rig.until(|listing| listing.contains(ATTICS)).await;
         let told = told_after("working").await;
         assert_eq!(told["level"], "working", "{told}");
+    }
+
+    /// Every device can share one list of hosts, which then names the configured server too.
+    #[tokio::test]
+    async fn the_configured_servers_sessions_stay_its_own() {
+        const SERVER_ID: &str = "eb5e47f5-7843-4736-b18e-4e37daedd952";
+        let itself = scratch("twin-host").join("rex.sock");
+        let itself = format!("unix://{}", itself.display());
+        let rig = Rig::start("twin-host", move |method, payload| match method {
+            "server.status" => Answer::Ok(json!({"host_id": SERVER_ID})),
+            "hosts.list" => Answer::Ok(json!({"hosts": [
+                {"id": "host:desk", "label": "desk", "endpoints": [itself]},
+            ]})),
+            "session.create" => Answer::Ok(json!({
+                "session_id": SESSION, "initial_windows": [{"window_id": TAB}],
+            })),
+            _ => one_session(method, payload),
+        })
+        .await;
+        rig.until(|listing| listing.contains(r#"{"connected":true,"label":"desk"}"#))
+            .await;
+
+        let own = |listing: Value| listing["sessions"][0]["host"].is_null();
+        assert!(own(send(&Request::Ls).await.unwrap()), "as read");
+
+        let new = NewSession {
+            label: None,
+            host: Some("desk".into()),
+        };
+        send(&Request::New(new)).await.unwrap();
+        assert!(own(send(&Request::Ls).await.unwrap()), "after a change");
     }
 
     /// Listing ports asks every pane, and one that never answers takes up the whole timeout.
