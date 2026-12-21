@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::net::unix::OwnedReadHalf;
 
@@ -180,16 +180,26 @@ impl Hypr {
             .await
             .with_context(|| format!("connecting to {}", path.display()))?;
         let (read, _) = socket.into_split();
-        Ok(Events(BufReader::new(read).lines()))
+        Ok(Events::new(read))
     }
 }
 
-pub struct Events(Lines<BufReader<OwnedReadHalf>>);
+pub struct Events<R = OwnedReadHalf>(BufReader<R>);
 
-impl Events {
-    /// The next event; `None` when Hyprland closes the socket.
+impl<R: AsyncRead + Unpin> Events<R> {
+    pub fn new(read: R) -> Self {
+        Self(BufReader::new(read))
+    }
+
+    /// The next event; `None` when Hyprland closes the socket. Hyprland cuts long event data at
+    /// a byte count, which can split a character: what is cut reads as U+FFFD.
     pub async fn next(&mut self) -> Result<Option<Event>> {
-        Ok(self.0.next_line().await?.map(|line| Event::parse(&line)))
+        let mut line = Vec::new();
+        if self.0.read_until(b'\n', &mut line).await? == 0 {
+            return Ok(None);
+        }
+        let line = String::from_utf8_lossy(&line);
+        Ok(Some(Event::parse(line.trim_end_matches('\n'))))
     }
 }
 
@@ -456,6 +466,36 @@ mod tests {
         hypr.dispatch("x").await.unwrap();
         server.await.unwrap();
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Hyprland cuts an event's data at a byte count, which can split a character.
+    #[hegel::test]
+    fn reads_events_cut_at_any_byte(tc: hegel::TestCase) {
+        use hegel::generators::{integers, text, vecs};
+
+        let titles: Vec<String> = tc.draw(vecs(text()).max_size(8));
+        let mut raw = Vec::new();
+        for title in &titles {
+            let mut line = format!("activewindow>>dev.rextile.b1,{title}").into_bytes();
+            let cut = tc.draw(integers::<usize>().max_value(line.len()));
+            line.truncate(cut);
+            line.retain(|b| *b != b'\n');
+            raw.extend(line);
+            raw.push(b'\n');
+        }
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let read = runtime.block_on(async {
+            let mut events = Events::new(raw.as_slice());
+            let mut read = 0;
+            while events.next().await.expect("no error").is_some() {
+                read += 1;
+            }
+            read
+        });
+        assert_eq!(read, titles.len());
     }
 
     /// Lua reads the literal back as the original text.
