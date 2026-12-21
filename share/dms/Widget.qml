@@ -29,8 +29,10 @@ PluginComponent {
     property var overview: null
     // `ls --json`'s, for the footer.
     property var hosts: []
-    // `rextile actions --json`'s. Asked for while the popout is open: Rex has no event for ports.
+    // `rextile actions --json`'s. Asked for when the popout opens, and while it is open when what
+    // they act on changes: it asks every pane for its ports, which takes a while.
     property var actions: []
+    property string actedOn: ""
     // Those that show a tab, which the popout would hide.
     readonly property var showing: ["new-tab"]
     property var forwards: []
@@ -83,13 +85,17 @@ PluginComponent {
         Quickshell.execDetached([root.bin, command, target]);
     }
 
-    function query(process) {
-        if (!process.running)
-            process.running = true;
+    // Asked while an answer is on its way, asks again after it: that one may be out of date.
+    function refresh() {
+        actionsQuery.again = actionsQuery.running;
+        actionsQuery.running = true;
     }
 
-    function refresh() {
-        root.query(actionsQuery);
+    // What of a listing the actions depend on. Not what programs report, which changes all the time.
+    function actsOn(listing) {
+        const tabs = s => s.windows.map(w => [w.window_id, w.label, w.blocks.map(b => b.block_id)]);
+        const sessions = listing.sessions.map(s => [s.session_id, s.label, s.host, tabs(s)]);
+        return JSON.stringify([sessions, listing.hosts, listing.forwards, listing.overview?.focused]);
     }
 
     // The action with `id` on `target`; undefined before the actions arrive.
@@ -182,7 +188,10 @@ PluginComponent {
                 root.overview = listing.overview;
                 root.hosts = listing.hosts ?? [];
                 root.forwards = listing.forwards ?? [];
-                if (root.popout?.shouldBeVisible)
+                const actedOn = root.actsOn(listing);
+                const changed = actedOn !== root.actedOn;
+                root.actedOn = actedOn;
+                if (changed && root.popout?.shouldBeVisible)
                     root.refresh();
             }
         }
@@ -197,9 +206,15 @@ PluginComponent {
     Process {
         id: actionsQuery
 
+        property bool again: false
+
         command: [root.bin, "actions", "--json"]
         stdout: StdioCollector {
             onStreamFinished: root.actions = JSON.parse(text || "[]")
+        }
+        onRunningChanged: {
+            if (!running && again)
+                root.refresh();
         }
     }
 

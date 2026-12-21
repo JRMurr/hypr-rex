@@ -127,6 +127,20 @@ impl Daemon {
                 });
                 return Ok(());
             }
+            // So does asking every pane for its ports.
+            Ok(Request::Ports) => {
+                let ports = self.ports();
+                tokio::spawn(async move { answer(&mut write, Ok(json!(ports.await))).await });
+                return Ok(());
+            }
+            Ok(Request::Actions) => {
+                let (listing, ports) = (self.listing(), self.ports());
+                tokio::spawn(async move {
+                    let actions = actions::of(&listing, &ports.await);
+                    answer(&mut write, Ok(json!(actions))).await
+                });
+                return Ok(());
+            }
             Ok(request) => self.handle(request).await,
             Err(err) => Err(anyhow!("bad request: {err}")),
         };
@@ -153,11 +167,8 @@ impl Daemon {
             Request::Back => self.back().await,
             Request::Close => self.close().await,
             Request::UndoClose => self.undo_close().await,
-            Request::Open(_) => unreachable!("serve opens it apart"),
-            Request::Ports => Ok(json!(self.ports().await)),
-            Request::Actions => {
-                let ports = self.ports().await;
-                Ok(json!(actions::of(&self.listing(), &ports)))
+            Request::Open(_) | Request::Ports | Request::Actions => {
+                unreachable!("serve does these apart")
             }
             Request::Forwards => Ok(json!(self.listed_forwards())),
             Request::AddHost(host) => {

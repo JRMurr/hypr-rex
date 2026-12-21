@@ -76,8 +76,9 @@ pub struct Opening {
 const PORTS_TIMEOUT: Duration = Duration::from_secs(2);
 
 impl Daemon {
-    /// The ports every pane's programs listen on. A host that doesn't answer in time is left out.
-    pub(super) async fn ports(&self) -> Vec<ListedPort> {
+    /// Asks for the ports every pane's programs listen on, apart from the daemon: it can take a
+    /// while. A host that doesn't answer in time is left out.
+    pub(super) fn ports(&self) -> impl Future<Output = Vec<ListedPort>> + 'static {
         let mut asked = Vec::new();
         for session in self.sessions.values() {
             let Ok(control) = self.rex_for(&session.id) else {
@@ -109,8 +110,10 @@ impl Daemon {
             }
         }
 
-        let answers = timeout(PORTS_TIMEOUT, join_all(asked)).await;
-        answers.unwrap_or_default().into_iter().flatten().collect()
+        async {
+            let answers = timeout(PORTS_TIMEOUT, join_all(asked)).await;
+            answers.unwrap_or_default().into_iter().flatten().collect()
+        }
     }
 
     pub(super) fn listed_forwards(&self) -> Vec<ForwardEntry> {

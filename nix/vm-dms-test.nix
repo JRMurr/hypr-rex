@@ -53,6 +53,7 @@ pkgs.testers.runNixOSTest {
       pkgs.dux-shell
       pkgs.quickshell
       pkgs.python3
+      pkgs.strace
     ];
     fonts.packages = [ pkgs.dejavu_fonts ];
   };
@@ -60,6 +61,7 @@ pkgs.testers.runNixOSTest {
   testScript =
     { nodes, ... }:
     ''
+      import shlex
       import subprocess
 
       ${base.prelude}
@@ -311,6 +313,30 @@ pkgs.testers.runNixOSTest {
           wait_for(lambda: popout() and popout()[3] == before + ROW_HEIGHT, "the popout to grow")
           time.sleep(1)
           machine.screenshot("tabs")
+
+      with subtest("an open popout asks for actions again only when what they act on changed"):
+          # Not with a wrapper around rextile: a slower one can leave the popout stuck open.
+          shell = machine.succeed("ps -o ppid= -p $(pgrep -u alice -f 'rextile watch')").strip()
+          machine.succeed(f"systemd-run --unit=execs strace -f -e trace=execve -o /tmp/execs -p {shell}")
+
+          def asked():
+              return int(machine.succeed("grep -c '\"actions\", \"--json\"' /tmp/execs || true"))
+
+          reopen_popout()
+          wait_for(lambda: asked() > 0, "the popout to ask for the actions")
+          before = asked()
+          block = tab("quiet")["blocks"][0]["block_id"]
+          titles = r"for i in 1 2 3 4 5 6; do printf '\033]0;busy %s\007' $i; sleep 0.4; done"
+          rex(f"send -b {block} --submit {shlex.quote(titles)}")
+          wait_for(lambda: tab("quiet")["name"].startswith("busy"), "the title")
+          time.sleep(3)
+          assert asked() == before, (asked(), before)
+
+          session = next(s["session_id"] for s in listing()["sessions"] if s["label"] == "quiet")
+          rextile(f"rename {session} calmer")
+          wait_for(lambda: asked() > before, "the actions to be asked for again")
+          rextile(f"rename {session} quiet")
+          machine.succeed("systemctl stop execs")
 
       with subtest("a right click renames a session and a tab"):
           point(*AWAY)

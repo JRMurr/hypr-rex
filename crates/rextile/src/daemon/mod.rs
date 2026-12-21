@@ -527,6 +527,31 @@ mod tests {
         assert!(!rig.daemon.is_finished());
     }
 
+    /// Listing ports asks every pane, and one that never answers takes up the whole timeout.
+    #[tokio::test]
+    async fn a_silent_pane_leaves_other_commands_prompt() {
+        for (name, request) in [("ports", Request::Ports), ("actions", Request::Actions)] {
+            let asked = Arc::new(AtomicBool::new(false));
+            let pane_asked = asked.clone();
+            let rig = Rig::start(&format!("silent-{name}"), move |method, payload| {
+                if method != "com.superlogical.terminal.ports" {
+                    return one_session(method, payload);
+                }
+                pane_asked.store(true, Ordering::SeqCst);
+                Answer::Silence
+            })
+            .await;
+            rig.until(|listing| listing.contains(SESSION)).await;
+
+            let slow = tokio::spawn(async move { send(&request).await });
+            eventually("the pane to be asked", || asked.load(Ordering::SeqCst)).await;
+            let listed = timeout(PROMPTLY, send(&Request::Ls)).await;
+            assert!(listed.is_ok_and(|l| l.is_ok()), "ls during {name}");
+            assert!(slow.await.unwrap().is_ok(), "{name}");
+            rig.daemon.abort();
+        }
+    }
+
     /// One session that can't be read doesn't keep the others out.
     #[tokio::test]
     async fn a_refused_view_leaves_other_sessions_working() {
