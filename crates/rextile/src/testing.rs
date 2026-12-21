@@ -74,3 +74,14 @@ pub fn fake_hypr(dir: &Path) -> Hypr {
     });
     Hypr::at(dir)
 }
+
+/// Wait until `check` holds, or fail after [`PATIENCE`].
+pub async fn eventually(what: &str, mut check: impl FnMut() -> bool) {
+    let waiting = async {
+        while !check() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    let waited = tokio::time::timeout(PATIENCE, waiting).await;
+    assert!(waited.is_ok(), "timed out waiting for {what}");
+}

@@ -10,6 +10,7 @@ mod last;
 mod launch;
 mod open;
 mod plan;
+mod reader;
 #[cfg(test)]
 mod rig;
 mod serve;
@@ -19,16 +20,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::net::UnixListener;
 use tokio::sync::{broadcast, watch};
 
 use crate::hypr::{self, Client, Event, Hypr};
 use crate::listing::Listing;
-use crate::model::{LOCAL, Session, Tree, View, class_block, workspace};
-use crate::rex::control::{Block, Control, Lost, lost, refused, unless_lost};
+use crate::model::{LOCAL, Session, Tree, class_block, workspace};
+use crate::rex::control::{Control, Lost, unless_lost};
 use crate::rex::event::Event as RexEvent;
-use crate::rex::link::Signal;
 use crate::status::{Report, Reports, Sight};
 use arrange::Intent;
 use forwards::Forwards;
@@ -36,8 +36,8 @@ use hosts::{Hosts, Listed};
 use last::Last;
 pub use launch::Launcher;
 use plan::{Action, Known, Pane, Placed, World, adopted, plan};
+use reader::{News, Read, Up};
 
-const SESSION_NOT_FOUND: &str = "session_not_found";
 const TICK: Duration = Duration::from_secs(1);
 /// Events a slow follower may fall behind by before it misses some.
 const EVENT_BACKLOG: usize = 64;
@@ -95,7 +95,7 @@ async fn run_in(
     listener: UnixListener,
 ) -> Result<()> {
     let mut hypr_events = hypr.events().await?;
-    let (hosts, mut signals) = Hosts::new(endpoint);
+    let (hosts, mut news) = Hosts::new(endpoint);
 
     let mut daemon = Daemon {
         hosts,
@@ -122,9 +122,9 @@ async fn run_in(
     let mut tick = tokio::time::interval(TICK);
     loop {
         tokio::select! {
-            signal = signals.recv() => {
-                let (host, signal) = signal.context("the Rex links stopped")?;
-                logged(daemon.signal(&host, signal).await);
+            told = news.recv() => {
+                let (host, news) = told.context("the hosts' readers stopped")?;
+                logged(daemon.news(&host, news).await);
             }
             event = hypr_events.next() => {
                 let event = event?.context("lost Hyprland")?;
@@ -173,10 +173,23 @@ impl Daemon {
         label.unwrap_or_else(|| "Rex".into())
     }
 
-    async fn signal(&mut self, host: &str, signal: Signal) -> Result<()> {
-        match signal {
-            Signal::Event(event) => self.rex_event(host, event).await,
-            Signal::Down => {
+    /// Take in what a host's reader told.
+    async fn news(&mut self, host: &str, news: News) -> Result<()> {
+        // Told before the daemon stopped following it.
+        if !self.hosts.hosts.contains_key(host) {
+            return Ok(());
+        }
+
+        match news {
+            News::Up(up) => {
+                self.up(host, up);
+                self.sync().await?;
+                self.look().await?;
+                let held = self.sessions.values().filter(|s| s.host == host).count();
+                eprintln!("rextile: connected to {}, {held} sessions", self.name(host));
+                return Ok(());
+            }
+            News::Down => {
                 eprintln!(
                     "rextile: lost {}; keeping its windows until it is back",
                     self.name(host)
@@ -184,44 +197,56 @@ impl Daemon {
                 if let Some(followed) = self.hosts.hosts.get_mut(host) {
                     followed.control = None;
                 }
-                Ok(())
+                return Ok(());
             }
-            Signal::Unreachable(reason) => {
+            News::Unreachable(reason) => {
                 eprintln!("rextile: can't reach {}: {reason}", self.name(host));
-                Ok(())
+                return Ok(());
             }
-            Signal::Up(control) => {
-                let Some(followed) = self.hosts.hosts.get_mut(host) else {
-                    return Ok(());
-                };
-                followed.machine = machine(&control).await?;
-                followed.control = Some(control);
-                self.load(host).await?;
-                // Its own sessions still count.
-                if host == LOCAL {
-                    logged(self.read_hosts().await);
+            News::Block(event) => {
+                if let RexEvent::Block { block, .. } = RexEvent::of(&event) {
+                    self.report(block.raw);
                 }
-                if let Some(followed) = self.hosts.hosts.get_mut(host) {
-                    followed.loaded = true;
-                }
-                self.sync().await?;
-                self.look().await?;
-                let held = self.sessions.values().filter(|s| s.host == host).count();
-                eprintln!("rextile: connected to {}, {held} sessions", self.name(host));
-                Ok(())
+                return Ok(());
             }
+            News::Session(read) => self.hold(read),
+            News::Ended(id) => {
+                self.sessions.remove(&id);
+            }
+            News::Hosts(listed) => self.follow(&listed),
+        }
+        self.sync().await
+    }
+
+    /// A host is back, or here for the first time: hold what it has now. Sessions that ended
+    /// while it was away are dropped.
+    fn up(&mut self, host: &str, up: Up) {
+        let Some(followed) = self.hosts.hosts.get_mut(host) else {
+            return;
+        };
+        followed.control = Some(up.control);
+        followed.machine = up.machine;
+        followed.loaded |= up.sessions.is_some();
+        // Before any window is judged: one may belong to a host not read yet.
+        if let Some(listed) = up.hosts {
+            self.follow(&listed);
+        }
+
+        let Some(sessions) = up.sessions else {
+            return;
+        };
+        self.sessions
+            .retain(|id, s| s.host != host || sessions.unread.contains(id));
+        // Its programs may have changed what they report, or restarted.
+        self.forget_reports();
+        for read in sessions.read {
+            self.hold(read);
         }
     }
 
     /// Follow the hosts in the configured server's `hosts.list`, as it is now.
-    async fn read_hosts(&mut self) -> Result<()> {
-        #[derive(serde::Deserialize)]
-        struct HostList {
-            hosts: Option<Vec<Listed>>,
-        }
-        let list: HostList = self.rex(LOCAL)?.call("hosts.list", json!({})).await?;
-
-        let changes = self.hosts.changes(&list.hosts.unwrap_or_default());
+    fn follow(&mut self, listed: &[Listed]) {
+        let changes = self.hosts.changes(listed);
         for key in changes.drop {
             self.hosts.hosts.remove(&key);
             self.sessions.retain(|_, s| s.host != key);
@@ -235,102 +260,40 @@ impl Daemon {
             );
             self.hosts.follow(host.id, Some(host.label), endpoints);
         }
-        Ok(())
     }
 
-    /// Start receiving every session's events from a host, then read each of its sessions anew:
-    /// those that ended while it was away are dropped.
-    async fn load(&mut self, host: &str) -> Result<()> {
-        #[derive(serde::Deserialize)]
-        struct Listed {
-            sessions: Option<Vec<Value>>,
-        }
-        let listed: Listed = self
-            .rex(host)?
-            .call("session.attach_all", json!({"event_scope": "all"}))
-            .await?;
-
-        let ids: BTreeSet<String> = listed
-            .sessions
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|s| s["session_id"].as_str().map(str::to_string))
-            .collect();
-        self.sessions
-            .retain(|id, s| s.host != host || ids.contains(id));
-        // Programs may have changed what they report, or restarted.
-        let blocks: BTreeSet<&String> = self
-            .sessions
-            .values()
-            .filter(|s| s.host == host)
-            .flat_map(|s| s.windows.iter().flat_map(|w| &w.blocks))
-            .collect();
-        self.reports.retain(|block, _| !blocks.contains(block));
-        for id in &ids {
-            match self.refresh(host, id).await {
-                Err(err) if lost(&err) => return Err(err),
-                // Read again at its next change.
-                Err(err) => eprintln!("rextile: reading {id}: {err:#}"),
-                Ok(()) => {}
-            }
-        }
-        Ok(())
-    }
-
-    async fn refresh(&mut self, host: &str, session: &str) -> Result<()> {
-        let view = self
-            .rex(host)?
-            .call::<View>("session.view", json!({"session_id": session}));
-        let view = match view.await {
-            Ok(view) => view,
-            // Destroyed since the event that sent us here; its own event follows.
-            Err(err) if refused(&err, SESSION_NOT_FOUND) => {
-                self.sessions.remove(session);
-                return Ok(());
-            }
-            Err(err) => return Err(err),
-        };
-        let held = Session {
-            host: host.to_string(),
-            ..Session::from_view(&view)
-        };
-        self.sessions.insert(view.session_id.clone(), held);
-        self.read_reports(session).await;
-        Ok(())
-    }
-
-    /// Read what a session's new blocks report, and forget blocks that are gone. Events keep it
-    /// current from there: those that came during the read are applied after it, in order.
-    async fn read_reports(&mut self, session: &str) {
-        let held: BTreeSet<&String> = self
-            .sessions
-            .values()
-            .flat_map(|s| s.windows.iter().flat_map(|w| &w.blocks))
-            .collect();
-        self.reports.retain(|block, _| held.contains(block));
-
-        let Some(listed) = self.sessions.get(session) else {
+    /// Hold a session as read, unless a later read of it came first.
+    fn hold(&mut self, read: Read) {
+        let session = read.session;
+        let held = self.sessions.get(&session.id);
+        if held.is_some_and(|held| held.revision > session.revision) {
             return;
-        };
-        for id in listed.windows.iter().flat_map(|w| &w.blocks) {
-            if self.reports.contains_key(id) {
-                continue;
-            }
-            let block = Block {
-                session: session.to_string(),
-                id: id.clone(),
-            };
-            let Ok(control) = self.rex(&listed.host) else {
-                return;
-            };
-            match read_reports(control, &block).await {
-                Ok(reports) => {
-                    self.reports.insert(block.id, reports);
-                }
-                // Tried again when its session next changes.
-                Err(err) => eprintln!("rextile: {id}'s status: {err:#}"),
+        }
+
+        self.sessions.insert(session.id.clone(), session);
+        // Events keep the reports held current.
+        for (block, reports) in read.reports {
+            self.reports.entry(block).or_insert(reports);
+        }
+        self.forget_reports();
+    }
+
+    /// Forget what blocks that are gone reported.
+    fn forget_reports(&mut self) {
+        let held: BTreeSet<&String> = self.sessions.values().flat_map(Session::blocks).collect();
+        self.reports.retain(|block, _| held.contains(block));
+    }
+
+    /// Read a session now, after a change made here. The host's reader reads it too, but later.
+    async fn refresh(&mut self, host: &str, session: &str) -> Result<()> {
+        let known = self.reports.keys().collect();
+        match reader::read(self.rex(host)?, host, session, &known).await? {
+            Some(read) => self.hold(read),
+            None => {
+                self.sessions.remove(session);
             }
         }
+        Ok(())
     }
 
     /// Apply a block's event to what its programs report.
@@ -366,29 +329,6 @@ impl Daemon {
             .filter(|(s, w)| self.shown.contains(&workspace(&s.id, &w.id)))
             .flat_map(|(_, w)| w.blocks.iter().cloned())
             .collect()
-    }
-
-    async fn rex_event(&mut self, host: &str, event: Value) -> Result<()> {
-        match RexEvent::of(&event) {
-            RexEvent::HostsChanged if host == LOCAL => self.read_hosts().await?,
-            RexEvent::SessionCreated(id) => self.refresh(host, id).await?,
-            RexEvent::SessionDestroyed(id) => {
-                self.sessions.remove(id);
-            }
-            RexEvent::Block { block, .. } => {
-                self.report(block.raw);
-                return Ok(());
-            }
-            RexEvent::ViewChanged { session, revision } => {
-                let held = self.sessions.get(session).map(|s| s.revision);
-                if held.is_some_and(|held| revision <= held) {
-                    return Ok(());
-                }
-                self.refresh(host, session).await?;
-            }
-            _ => return Ok(()),
-        }
-        self.sync().await
     }
 
     async fn hypr_event(&mut self, event: Event) -> Result<()> {
@@ -523,22 +463,6 @@ fn logged(handled: Result<()>) {
     }
 }
 
-/// What identifies the machine a server runs on, if it says.
-async fn machine(control: &Control) -> Result<Option<String>> {
-    #[derive(serde::Deserialize)]
-    struct Status {
-        host_id: Option<String>,
-    }
-    let status: Status = control.call("server.status", json!({})).await?;
-    Ok(status.host_id)
-}
-
-async fn read_reports(control: &Control, block: &Block) -> Result<Reports> {
-    let title: Value = control.terminal(block, "title", json!({})).await?;
-    let status: Value = control.terminal(block, "program_status", json!({})).await?;
-    Ok(Reports::read(&title, &status))
-}
-
 fn placed(client: &Client) -> Placed {
     Placed {
         address: client.address.clone(),
@@ -551,8 +475,15 @@ fn placed(client: &Client) -> Placed {
 mod tests {
     use super::ipc::{Request, send};
     use super::rig::{Rig, SESSION, one_session};
-    use crate::testing::Answer;
+    use crate::testing::{Answer, eventually, fake_rex, scratch};
     use serde_json::json;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+    use tokio::time::timeout;
+
+    /// How soon a command must be answered, whatever else is slow.
+    const PROMPTLY: Duration = Duration::from_secs(1);
 
     /// A refused request is logged, and the daemon goes on with what it could read.
     #[tokio::test]
@@ -566,6 +497,34 @@ mod tests {
         rig.until(|listing| listing.contains(SESSION)).await;
         assert!(send(&Request::Ls).await.is_ok());
         assert!(!rig.daemon.is_finished(), "the daemon stopped");
+    }
+
+    /// A host that stops answering mid-read doesn't hold up commands on local sessions.
+    #[tokio::test]
+    async fn a_silent_host_leaves_local_commands_prompt() {
+        let asked = Arc::new(AtomicBool::new(false));
+        let attic_asked = asked.clone();
+        let attic = fake_rex(&scratch("silent-attic"), move |method, _| match method {
+            "session.attach_all" => Answer::Ok(json!({"sessions": [{"session_id": "session:x"}]})),
+            "session.view" => {
+                attic_asked.store(true, Ordering::SeqCst);
+                Answer::Silence
+            }
+            _ => Answer::Ok(json!({})),
+        });
+        let rig = Rig::start("silent-host", move |method, payload| match method {
+            "hosts.list" => Answer::Ok(json!({"hosts": [
+                {"id": "host:attic", "label": "attic", "endpoints": [attic]},
+            ]})),
+            _ => one_session(method, payload),
+        })
+        .await;
+
+        eventually("the attic to be read", || asked.load(Ordering::SeqCst)).await;
+        let listed = timeout(PROMPTLY, send(&Request::Ls)).await;
+        let listing = listed.expect("a prompt answer").unwrap();
+        assert!(listing.to_string().contains(SESSION), "{listing}");
+        assert!(!rig.daemon.is_finished());
     }
 
     /// One session that can't be read doesn't keep the others out.

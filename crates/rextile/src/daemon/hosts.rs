@@ -6,13 +6,14 @@ use serde::Deserialize;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+use super::reader::{self, News, Told};
 use crate::model::LOCAL;
 use crate::rex::Server;
 use crate::rex::control::Control;
-use crate::rex::link::{Signal, link};
+use crate::rex::link::link;
 
-/// A link's signal, by the key of the host it came from.
-pub type Signals = mpsc::UnboundedReceiver<(String, Signal)>;
+/// What hosts' readers tell, by the key of the host.
+pub type HostNews = mpsc::UnboundedReceiver<(String, News)>;
 
 /// One server the daemon follows.
 pub struct Host {
@@ -26,21 +27,21 @@ pub struct Host {
     pub control: Option<Control>,
     /// Its sessions were read at least once since the daemon started.
     pub loaded: bool,
-    /// Forwards its link's signals.
-    forward: JoinHandle<()>,
+    /// Reads it, as its link signals.
+    reader: JoinHandle<()>,
 }
 
 impl Drop for Host {
     fn drop(&mut self) {
         // Dropping the link's signals ends the link.
-        self.forward.abort();
+        self.reader.abort();
     }
 }
 
-/// Starts each host's link, and merges their signals.
+/// Starts each host's link and reader, and merges their news.
 pub struct Hosts {
     pub hosts: BTreeMap<String, Host>,
-    signals: mpsc::UnboundedSender<(String, Signal)>,
+    told: Told,
 }
 
 /// A host as `hosts.list` gives it.
@@ -63,11 +64,11 @@ pub struct Changes {
 
 impl Hosts {
     /// Following the configured server at `endpoint`.
-    pub fn new(endpoint: String) -> (Self, Signals) {
-        let (signals, receiver) = mpsc::unbounded_channel();
+    pub fn new(endpoint: String) -> (Self, HostNews) {
+        let (told, receiver) = mpsc::unbounded_channel();
         let mut hosts = Self {
             hosts: BTreeMap::new(),
-            signals,
+            told,
         };
         hosts.follow(LOCAL.into(), None, vec![endpoint]);
         (hosts, receiver)
@@ -75,23 +76,15 @@ impl Hosts {
 
     /// Follow a host, in place of any earlier one with this key.
     pub fn follow(&mut self, key: String, label: Option<String>, endpoints: Vec<String>) {
-        let mut signals = link(Server::any(endpoints.iter().map(String::as_str)));
-        let merged = self.signals.clone();
-        let tag = key.clone();
-        let forward = tokio::spawn(async move {
-            while let Some(signal) = signals.recv().await {
-                if merged.send((tag.clone(), signal)).is_err() {
-                    return;
-                }
-            }
-        });
+        let signals = link(Server::any(endpoints.iter().map(String::as_str)));
+        let reader = tokio::spawn(reader::follow(key.clone(), signals, self.told.clone()));
         let host = Host {
             label,
             endpoints,
             machine: None,
             control: None,
             loaded: false,
-            forward,
+            reader,
         };
         self.hosts.insert(key, host);
     }

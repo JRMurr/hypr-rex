@@ -104,6 +104,11 @@ impl Tree {
 }
 
 impl Session {
+    /// The terminal blocks of all its tabs.
+    pub fn blocks(&self) -> impl Iterator<Item = &String> {
+        self.windows.iter().flat_map(|w| &w.blocks)
+    }
+
     pub fn from_view(view: &View) -> Self {
         let windows = view
             .windows
@@ -146,7 +151,7 @@ impl Session {
 
     /// The host every terminal block runs on, when that is one other host.
     pub fn runs_on(&self) -> Option<&str> {
-        let mut blocks = self.windows.iter().flat_map(|w| &w.blocks);
+        let mut blocks = self.blocks();
         let host = self.relayed.get(blocks.next()?)?;
         blocks
             .all(|b| self.relayed.get(b) == Some(host))

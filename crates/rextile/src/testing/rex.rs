@@ -35,6 +35,10 @@ pub enum Answer {
     Ok(Value),
     /// An error response with this code.
     Refuse(&'static str),
+    /// No response, ever.
+    Silence,
+    /// The connection drops instead.
+    HangUp,
 }
 
 type Handler = dyn Fn(&str, &Value) -> Answer + Send + Sync;
@@ -131,6 +135,8 @@ async fn connection(
             &request["payload"],
         ) {
             Answer::Ok(payload) => json!({"type": "response", "id": id, "payload": payload}),
+            Answer::Silence => continue,
+            Answer::HangUp => return,
             Answer::Refuse(code) => {
                 let error = json!({"code": code, "message": "refused by the test"});
                 json!({"type": "response", "id": id, "error": error})
