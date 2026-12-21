@@ -17,6 +17,8 @@ use tokio_rustls::{TlsConnector, client::TlsStream};
 const UNIX_SCHEME: &str = "unix://";
 const TLS_SCHEMES: [&str; 2] = ["https://", "wss://"];
 const PLAIN_SCHEMES: [&str; 2] = ["http://", "ws://"];
+/// `rex` tunnels through `ssh` for these.
+const SSH_SCHEME: &str = "ssh://";
 const HTTPS_PORT: u16 = 443;
 const HTTP_PORT: u16 = 80;
 /// The host name a request over a Unix socket names; any works.
@@ -57,6 +59,10 @@ impl Endpoint {
             return Ok(vec![Self::Unix(text.into())]);
         }
 
+        ensure!(
+            !text.starts_with(SSH_SCHEME),
+            "{SSH_SCHEME} isn't supported: {text}"
+        );
         let (rest, tried): (_, &[Tls]) = if let Some(rest) = strip_any(text, &TLS_SCHEMES) {
             (rest, &[Tls::On])
         } else if let Some(rest) = strip_any(text, &PLAIN_SCHEMES) {
@@ -270,6 +276,12 @@ mod tests {
         for (text, endpoint) in cases {
             assert_eq!(Endpoint::parse(text).unwrap(), [endpoint], "{text}");
         }
+    }
+
+    #[test]
+    fn says_that_ssh_isnt_supported() {
+        let refused = Endpoint::parse("ssh://studio").unwrap_err().to_string();
+        assert_eq!(refused, "ssh:// isn't supported: ssh://studio");
     }
 
     /// As `rex -S` tries one: TLS, then plain.
