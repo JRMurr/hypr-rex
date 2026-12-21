@@ -78,8 +78,9 @@ mod tests {
 
     use futures_util::{SinkExt, StreamExt};
     use serde_json::json;
-    use tokio::net::UnixListener;
+    use tokio::net::{UnixListener, UnixStream};
     use tokio::time::timeout;
+    use tokio_tungstenite::WebSocketStream;
     use tokio_tungstenite::tungstenite::{
         Message,
         handshake::server::{Request, Response},
@@ -97,8 +98,7 @@ mod tests {
         dir.join("rex.sock")
     }
 
-    /// A Rex server that welcomes one client, sends it `event`, then hangs up.
-    async fn serve_once(listener: &UnixListener, event: &str) {
+    async fn upgrade(listener: &UnixListener) -> WebSocketStream<UnixStream> {
         let (stream, _) = listener.accept().await.unwrap();
         let echo_protocol = |request: &Request, mut response: Response| {
             let protocol = request.headers()[SEC_WEBSOCKET_PROTOCOL].clone();
@@ -107,9 +107,14 @@ mod tests {
                 .insert(SEC_WEBSOCKET_PROTOCOL, protocol);
             Ok(response)
         };
-        let mut websocket = tokio_tungstenite::accept_hdr_async(stream, echo_protocol)
+        tokio_tungstenite::accept_hdr_async(stream, echo_protocol)
             .await
-            .unwrap();
+            .unwrap()
+    }
+
+    /// A Rex server that welcomes one client, sends it `event`, then hangs up.
+    async fn serve_once(listener: &UnixListener, event: &str) {
+        let mut websocket = upgrade(listener).await;
 
         websocket.next().await.unwrap().unwrap();
         let welcome = json!({"type": "welcome"});
@@ -179,6 +184,60 @@ mod tests {
         let mut signals = link(server);
         let ((), up) = tokio::join!(serve_once(&listener, "hello"), next_change(&mut signals));
         assert!(matches!(up, Signal::Up(_)));
+    }
+
+    /// What a dead endpoint does once connected to.
+    #[derive(Clone, Copy, Debug)]
+    enum Dead {
+        NeverAccepts,
+        SilentAfterUpgrade,
+        RefusesUpgrade,
+    }
+
+    async fn play_dead(listener: UnixListener, how: Dead) {
+        let mut held = Vec::new();
+        loop {
+            match how {
+                Dead::NeverAccepts => std::future::pending().await,
+                Dead::SilentAfterUpgrade => held.push(upgrade(&listener).await),
+                Dead::RefusesUpgrade => drop(listener.accept().await.unwrap()),
+            }
+        }
+    }
+
+    async fn passes_over(how: Dead) {
+        let path = socket(&format!("{how:?}"));
+        let dead = path.with_file_name("dead.sock");
+        let dead_listener = UnixListener::bind(&dead).unwrap();
+        tokio::spawn(play_dead(dead_listener, how));
+        let listener = UnixListener::bind(&path).unwrap();
+
+        let server = Server::any([dead.to_str().unwrap(), path.to_str().unwrap()]);
+        let mut signals = link(server);
+        let ((), up) = tokio::join!(
+            async {
+                timeout(PATIENCE, serve_once(&listener, "hello"))
+                    .await
+                    .expect("the live endpoint to be tried")
+            },
+            next_change(&mut signals)
+        );
+        assert!(matches!(up, Signal::Up(_)));
+    }
+
+    #[tokio::test]
+    async fn passes_over_an_endpoint_that_never_accepts() {
+        passes_over(Dead::NeverAccepts).await;
+    }
+
+    #[tokio::test]
+    async fn passes_over_an_endpoint_that_accepts_and_stays_silent() {
+        passes_over(Dead::SilentAfterUpgrade).await;
+    }
+
+    #[tokio::test]
+    async fn passes_over_an_endpoint_that_refuses_the_upgrade() {
+        passes_over(Dead::RefusesUpgrade).await;
     }
 
     #[tokio::test]

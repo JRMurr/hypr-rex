@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 
-use super::{Heartbeat, Server};
+use super::{Heartbeat, Server, Socket};
 
 const PROTOCOL: &str = "rex.control.v1";
 const PATH: &str = "/api/control";
@@ -46,25 +46,7 @@ impl Control {
     }
 
     async fn open(server: &Server, events: Option<mpsc::UnboundedSender<Value>>) -> Result<Self> {
-        let mut websocket = server.websocket(PATH, PROTOCOL).await?;
-
-        let hello = json!({
-            "type": "hello",
-            "api_revision": API_REVISION,
-            "client": {"kind": "other", "name": CLIENT_NAME},
-        });
-        websocket.send(Message::text(hello.to_string())).await?;
-        let welcome: Value = match websocket
-            .next()
-            .await
-            .context("control closed before welcome")??
-        {
-            Message::Text(text) => serde_json::from_str(&text)?,
-            other => bail!("expected a welcome, got {other:?}"),
-        };
-        if welcome["type"] != "welcome" {
-            bail!("expected a welcome, got {}", welcome["type"]);
-        }
+        let mut websocket = server.reach(PATH, PROTOCOL, greet).await?;
 
         let (requests, mut pending_requests) = mpsc::channel::<(String, Value, Reply)>(16);
         tokio::spawn(async move {
@@ -148,6 +130,28 @@ impl Control {
         self.call(&format!("{TERMINAL_METHODS}.{method}"), payload)
             .await
     }
+}
+
+/// Say hello and wait for the welcome.
+async fn greet(mut websocket: Socket) -> Result<Socket> {
+    let hello = json!({
+        "type": "hello",
+        "api_revision": API_REVISION,
+        "client": {"kind": "other", "name": CLIENT_NAME},
+    });
+    websocket.send(Message::text(hello.to_string())).await?;
+    let welcome: Value = match websocket
+        .next()
+        .await
+        .context("control closed before welcome")??
+    {
+        Message::Text(text) => serde_json::from_str(&text)?,
+        other => bail!("expected a welcome, got {other:?}"),
+    };
+    if welcome["type"] != "welcome" {
+        bail!("expected a welcome, got {}", welcome["type"]);
+    }
+    Ok(websocket)
 }
 
 /// The connection closed: the call may or may not have run.

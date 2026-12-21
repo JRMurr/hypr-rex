@@ -4,15 +4,11 @@ use anyhow::{Context, Result, bail};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
-use tokio_tungstenite::{
-    WebSocketStream,
-    tungstenite::{Message, protocol::frame::coding::CloseCode},
-};
+use tokio_tungstenite::tungstenite::{Message, protocol::frame::coding::CloseCode};
 
 use super::{
-    Heartbeat, Server,
+    Heartbeat, Server, Socket,
     control::{Block, Control},
-    transport::Transport,
     wire::{self, Answer, Reject, Ticket, Token},
 };
 
@@ -34,7 +30,7 @@ pub struct Resume {
 }
 
 pub struct Stream {
-    websocket: WebSocketStream<Transport>,
+    websocket: Socket,
     heartbeat: Heartbeat,
     resume: Resume,
     /// Marks Rex's own messages in the stream.
@@ -56,6 +52,20 @@ pub enum Next {
 #[derive(Deserialize)]
 struct TicketReply {
     ticket: String,
+}
+
+/// Send the handshake's first message and wait for the answer.
+async fn greet(mut websocket: Socket, first: Vec<u8>) -> Result<(Socket, Answer)> {
+    websocket.send(Message::binary(first)).await?;
+    let answer = match websocket
+        .next()
+        .await
+        .context("data closed during handshake")??
+    {
+        Message::Binary(bytes) => wire::answer(&bytes)?,
+        other => bail!("expected a handshake answer, got {other:?}"),
+    };
+    Ok((websocket, answer))
 }
 
 impl Stream {
@@ -95,17 +105,8 @@ impl Stream {
         first: Vec<u8>,
         received: u64,
     ) -> Result<Result<Self, Reject>> {
-        let mut websocket = server.websocket(PATH, TERMINAL_PROTOCOL).await?;
-        websocket.send(Message::binary(first)).await?;
-
-        let answer = match websocket
-            .next()
-            .await
-            .context("data closed during handshake")??
-        {
-            Message::Binary(bytes) => wire::answer(&bytes)?,
-            other => bail!("expected a handshake answer, got {other:?}"),
-        };
+        let greet = |websocket| greet(websocket, first.clone());
+        let (websocket, answer) = server.reach(PATH, TERMINAL_PROTOCOL, greet).await?;
         let welcome = match answer {
             Answer::Welcome(welcome) => welcome,
             Answer::Reject(reject) => return Ok(Err(reject)),

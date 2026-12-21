@@ -19,6 +19,10 @@ use tokio_tungstenite::{
 
 use transport::{Endpoint, Transport};
 
+type Socket = WebSocketStream<Transport>;
+
+/// How long one endpoint may take, from connecting to Rex's greeting, before the next is tried.
+const ATTEMPT: std::time::Duration = std::time::Duration::from_secs(if cfg!(test) { 1 } else { 5 });
 /// How often a connection pings Rex.
 const PING_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 /// A connection that hears nothing, not even a pong, for this long is lost: over a network, a
@@ -76,12 +80,17 @@ impl Server {
         )
     }
 
-    /// Open a WebSocket at `path` speaking `protocol`, at the first endpoint that answers.
-    async fn websocket(
+    /// Open a WebSocket at `path` speaking `protocol` and `greet` over it, at the first endpoint
+    /// where both work within [`ATTEMPT`].
+    async fn reach<T, F>(
         &self,
         path: &str,
         protocol: &'static str,
-    ) -> Result<WebSocketStream<Transport>> {
+        greet: impl Fn(Socket) -> F,
+    ) -> Result<T>
+    where
+        F: Future<Output = Result<T>>,
+    {
         let mut failed = anyhow::anyhow!("no endpoints");
         for endpoint in &self.0 {
             let endpoint = match endpoint {
@@ -91,23 +100,22 @@ impl Server {
                     continue;
                 }
             };
-            match endpoint.connect().await {
-                Ok(stream) => return open(stream, endpoint, path, protocol).await,
-                Err(err) => {
-                    failed = anyhow::Error::new(err).context(format!("connecting to {endpoint}"));
-                }
-            }
+            let attempt = async { greet(open(endpoint, path, protocol).await?).await };
+            failed = match tokio::time::timeout(ATTEMPT, attempt).await {
+                Ok(Ok(reached)) => return Ok(reached),
+                Ok(Err(err)) => err,
+                Err(_) => anyhow::anyhow!("{endpoint} didn't answer in {}s", ATTEMPT.as_secs()),
+            };
         }
         Err(failed)
     }
 }
 
-async fn open(
-    stream: Transport,
-    endpoint: &Endpoint,
-    path: &str,
-    protocol: &'static str,
-) -> Result<WebSocketStream<Transport>> {
+async fn open(endpoint: &Endpoint, path: &str, protocol: &'static str) -> Result<Socket> {
+    let stream = endpoint
+        .connect()
+        .await
+        .with_context(|| format!("connecting to {endpoint}"))?;
     let mut request = format!("ws://{}{path}", endpoint.host()).into_client_request()?;
     request
         .headers_mut()
