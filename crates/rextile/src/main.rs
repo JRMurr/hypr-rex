@@ -71,7 +71,7 @@ enum Command {
     },
     /// Open a tab with one shell in a session, and show it.
     NewTab { session: String },
-    /// Destroy a session and every block in it.
+    /// Destroy a session and every block in it: by ID, label, or `label @ host` as `ls` prints.
     Kill { session: String },
     /// Close a tab by ID and every block in it, ending their programs.
     CloseTab { tab: String },

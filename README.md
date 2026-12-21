@@ -15,7 +15,7 @@ Rex terminal blocks as Ghostty windows tiled by Hyprland, one special workspace 
 | `rextile toggle` | Toggles the tab shown last, also after a reboot; fails if it is gone |
 | `rextile new [label] [--host H]` | Creates a session with one shell, on host `H` if given, and shows it |
 | `rextile new-tab <session>` | Opens a tab with one shell, and shows it |
-| `rextile kill <session>` | Destroys a session |
+| `rextile kill <session>` | Destroys a session, by ID, label or `label @ host`; refuses a label several share |
 | `rextile close-tab <tab>` | Closes a tab by ID, ending its programs |
 | `rextile move-tab <tab> [--before <tab>] [--to <session>]` | Moves a tab by ID before another, by default to the end, or to another session on its server |
 | `rextile rename <target> [label]` | Renames a session, or a tab by ID; without a label, back to Rex's own |

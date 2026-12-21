@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::net::UnixStream;
@@ -14,6 +14,7 @@ use super::arrange::{AFTER, BEFORE, direction_name};
 use super::ipc::{MoveTab, NewSession, Rename, Reply, Request, Side};
 use crate::actions;
 use crate::hypr;
+use crate::listing::SessionEntry;
 use crate::model::{Direction, LOCAL, Session, Window, class_block, workspace};
 
 const SHELL_FLAVOR: &str = "com.superlogical.terminal.shell";
@@ -264,7 +265,7 @@ impl Daemon {
 
     /// Destroy a session; its windows close when Rex reports it gone.
     async fn kill(&mut self, target: &str) -> Result<Value> {
-        let session = self.session_of(target)?;
+        let session = killed(&self.listing().sessions, target)?;
         self.rex_for(&session)?
             .call::<Value>("session.destroy", json!({"session_id": session}))
             .await?;
@@ -533,6 +534,44 @@ fn find_session<'a>(sessions: &[&'a Session], target: &str) -> Option<&'a Sessio
         .copied()
 }
 
+/// The one session `target` names for a kill: by ID, label, or `label @ host` as `ls` prints it.
+/// A tab or a label several sessions share is refused, rather than ending more than meant.
+fn killed(sessions: &[SessionEntry], target: &str) -> Result<String> {
+    if let Some(session) = sessions.iter().find(|s| s.session_id == target) {
+        return Ok(session.session_id.clone());
+    }
+    if sessions
+        .iter()
+        .any(|s| s.windows.iter().any(|w| w.window_id == target))
+    {
+        bail!("{target} is a tab; kill takes a session");
+    }
+
+    let matching: Vec<&SessionEntry> = sessions
+        .iter()
+        .filter(|s| s.label == target || located(s) == target)
+        .collect();
+    match matching.as_slice() {
+        [] => bail!("no session {target}"),
+        [one] => Ok(one.session_id.clone()),
+        several => {
+            let names: Vec<String> = several
+                .iter()
+                .map(|s| format!("{} ({})", located(s), s.session_id))
+                .collect();
+            bail!("{target} names several sessions: {}", names.join(", "))
+        }
+    }
+}
+
+/// A session's label with its host, as `ls` prints it.
+fn located(session: &SessionEntry) -> String {
+    match &session.host {
+        Some(host) => format!("{} @ {host}", session.label),
+        None => session.label.clone(),
+    }
+}
+
 /// `session.new_split`'s arguments: a shell on `side` of `block`, focused.
 fn split_args(session: &str, block: &str, host: Option<&str>, side: Side) -> Value {
     let (direction, half) = match side {
@@ -584,6 +623,80 @@ mod tests {
                 })
                 .collect(),
             relayed: Default::default(),
+        }
+    }
+
+    fn entry(id: &str, label: &str, host: Option<&str>, tab: &str) -> SessionEntry {
+        SessionEntry {
+            session_id: id.into(),
+            ..crate::listing::tests::session(
+                label,
+                host,
+                vec![crate::listing::tests::tab(tab, "", vec![])],
+            )
+        }
+    }
+
+    #[test]
+    fn kill_takes_a_session_by_id_label_or_label_at_host() {
+        let sessions = [
+            entry("session:a", "work", None, "window:1"),
+            entry("session:b", "work", Some("attic"), "window:2"),
+            entry("session:c", "play", None, "window:3"),
+        ];
+        assert_eq!(killed(&sessions, "session:b").unwrap(), "session:b");
+        assert_eq!(killed(&sessions, "play").unwrap(), "session:c");
+        assert_eq!(killed(&sessions, "work @ attic").unwrap(), "session:b");
+    }
+
+    #[test]
+    fn kill_refuses_a_tab_and_a_repeated_label() {
+        let sessions = [
+            entry("session:a", "work", None, "window:1"),
+            entry("session:b", "work", Some("attic"), "window:2"),
+        ];
+        let tab = killed(&sessions, "window:1").unwrap_err().to_string();
+        assert!(tab.contains("tab"), "{tab}");
+
+        let repeated = killed(&sessions, "work").unwrap_err().to_string();
+        assert!(
+            repeated.contains("session:a") && repeated.contains("work @ attic"),
+            "{repeated}"
+        );
+    }
+
+    /// A label names a session for a kill only when it names exactly one.
+    #[hegel::test]
+    fn kill_by_label_needs_exactly_one_match(tc: hegel::TestCase) {
+        use hegel::generators::{sampled_from, vecs};
+
+        let picks: Vec<(&str, Option<&str>)> = tc.draw(vecs(sampled_from(vec![
+            ("work", None),
+            ("work", Some("attic")),
+            ("play", None),
+            ("play", Some("studio")),
+        ])));
+        let sessions: Vec<SessionEntry> = picks
+            .iter()
+            .enumerate()
+            .map(|(i, (label, host))| {
+                entry(
+                    &format!("session:{i}"),
+                    label,
+                    *host,
+                    &format!("window:{i}"),
+                )
+            })
+            .collect();
+        let label = tc.draw(sampled_from(vec!["work", "play"]));
+
+        let matching: Vec<&SessionEntry> = sessions.iter().filter(|s| s.label == label).collect();
+        match killed(&sessions, label) {
+            Ok(id) => {
+                assert_eq!(matching.len(), 1);
+                assert_eq!(id, matching[0].session_id);
+            }
+            Err(_) => assert_ne!(matching.len(), 1),
         }
     }
 
