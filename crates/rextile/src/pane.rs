@@ -7,7 +7,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt, Stdout},
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt, Stdout},
     signal::unix::{SignalKind, signal},
     sync::watch,
     task::JoinHandle,
@@ -74,7 +74,7 @@ pub async fn run(server: Server, block: Block) -> Result<End> {
     // Outside Hyprland there is no focus to follow.
     let mut focus = Focus::follow(&block).await;
 
-    let mut input = spawn_input(typed_to, typed_in);
+    let mut input = spawn_input(tokio::io::stdin(), typed_to, typed_in);
     let mut winch = signal(SignalKind::window_change())?;
     let mut hangup = signal(SignalKind::hangup())?;
     let mut terminate = signal(SignalKind::terminate())?;
@@ -166,11 +166,15 @@ impl Pane {
         Ok(())
     }
 
+    /// Claim the block; if Rex refuses, as when its tab moved to another session, follow it.
     async fn claim(&mut self) -> Result<()> {
         let Ok(control) = self.rex() else {
             return Ok(());
         };
-        unless_lost(claim(&control, &self.block).await)
+        match claim(&control, &self.block).await {
+            Err(err) if refusal(&err) && self.follow().await => Ok(()),
+            claimed => unless_lost(claimed),
+        }
     }
 
     async fn event(&mut self, event: &Value) {
@@ -216,7 +220,7 @@ impl Pane {
     async fn reopen(&mut self) -> Result<()> {
         match self.open().await {
             Ok(()) => self.delay = FIRST_RETRY,
-            Err(err) if err.downcast_ref::<Refusal>().is_some() => {
+            Err(err) if refusal(&err) => {
                 if !self.follow().await {
                     return Err(err.context("opening the stream"));
                 }
@@ -497,11 +501,11 @@ async fn program_title(control: &Control, block: &Block) -> Result<String> {
 /// Type stdin into the block, in order, until stdin closes. What is typed while Rex is away is
 /// dropped: held, it would land in whatever runs once Rex is back.
 fn spawn_input(
+    mut stdin: impl AsyncRead + Unpin + Send + 'static,
     control: watch::Receiver<Option<Control>>,
-    block: watch::Receiver<Block>,
+    mut block: watch::Receiver<Block>,
 ) -> JoinHandle<Result<()>> {
     tokio::spawn(async move {
-        let mut stdin = tokio::io::stdin();
         let mut buffer = vec![0; STDIN_BUFFER];
         let mut chunks = Utf8Chunks::default();
         loop {
@@ -517,13 +521,30 @@ fn spawn_input(
             let Some(control) = control.borrow().clone() else {
                 continue;
             };
-            let block = block.borrow().clone();
-            let written = control
-                .terminal::<Value>(&block, "write", json!({"data": text}))
-                .await;
-            unless_lost(written.map(drop))?;
+            loop {
+                let target = block.borrow_and_update().clone();
+                let written = control
+                    .terminal::<Value>(&target, "write", json!({"data": text}))
+                    .await;
+                match written {
+                    Err(err) if refusal(&err) => {}
+                    other => {
+                        unless_lost(other.map(drop))?;
+                        break;
+                    }
+                }
+                // Its tab may be moving to another session: sent again once the pane follows.
+                // If none holds it, the pane ends.
+                if block.changed().await.is_err() {
+                    return Ok(());
+                }
+            }
         }
     })
+}
+
+fn refusal(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<Refusal>().is_some()
 }
 
 /// Something a program asks the client that owns its block to do, such as `rex open`.
@@ -593,6 +614,56 @@ mod tests {
             "block_id": block, "creator_name": "com.superlogical.terminal",
             "name": "title_changed", "payload": {"title": title},
         }})
+    }
+
+    /// Typed while the block's tab moves to another session: Rex refuses it for the old one
+    /// until the pane has followed, and it then goes to the new one.
+    #[tokio::test]
+    async fn typing_follows_a_moved_tab() {
+        use std::sync::{Arc, Mutex};
+
+        use crate::testing::{Answer, PATIENCE, fake_rex, scratch};
+
+        let typed = Arc::new(Mutex::new(String::new()));
+        let written = typed.clone();
+        let endpoint = fake_rex(&scratch("moved-tab"), move |method, payload| {
+            if method != "com.superlogical.terminal.write" {
+                return Answer::Ok(json!({}));
+            }
+            if payload["session_id"] == "session:a" {
+                return Answer::Refuse("not_found");
+            }
+            written
+                .lock()
+                .unwrap()
+                .push_str(payload["args"]["data"].as_str().unwrap());
+            Answer::Ok(json!({}))
+        });
+        let (control, _events) = Control::subscribe(&Server::parse(&endpoint)).await.unwrap();
+
+        let (mut keyboard, stdin) = tokio::io::duplex(64);
+        let (_control, typed_to) = watch::channel(Some(control));
+        let (moved, typed_in) = watch::channel(block());
+        let input = spawn_input(stdin, typed_to, typed_in);
+
+        keyboard.write_all(b"echo ").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        moved.send_replace(Block {
+            session: "session:b".into(),
+            ..block()
+        });
+        keyboard.write_all(b"moved").await.unwrap();
+
+        let deadline = Instant::now() + PATIENCE;
+        while typed.lock().unwrap().as_str() != "echo moved" {
+            assert!(!input.is_finished(), "input stopped: {:?}", input.await);
+            assert!(
+                Instant::now() < deadline,
+                "typed {:?}",
+                typed.lock().unwrap()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     #[test]

@@ -110,6 +110,7 @@ pkgs.testers.runNixOSTest {
     ''
       ${base.prelude}
       import re
+      import shlex
 
       def tab(label):
           listed = json.loads(rextile("ls --json"))
@@ -653,7 +654,18 @@ pkgs.testers.runNixOSTest {
           assert ids("mover") == [first, second], ids("mover")
 
           block = tabs("mover")[1]["blocks"][0]["block_id"]
+          # A pane of its own, typed into while the tab moves: every key arrives.
+          KEYS = 150
+          keys = f"printf 'echo moved-'; for i in $(seq {KEYS}); do printf x; sleep 0.01; done; echo; sleep 3"
+          pane = f"stty cols 100 rows 30; exec rextile pane --endpoint ${rexSocket} {session_id('mover')} {block}"
+          typing = f"(sleep 2; {keys}) | script -qec {shlex.quote(pane)} /tmp/typed > /dev/null 2>&1 &"
+          machine.succeed(f"as-user sh -c {shlex.quote(typing)}")
+          time.sleep(2.5)
           rextile(f"move-tab {second} --to keeper")
+          machine.wait_until_succeeds(
+              f"as-user rex -S ${rexSocket} --autostart=false capture -b {block} | tr -d '\n' | grep -qE '[^ ]moved-x{{{KEYS}}}'",
+              timeout=10 * SLOW,
+          )
           assert ids("mover") == [first], ids("mover")
           moved = tabs("keeper")[-1]
           assert moved["window_id"] == second, tabs("keeper")
