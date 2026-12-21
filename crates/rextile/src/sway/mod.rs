@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::{Context, Result, bail, ensure};
+use async_trait::async_trait;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -18,7 +19,7 @@ use tokio::io::{AsyncRead, BufReader};
 use tokio::net::UnixStream;
 
 use crate::model::{Tree, is_workspace};
-use crate::wm::{Event, Placed, Rearranged, answers, newest};
+use crate::wm::{self, Event, Placed, Rearranged, Wm, answers, newest};
 use layout::{Held, Size};
 use wire::Kind;
 
@@ -189,89 +190,12 @@ impl Sway {
     }
 
     /// Run sway commands, as in its config; `;` separates several.
-    pub async fn run(&self, commands: &str) -> Result<()> {
+    async fn run(&self, commands: &str) -> Result<()> {
         let outcomes: Vec<Outcome> = self.ask(Kind::RunCommand, commands).await?;
         let Some(failed) = outcomes.into_iter().find(|o| !o.success) else {
             return Ok(());
         };
         bail!("{commands}: {}", failed.error.unwrap_or_default());
-    }
-
-    /// Run `command` through the shell, as a key binding would.
-    pub async fn exec(&self, command: &str) -> Result<()> {
-        self.run(&exec(command)).await
-    }
-
-    /// Run `command` through the shell; its window, of `class`, opens in `tab`, and takes focus
-    /// only if the tab has it.
-    pub async fn spawn(&self, command: &str, class: &str, tab: &str) -> Result<()> {
-        let class = class.replace('.', r"\.");
-        let assign = format!(r#"assign [app_id="^{class}$"] workspace {tab}"#);
-        self.run(&format!("{assign}; {}", exec(command))).await
-    }
-
-    /// Show a tab on the focused output, or focus the one that shows it.
-    pub async fn show(&self, tab: &str) -> Result<()> {
-        let screen = Screen(self.workspaces().await?);
-        let Some(here) = screen.focused() else {
-            bail!("sway has no output to show {tab} on");
-        };
-        if !is_workspace(&here.name) {
-            let mut replaced = self.replaced.lock().expect("no panic holds it");
-            replaced.insert(here.output.clone(), here.name.clone());
-        }
-
-        let away = screen
-            .named(tab)
-            .filter(|t| !t.visible && t.output != here.output);
-        let fetch = away.map(|_| {
-            let output = quoted(&here.output);
-            format!(r#"[workspace="^{tab}$"] move workspace to output {output}; "#)
-        });
-        let fetch = fetch.unwrap_or_default();
-        self.run(&format!("{fetch}{}", switch(tab))).await
-    }
-
-    /// Hide a tab, on whichever output shows it: the workspace it replaced comes back. Focus on
-    /// another output stays there.
-    pub async fn hide(&self, tab: &str) -> Result<()> {
-        let screen = Screen(self.workspaces().await?);
-        let Some(shown) = screen.named(tab).filter(|t| t.visible) else {
-            return Ok(());
-        };
-        let replaced = {
-            let replaced = self.replaced.lock().expect("no panic holds it");
-            replaced.get(&shown.output).cloned()
-        };
-        let back = switch(&screen.beneath(&shown.output, replaced));
-
-        let elsewhere = screen.focused().filter(|w| w.output != shown.output);
-        let Some(elsewhere) = elsewhere else {
-            return self.run(&back).await;
-        };
-        let (there, here) = (quoted(&shown.output), quoted(&elsewhere.output));
-        self.run(&format!(
-            "focus output {there}; {back}; focus output {here}"
-        ))
-        .await
-    }
-
-    /// Lay a tab's panes out as its tree has them. Panes that aren't tiled in it are left out.
-    pub async fn arrange(&self, tab: &str, tree: &Tree) -> Result<()> {
-        self.settled().remove(tab);
-        let Some(tree) = self.lay_out(tab, tree).await? else {
-            return Ok(());
-        };
-
-        let screen = self.tree().await?;
-        let settled = screen
-            .workspace(tab)
-            .and_then(|workspace| Held::of(workspace, &tree))
-            .and_then(|held| Settled::new(&held, tree));
-        if let Some(settled) = settled {
-            self.settled().insert(tab.into(), settled);
-        }
-        Ok(())
     }
 
     /// Gives the part of the tree laid out: `None` if there was nothing to.
@@ -300,9 +224,109 @@ impl Sway {
         Ok(Some(tree))
     }
 
+    fn settled(&self) -> MutexGuard<'_, BTreeMap<String, Settled>> {
+        self.settled.lock().expect("no panic holds it")
+    }
+
+    async fn size(&self, held: &Held<'_>, tree: &Tree) -> Result<()> {
+        let commands = layout::resize(held, tree);
+        if commands.is_empty() {
+            return Ok(());
+        }
+        self.run(&commands.join("; ")).await
+    }
+
+    async fn workspaces(&self) -> Result<Vec<Workspace>> {
+        self.ask(Kind::GetWorkspaces, "").await
+    }
+
+    async fn tree(&self) -> Result<Node> {
+        self.ask(Kind::GetTree, "").await
+    }
+}
+
+#[async_trait]
+impl Wm for Sway {
+    async fn exec(&self, command: &str) -> Result<()> {
+        self.run(&exec(command)).await
+    }
+
+    async fn spawn(&self, command: &str, class: &str, tab: &str) -> Result<()> {
+        let class = class.replace('.', r"\.");
+        let assign = format!(r#"assign [app_id="^{class}$"] workspace {tab}"#);
+        self.run(&format!("{assign}; {}", exec(command))).await
+    }
+
+    async fn show(&self, tab: &str) -> Result<()> {
+        let screen = Screen(self.workspaces().await?);
+        let Some(here) = screen.focused() else {
+            bail!("sway has no output to show {tab} on");
+        };
+        if !is_workspace(&here.name) {
+            let mut replaced = self.replaced.lock().expect("no panic holds it");
+            replaced.insert(here.output.clone(), here.name.clone());
+        }
+
+        let away = screen
+            .named(tab)
+            .filter(|t| !t.visible && t.output != here.output);
+        let fetch = away.map(|_| {
+            let output = quoted(&here.output);
+            format!(r#"[workspace="^{tab}$"] move workspace to output {output}; "#)
+        });
+        let fetch = fetch.unwrap_or_default();
+        self.run(&format!("{fetch}{}", switch(tab))).await
+    }
+
+    /// The workspace the tab replaced comes back.
+    async fn hide(&self, tab: &str) -> Result<()> {
+        let screen = Screen(self.workspaces().await?);
+        let Some(shown) = screen.named(tab).filter(|t| t.visible) else {
+            return Ok(());
+        };
+        let replaced = {
+            let replaced = self.replaced.lock().expect("no panic holds it");
+            replaced.get(&shown.output).cloned()
+        };
+        let back = switch(&screen.beneath(&shown.output, replaced));
+
+        let elsewhere = screen.focused().filter(|w| w.output != shown.output);
+        let Some(elsewhere) = elsewhere else {
+            return self.run(&back).await;
+        };
+        let (there, here) = (quoted(&shown.output), quoted(&elsewhere.output));
+        self.run(&format!(
+            "focus output {there}; {back}; focus output {here}"
+        ))
+        .await
+    }
+
+    /// Sway places only windows that are there.
+    fn arrangeable(&self, tree: &Tree, open: &BTreeSet<String>) -> Option<Tree> {
+        tree.only(&|block| open.contains(block))
+    }
+
+    /// Panes that aren't tiled in the tab are left out.
+    async fn arrange(&self, tab: &str, tree: &Tree) -> Result<()> {
+        self.settled().remove(tab);
+        let Some(tree) = self.lay_out(tab, tree).await? else {
+            return Ok(());
+        };
+
+        let screen = self.tree().await?;
+        let settled = screen
+            .workspace(tab)
+            .and_then(|workspace| Held::of(workspace, &tree))
+            .and_then(|held| Settled::new(&held, tree));
+        if let Some(settled) = settled {
+            self.settled().insert(tab.into(), settled);
+        }
+        Ok(())
+    }
+
     /// The tabs whose panes the user laid out anew since they were arranged, or since this was
     /// last asked. One with panes come or gone isn't told: it is about to be arranged.
-    pub async fn rearranged(&self) -> Result<Vec<Rearranged>> {
+    async fn rearranged(&self) -> Result<Vec<Rearranged>> {
         let screen = self.tree().await?;
         let known: Vec<(String, Settled)> = self.settled().clone().into_iter().collect();
         let mut rearranged = Vec::new();
@@ -344,53 +368,39 @@ impl Sway {
         Ok(rearranged)
     }
 
-    fn settled(&self) -> MutexGuard<'_, BTreeMap<String, Settled>> {
-        self.settled.lock().expect("no panic holds it")
+    fn misses_resizes(&self) -> bool {
+        true
     }
 
-    async fn size(&self, held: &Held<'_>, tree: &Tree) -> Result<()> {
-        let commands = layout::resize(held, tree);
-        if commands.is_empty() {
-            return Ok(());
-        }
-        self.run(&commands.join("; ")).await
+    /// An emptied workspace stays on screen.
+    async fn forget(&self, tab: &str) -> Result<()> {
+        self.hide(tab).await
     }
 
-    /// Move a window to a tab, without moving focus.
-    pub async fn move_to(&self, address: &str, tab: &str) -> Result<()> {
+    async fn move_to(&self, address: &str, tab: &str) -> Result<()> {
         self.run(&format!(
             "[con_id={address}] move --no-auto-back-and-forth container to workspace {tab}"
         ))
         .await
     }
 
-    pub async fn close(&self, address: &str) -> Result<()> {
+    async fn close(&self, address: &str) -> Result<()> {
         self.run(&format!("[con_id={address}] kill")).await
     }
 
-    pub async fn windows(&self) -> Result<Vec<Placed>> {
+    async fn windows(&self) -> Result<Vec<Placed>> {
         Ok(self.tree().await?.windows())
     }
 
-    /// The focused window's class; `None` without a focused window.
-    pub async fn focused(&self) -> Result<Option<String>> {
+    async fn focused(&self) -> Result<Option<String>> {
         Ok(self.tree().await?.focused())
     }
 
-    /// The tabs shown on any output.
-    pub async fn shown_tabs(&self) -> Result<BTreeSet<String>> {
+    async fn shown_tabs(&self) -> Result<BTreeSet<String>> {
         Ok(shown(self.workspaces().await?))
     }
 
-    async fn workspaces(&self) -> Result<Vec<Workspace>> {
-        self.ask(Kind::GetWorkspaces, "").await
-    }
-
-    async fn tree(&self) -> Result<Node> {
-        self.ask(Kind::GetTree, "").await
-    }
-
-    pub async fn events(&self) -> Result<Events> {
+    async fn events(&self) -> Result<Box<dyn wm::Events>> {
         let mut socket = self.connect().await?;
         let wanted = json!(EVENTS).to_string();
         wire::write(&mut socket, Kind::Subscribe, &wanted).await?;
@@ -399,7 +409,7 @@ impl Sway {
             .context("sway closed the connection")?;
         let outcome: Outcome = serde_json::from_str(&answer.payload)?;
         ensure!(outcome.success, "sway sends no events");
-        Ok(Events(BufReader::new(socket)))
+        Ok(Box::new(Events(BufReader::new(socket))))
     }
 }
 
@@ -466,9 +476,9 @@ fn shown(workspaces: Vec<Workspace>) -> BTreeSet<String> {
 
 pub struct Events<R = UnixStream>(BufReader<R>);
 
-impl<R: AsyncRead + Unpin> Events<R> {
-    /// The next event; `None` when sway closes the socket.
-    pub async fn next(&mut self) -> Result<Option<Event>> {
+#[async_trait]
+impl<R: AsyncRead + Send + Unpin> wm::Events for Events<R> {
+    async fn next(&mut self) -> Result<Option<Event>> {
         let Some(message) = wire::read(&mut self.0).await? else {
             return Ok(None);
         };

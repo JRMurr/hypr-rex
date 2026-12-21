@@ -1,5 +1,6 @@
-//! A daemon running against a fake Rex and a fake Hyprland, for tests.
+//! A daemon running against a fake Rex and a fake window manager, for tests.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -8,7 +9,7 @@ use tokio::task::JoinHandle;
 
 use super::ipc::{Request, send};
 use super::{Launcher, last::Last, run_in};
-use crate::testing::{Answer, FakeHypr, PATIENCE, fake_hypr, fake_rex, scratch, view};
+use crate::testing::{Answer, FakeWm, PATIENCE, fake_rex, scratch, view};
 
 pub const SESSION: &str = "session:00000000-0000-0000-0000-00000000aaaa";
 pub const TAB: &str = "window:00000000-0000-0000-0000-00000000bbbb";
@@ -19,7 +20,7 @@ pub const PICKER: &str = "wofi --dmenu";
 
 pub struct Rig {
     pub daemon: JoinHandle<anyhow::Result<()>>,
-    pub hypr: FakeHypr,
+    pub wm: FakeWm,
 }
 
 impl Rig {
@@ -35,7 +36,7 @@ impl Rig {
         unsafe { std::env::set_var("XDG_RUNTIME_DIR", &dir) };
 
         let endpoint = fake_rex(&dir, handler);
-        let (hypr, fake) = fake_hypr(&dir);
+        let wm = FakeWm::default();
         let listener = UnixListener::bind(super::ipc::socket().unwrap()).unwrap();
         let launcher = Launcher {
             terminal: "ghostty".into(),
@@ -45,7 +46,7 @@ impl Rig {
         };
         let last = Last::read(dir.join("last-tab"));
         let daemon = tokio::spawn(run_in(
-            hypr,
+            Arc::new(wm.clone()),
             endpoint,
             launcher,
             None,
@@ -53,7 +54,7 @@ impl Rig {
             last,
             listener,
         ));
-        Self { daemon, hypr: fake }
+        Self { daemon, wm }
     }
 
     /// Wait until `ls --json` gives what `check` accepts, or fail if the daemon stops first.

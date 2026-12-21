@@ -1,0 +1,176 @@
+//! A stand-in for a window manager. It holds windows and tabs as a real one would, and tells what
+//! changes in them.
+
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use anyhow::{Result, ensure};
+use async_trait::async_trait;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+use crate::model::Tree;
+use crate::wm::{Event, Events, Placed, Rearranged, Wm};
+
+/// Clones share one state: a test keeps one and gives the daemon another.
+#[derive(Clone, Default)]
+pub struct FakeWm(Arc<Mutex<State>>);
+
+#[derive(Default)]
+struct State {
+    windows: Vec<Placed>,
+    /// Windows opened so far, which numbers the next.
+    opened: usize,
+    shown: Option<String>,
+    /// Each tab laid out and the tree given, oldest first.
+    arranged: Vec<(String, Tree)>,
+    rearranged: Vec<Rearranged>,
+    listeners: Vec<UnboundedSender<Event>>,
+}
+
+impl State {
+    fn tell(&mut self, event: Event) {
+        self.listeners.retain(|l| l.send(event.clone()).is_ok());
+    }
+
+    fn window(&mut self, address: &str) -> Result<&mut Placed> {
+        let window = self.windows.iter_mut().find(|w| w.address == address);
+        window.ok_or_else(|| anyhow::anyhow!("no window {address}"))
+    }
+}
+
+impl FakeWm {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.0.lock().expect("no panic holds it")
+    }
+
+    /// Send an event to who listens.
+    pub fn tell(&self, event: Event) {
+        self.state().tell(event);
+    }
+
+    /// The user lays a tab out anew, and only a binding's event hints at it.
+    pub fn rearrange(&self, rearranged: Rearranged) {
+        let mut state = self.state();
+        state.rearranged.push(rearranged);
+        state.tell(Event::BindingRan);
+    }
+
+    /// The trees tabs were laid out by, oldest first.
+    pub fn arranged(&self) -> Vec<Tree> {
+        let state = self.state();
+        state
+            .arranged
+            .iter()
+            .map(|(_, tree)| tree.clone())
+            .collect()
+    }
+
+    /// The classes of the windows in a tab.
+    pub fn classes(&self, tab: &str) -> BTreeSet<String> {
+        let state = self.state();
+        let within = state
+            .windows
+            .iter()
+            .filter(|w| w.hidden.as_deref() == Some(tab));
+        within.map(|w| w.class.clone()).collect()
+    }
+}
+
+#[async_trait]
+impl Wm for FakeWm {
+    async fn arrange(&self, tab: &str, tree: &Tree) -> Result<()> {
+        self.state().arranged.push((tab.into(), tree.clone()));
+        Ok(())
+    }
+
+    async fn rearranged(&self) -> Result<Vec<Rearranged>> {
+        Ok(std::mem::take(&mut self.state().rearranged))
+    }
+
+    async fn forget(&self, _tab: &str) -> Result<()> {
+        Ok(())
+    }
+
+    async fn exec(&self, _command: &str) -> Result<()> {
+        Ok(())
+    }
+
+    async fn spawn(&self, _command: &str, class: &str, tab: &str) -> Result<()> {
+        let mut state = self.state();
+        state.opened += 1;
+        let address = state.opened.to_string();
+        state.windows.push(Placed {
+            address: address.clone(),
+            class: class.into(),
+            hidden: Some(tab.into()),
+        });
+        state.tell(Event::WindowOpened {
+            address,
+            class: class.into(),
+        });
+        Ok(())
+    }
+
+    async fn show(&self, tab: &str) -> Result<()> {
+        let mut state = self.state();
+        state.shown = Some(tab.into());
+        state.tell(Event::TabShown(Some(tab.into())));
+        Ok(())
+    }
+
+    async fn hide(&self, tab: &str) -> Result<()> {
+        let mut state = self.state();
+        if state.shown.as_deref() == Some(tab) {
+            state.shown = None;
+            state.tell(Event::TabShown(None));
+        }
+        Ok(())
+    }
+
+    async fn move_to(&self, address: &str, tab: &str) -> Result<()> {
+        let mut state = self.state();
+        state.window(address)?.hidden = Some(tab.into());
+        state.tell(Event::WindowMoved {
+            address: address.into(),
+        });
+        Ok(())
+    }
+
+    async fn close(&self, address: &str) -> Result<()> {
+        let mut state = self.state();
+        let before = state.windows.len();
+        state.windows.retain(|w| w.address != address);
+        ensure!(state.windows.len() < before, "no window {address}");
+        state.tell(Event::WindowClosed {
+            address: address.into(),
+        });
+        Ok(())
+    }
+
+    async fn windows(&self) -> Result<Vec<Placed>> {
+        Ok(self.state().windows.clone())
+    }
+
+    async fn focused(&self) -> Result<Option<String>> {
+        Ok(None)
+    }
+
+    async fn shown_tabs(&self) -> Result<BTreeSet<String>> {
+        Ok(self.state().shown.iter().cloned().collect())
+    }
+
+    async fn events(&self) -> Result<Box<dyn Events>> {
+        let (listener, events) = unbounded_channel();
+        self.state().listeners.push(listener);
+        Ok(Box::new(Told(events)))
+    }
+}
+
+struct Told(UnboundedReceiver<Event>);
+
+#[async_trait]
+impl Events for Told {
+    async fn next(&mut self) -> Result<Option<Event>> {
+        Ok(self.0.recv().await)
+    }
+}

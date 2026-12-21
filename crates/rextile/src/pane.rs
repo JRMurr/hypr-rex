@@ -27,7 +27,7 @@ use crate::{
         link::{Signal, Signals, link},
     },
     screen, title, tty,
-    wm::{self, Event, Wm},
+    wm::{self, Event},
 };
 
 /// Full reset (RIS): the blank terminal a paint starts from.
@@ -416,7 +416,7 @@ async fn claim(control: &Control, block: &Block) -> Result<()> {
 
 /// Focus changes, watched for this block's window.
 struct Focus {
-    events: Option<wm::Events>,
+    events: Option<Box<dyn wm::Events>>,
     class: String,
     /// Whether the window manager needs the pane to tell that its size changed.
     misses_resizes: bool,
@@ -424,7 +424,7 @@ struct Focus {
 
 impl Focus {
     async fn follow(block: &Block) -> Self {
-        let wm = Wm::find().ok();
+        let wm = wm::find().ok();
         let events = match &wm {
             Some(wm) => wm.events().await.ok(),
             None => None,

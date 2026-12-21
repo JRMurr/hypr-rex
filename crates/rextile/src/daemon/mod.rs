@@ -18,6 +18,7 @@ mod sessions;
 mod state;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -29,7 +30,7 @@ use crate::model::{LOCAL, Session, Tree, block_class, class_block, workspace};
 use crate::rex::control::{Control, Lost, unless_lost};
 use crate::rex::event::Event as RexEvent;
 use crate::status::{Report, Reports, Sight};
-use crate::wm::{Event, Placed, Wm};
+use crate::wm::{self, Event, Placed, Wm};
 use forwards::Forwards;
 use hosts::{Hosts, Listed};
 use last::Last;
@@ -52,7 +53,7 @@ struct Daemon {
     /// The servers followed. While one is away, what it last said is kept, windows and all,
     /// until it is back.
     hosts: Hosts,
-    wm: Wm,
+    wm: Arc<dyn Wm>,
     forwards: Forwards,
     launcher: Launcher,
     sessions: Sessions,
@@ -87,7 +88,7 @@ pub async fn run(
     hook: Option<String>,
     picker: String,
 ) -> Result<()> {
-    let wm = Wm::find()?;
+    let wm = wm::find()?;
     let listener = ipc::listen(&ipc::socket()?)?;
     run_in(
         wm,
@@ -103,7 +104,7 @@ pub async fn run(
 
 /// Run with what [`run`] finds in the environment.
 async fn run_in(
-    wm: Wm,
+    wm: Arc<dyn Wm>,
     endpoint: String,
     launcher: Launcher,
     hook: Option<String>,
@@ -540,9 +541,11 @@ mod tests {
     use super::ipc::{MoveTab, NewSession, Rename, open};
     use super::ipc::{Request, send};
     use super::rig::{BLOCK, Rig, SESSION, TAB, one_session};
-    use crate::model::{TERMINAL_CREATOR, block_class};
+    use crate::model::{Direction, Intent, Split, TERMINAL_CREATOR, Tree, block_class, workspace};
     use crate::testing::{Answer, PATIENCE, eventually, fake_rex, scratch, view};
+    use crate::wm::{Event, Rearranged};
     use serde_json::{Value, json};
+    use std::collections::BTreeSet;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
@@ -710,9 +713,11 @@ mod tests {
             send(&Request::Show(TAB.into())).await.unwrap();
 
             send(change).await.unwrap();
-            let asked = rig.hypr.asked.lock().unwrap().join("\n");
-            assert!(asked.contains(BLOCK), "{asked}");
-            assert!(asked.contains(ADDED), "after {change:?}: {asked}");
+            assert_eq!(
+                rig.wm.classes(&workspace(SESSION, TAB)),
+                BTreeSet::from([block_class(BLOCK), block_class(ADDED)]),
+                "after {change:?}"
+            );
             rig.daemon.abort();
         }
     }
@@ -734,17 +739,65 @@ mod tests {
             .await;
             rig.until(|listing| listing.contains(OTHER)).await;
 
-            let given = || {
-                let asked = rig.hypr.asked.lock().unwrap();
-                asked.iter().filter(|a| a.contains("ratio = 0.5")).count()
-            };
-            assert_eq!(given(), 1, "{name}");
-            let (before, after) = (block_class(BLOCK), block_class(OTHER));
-            let resize = format!("custom>>rextile>>resize horizontal {before} {after} 0.7");
-            rig.hypr.events.send(resize).unwrap();
-            eventually("Rex's tree to go back in", || given() == 2).await;
+            let given = side_by_side(OTHER, 0.5);
+            assert_eq!(rig.wm.arranged(), std::slice::from_ref(&given), "{name}");
+            rig.wm.tell(Event::Arranged(Intent::Resize {
+                direction: Direction::Horizontal,
+                before: BLOCK.into(),
+                after: OTHER.into(),
+                ratio: 0.7,
+            }));
+            eventually("Rex's tree to go back in", || {
+                rig.wm.arranged() == [given.clone(), given.clone()]
+            })
+            .await;
             rig.daemon.abort();
         }
+    }
+
+    /// Where only the windows tell what the user did, Rex gets it, and they aren't laid out again.
+    #[tokio::test]
+    async fn a_resize_no_event_tells_reaches_rex() {
+        const OTHER: &str = "block:00000000-0000-0000-0000-00000000dddd";
+        let resized = Arc::new(AtomicBool::new(false));
+        let rex_resized = resized.clone();
+        let rig = Rig::start("untold-resize", move |method, payload| {
+            if method == "session.resize_pane" {
+                assert_eq!(payload["ratio"], 0.7);
+                rex_resized.store(true, Ordering::SeqCst);
+            }
+            if method != "session.view" {
+                return one_session(method, payload);
+            }
+            let mut view = view(SESSION, TAB, &[BLOCK, OTHER]);
+            if rex_resized.load(Ordering::SeqCst) {
+                view["revision"] = json!(2);
+                view["windows"][0]["layers"][0]["layout"]["split"]["ratio"] = json!(0.7);
+            }
+            Answer::Ok(view)
+        })
+        .await;
+        rig.until(|listing| listing.contains(OTHER)).await;
+
+        rig.wm.rearrange(Rearranged {
+            tab: workspace(SESSION, TAB),
+            was: side_by_side(OTHER, 0.5),
+            now: side_by_side(OTHER, 0.7),
+        });
+        eventually("Rex to be told", || resized.load(Ordering::SeqCst)).await;
+        // Answered only after the daemon is done with the change.
+        send(&Request::Show(TAB.into())).await.unwrap();
+        assert_eq!(rig.wm.arranged(), [side_by_side(OTHER, 0.5)]);
+    }
+
+    /// The tab's block and `other` next to each other.
+    fn side_by_side(other: &str, ratio: f64) -> Tree {
+        Tree::Split(Box::new(Split {
+            direction: Direction::Horizontal,
+            ratio,
+            before: Tree::Leaf(BLOCK.into()),
+            after: Tree::Leaf(other.into()),
+        }))
     }
 
     /// Listing ports asks every pane, and one that never answers takes up the whole timeout.

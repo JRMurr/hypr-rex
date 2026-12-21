@@ -4,12 +4,14 @@
 use std::collections::BTreeSet;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use async_trait::async_trait;
 
-use crate::hypr::{self, Hypr};
+use crate::hypr::Hypr;
 use crate::model::{Intent, Tree};
-use crate::sway::{self, Sway};
+use crate::sway::Sway;
 
 /// A window on the screen or in a tab.
 #[derive(Clone, Debug)]
@@ -30,7 +32,7 @@ pub struct Rearranged {
 }
 
 /// The events the daemon acts on; others are `Other`.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     WindowOpened {
         address: String,
@@ -57,165 +59,87 @@ pub enum Event {
     Other,
 }
 
-#[derive(Clone, Debug)]
-pub enum Wm {
-    Hypr(Hypr),
-    Sway(Sway),
-}
-
-impl Wm {
-    /// The one the environment names, or else one that runs: a systemd service can start before
-    /// their environment is imported, or keep that of an earlier session.
-    pub fn find() -> Result<Self> {
-        let runtime = std::env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is not set")?;
-        let runtime = Path::new(&runtime);
-        Hypr::named(runtime)
-            .map(Self::Hypr)
-            .or_else(|| Sway::named().map(Self::Sway))
-            .or_else(|| Hypr::running(runtime).map(Self::Hypr))
-            .or_else(|| Sway::running(runtime).map(Self::Sway))
-            .with_context(|| format!("no running Hyprland or sway in {}", runtime.display()))
-    }
-
+/// What rextile asks of a window manager. The defaults suit one whose events tell all that the
+/// user does.
+#[async_trait]
+pub trait Wm: Send + Sync {
     /// Get it ready for [`Self::arrange`], which starts from nothing.
-    pub async fn install(&self) -> Result<()> {
-        match self {
-            Self::Hypr(hypr) => hypr.install().await,
-            Self::Sway(_) => Ok(()),
-        }
+    async fn install(&self) -> Result<()> {
+        Ok(())
     }
 
     /// The part of a tab's tree to [`Self::arrange`] while windows of `open` blocks are in the
-    /// tab: Hyprland places a window as it opens, sway only those that are there.
-    pub fn arrangeable(&self, tree: &Tree, open: &BTreeSet<String>) -> Option<Tree> {
-        match self {
-            Self::Hypr(_) => Some(tree.clone()),
-            Self::Sway(_) => tree.only(&|block| open.contains(block)),
-        }
+    /// tab.
+    fn arrangeable(&self, tree: &Tree, _open: &BTreeSet<String>) -> Option<Tree> {
+        Some(tree.clone())
     }
 
     /// Lay a tab's windows out as its tree has them.
-    pub async fn arrange(&self, tab: &str, tree: &Tree) -> Result<()> {
-        match self {
-            Self::Hypr(hypr) => hypr.arrange(tab, Some(tree)).await,
-            Self::Sway(sway) => sway.arrange(tab, tree).await,
-        }
-    }
+    async fn arrange(&self, tab: &str, tree: &Tree) -> Result<()>;
 
-    /// What the user changed since that no event tells. Hyprland's layout tells it all:
-    /// [`Event::Arranged`].
-    pub async fn rearranged(&self) -> Result<Vec<Rearranged>> {
-        match self {
-            Self::Hypr(_) => Ok(Vec::new()),
-            Self::Sway(sway) => sway.rearranged().await,
-        }
+    /// What the user changed since that no event tells, unlike [`Event::Arranged`].
+    async fn rearranged(&self) -> Result<Vec<Rearranged>> {
+        Ok(Vec::new())
     }
 
     /// Whether panes are to tell the daemon that their size changed.
-    pub fn misses_resizes(&self) -> bool {
-        matches!(self, Self::Sway(_))
+    fn misses_resizes(&self) -> bool {
+        false
     }
 
     /// Leave a tab that is no more.
-    pub async fn forget(&self, tab: &str) -> Result<()> {
-        match self {
-            Self::Hypr(hypr) => hypr.arrange(tab, None).await,
-            // An emptied workspace stays on screen.
-            Self::Sway(sway) => sway.hide(tab).await,
-        }
-    }
+    async fn forget(&self, tab: &str) -> Result<()>;
 
     /// Run `command` through the shell, as a key binding would.
-    pub async fn run(&self, command: &str) -> Result<()> {
-        match self {
-            Self::Hypr(hypr) => hypr.run(command).await,
-            Self::Sway(sway) => sway.exec(command).await,
-        }
-    }
+    async fn exec(&self, command: &str) -> Result<()>;
 
-    /// Run `command` through the shell; its window, of `class`, opens in `tab`.
-    pub async fn spawn(&self, command: &str, class: &str, tab: &str) -> Result<()> {
-        match self {
-            Self::Hypr(hypr) => hypr.spawn(command, tab).await,
-            Self::Sway(sway) => sway.spawn(command, class, tab).await,
-        }
-    }
+    /// Run `command` through the shell; its window, of `class`, opens in `tab`, and takes focus
+    /// only if the tab has it.
+    async fn spawn(&self, command: &str, class: &str, tab: &str) -> Result<()>;
 
     /// Show a tab on the focused monitor, or focus the one that shows it.
-    pub async fn show(&self, tab: &str) -> Result<()> {
-        match self {
-            Self::Hypr(hypr) => hypr.show(tab).await,
-            Self::Sway(sway) => sway.show(tab).await,
-        }
-    }
+    async fn show(&self, tab: &str) -> Result<()>;
 
     /// Hide a tab, on whichever monitor shows it, leaving focus on another be.
-    pub async fn hide(&self, tab: &str) -> Result<()> {
-        match self {
-            Self::Hypr(hypr) => hypr.hide(tab).await,
-            Self::Sway(sway) => sway.hide(tab).await,
-        }
-    }
+    async fn hide(&self, tab: &str) -> Result<()>;
 
     /// Move a window to a tab, without moving focus.
-    pub async fn move_to(&self, address: &str, tab: &str) -> Result<()> {
-        match self {
-            Self::Hypr(hypr) => hypr.move_to(address, tab).await,
-            Self::Sway(sway) => sway.move_to(address, tab).await,
-        }
-    }
+    async fn move_to(&self, address: &str, tab: &str) -> Result<()>;
 
-    pub async fn close(&self, address: &str) -> Result<()> {
-        match self {
-            Self::Hypr(hypr) => hypr.close(address).await,
-            Self::Sway(sway) => sway.close(address).await,
-        }
-    }
+    async fn close(&self, address: &str) -> Result<()>;
 
-    pub async fn windows(&self) -> Result<Vec<Placed>> {
-        match self {
-            Self::Hypr(hypr) => hypr.windows().await,
-            Self::Sway(sway) => sway.windows().await,
-        }
-    }
+    async fn windows(&self) -> Result<Vec<Placed>>;
 
     /// The focused window's class; `None` without a focused window.
-    pub async fn focused(&self) -> Result<Option<String>> {
-        match self {
-            Self::Hypr(hypr) => hypr.focused().await,
-            Self::Sway(sway) => sway.focused().await,
-        }
-    }
+    async fn focused(&self) -> Result<Option<String>>;
 
     /// The tabs shown on any monitor.
-    pub async fn shown_tabs(&self) -> Result<BTreeSet<String>> {
-        match self {
-            Self::Hypr(hypr) => hypr.shown_tabs().await,
-            Self::Sway(sway) => sway.shown_tabs().await,
-        }
-    }
+    async fn shown_tabs(&self) -> Result<BTreeSet<String>>;
 
-    pub async fn events(&self) -> Result<Events> {
-        Ok(match self {
-            Self::Hypr(hypr) => Events::Hypr(hypr.events().await?),
-            Self::Sway(sway) => Events::Sway(sway.events().await?),
-        })
-    }
+    async fn events(&self) -> Result<Box<dyn Events>>;
 }
 
-pub enum Events {
-    Hypr(hypr::Events),
-    Sway(sway::Events),
-}
-
-impl Events {
+#[async_trait]
+pub trait Events: Send {
     /// The next event; `None` once the window manager is gone.
-    pub async fn next(&mut self) -> Result<Option<Event>> {
-        match self {
-            Self::Hypr(events) => events.next().await,
-            Self::Sway(events) => events.next().await,
-        }
+    async fn next(&mut self) -> Result<Option<Event>>;
+}
+
+/// The one the environment names, or else one that runs: a systemd service can start before
+/// their environment is imported, or keep that of an earlier session.
+pub fn find() -> Result<Arc<dyn Wm>> {
+    fn shared(wm: impl Wm + 'static) -> Arc<dyn Wm> {
+        Arc::new(wm)
     }
+
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is not set")?;
+    let runtime = Path::new(&runtime);
+    Hypr::named(runtime)
+        .map(shared)
+        .or_else(|| Sway::named().map(shared))
+        .or_else(|| Hypr::running(runtime).map(shared))
+        .or_else(|| Sway::running(runtime).map(shared))
+        .with_context(|| format!("no running Hyprland or sway in {}", runtime.display()))
 }
 
 /// Whether something listens on `socket`: a crash leaves the file behind.

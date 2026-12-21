@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -61,7 +62,7 @@ pub enum Step {
 /// Everything needed to open a link or file, apart from the daemon.
 pub struct Opening {
     step: Step,
-    wm: Wm,
+    wm: Arc<dyn Wm>,
     rex: String,
     forwards: Forwards,
     control: Control,
@@ -307,7 +308,7 @@ impl Opening {
     async fn show(&self, target: &str) -> Result<()> {
         ensure!(!target.starts_with('-'), "not a link: {target}");
         let command = format!("xdg-open {}", quote(target));
-        self.wm.run(&command).await
+        self.wm.exec(&command).await
     }
 }
 

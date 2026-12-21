@@ -10,13 +10,14 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use async_trait::async_trait;
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::net::unix::OwnedReadHalf;
 
 use crate::model::Tree;
-use crate::wm::{Event, Placed, answers, newest};
+use crate::wm::{self, Event, Placed, Wm, answers, newest};
 
 /// Holds a directory for each instance.
 const INSTANCES: &str = "hypr";
@@ -72,12 +73,6 @@ impl Hypr {
         Some(Self { dir })
     }
 
-    /// The instance whose sockets are in `dir`.
-    #[cfg(test)]
-    pub fn at(dir: PathBuf) -> Self {
-        Self { dir }
-    }
-
     /// One request on its own connection: Hyprland serves the command socket synchronously.
     /// Under load it may drop a connection with the request unread; that one is sent again.
     async fn request(&self, command: &str) -> Result<String> {
@@ -122,8 +117,21 @@ impl Hypr {
         Ok(())
     }
 
-    /// Load the layout that [`Self::arrange`] feeds, which knows no tab yet.
-    pub async fn install(&self) -> Result<()> {
+    /// The monitor that shows a tab.
+    async fn showing(&self, tab: &str) -> Result<Option<Monitor>> {
+        let mut monitors = self.monitors().await?.into_iter();
+        Ok(monitors.find(|m| special_name(&m.special.name).as_deref() == Some(tab)))
+    }
+
+    async fn monitors(&self) -> Result<Vec<Monitor>> {
+        let answer = self.request("j/monitors").await?;
+        serde_json::from_str(&answer).context("reading monitors")
+    }
+}
+
+#[async_trait]
+impl Wm for Hypr {
+    async fn install(&self) -> Result<()> {
         self.eval(&layout::install()?)
             .await
             .context("loading the Lua layout; Hyprland 0.57 with a Lua config is needed")?;
@@ -131,23 +139,23 @@ impl Hypr {
         Ok(())
     }
 
-    /// Lay a tab's windows out as its tree has them; without a tree, forget the tab.
-    pub async fn arrange(&self, tab: &str, tree: Option<&Tree>) -> Result<()> {
-        self.eval(&layout::set(&special(tab), tree)).await
+    async fn arrange(&self, tab: &str, tree: &Tree) -> Result<()> {
+        self.eval(&layout::set(&special(tab), Some(tree))).await
     }
 
-    /// Run `command` through the shell, as a key binding would.
-    pub async fn run(&self, command: &str) -> Result<()> {
+    async fn forget(&self, tab: &str) -> Result<()> {
+        self.eval(&layout::set(&special(tab), None)).await
+    }
+
+    async fn exec(&self, command: &str) -> Result<()> {
         self.dispatch(&exec(command)).await
     }
 
-    /// Run `command` through the shell, its window in `tab`, without moving focus.
-    pub async fn spawn(&self, command: &str, tab: &str) -> Result<()> {
+    async fn spawn(&self, command: &str, _class: &str, tab: &str) -> Result<()> {
         self.dispatch(&exec_silent(command, tab)).await
     }
 
-    /// Show a tab on the focused monitor, or focus the one that shows it.
-    pub async fn show(&self, tab: &str) -> Result<()> {
+    async fn show(&self, tab: &str) -> Result<()> {
         match self.showing(tab).await? {
             None => self.dispatch(&toggle_special(tab)).await,
             Some(monitor) if monitor.focused => Ok(()),
@@ -155,8 +163,7 @@ impl Hypr {
         }
     }
 
-    /// Hide a tab, on whichever monitor shows it, leaving focus on another be.
-    pub async fn hide(&self, tab: &str) -> Result<()> {
+    async fn hide(&self, tab: &str) -> Result<()> {
         match self.showing(tab).await? {
             None => Ok(()),
             Some(monitor) if monitor.focused => self.dispatch(&toggle_special(tab)).await,
@@ -164,22 +171,15 @@ impl Hypr {
         }
     }
 
-    /// The monitor that shows a tab.
-    async fn showing(&self, tab: &str) -> Result<Option<Monitor>> {
-        let mut monitors = self.monitors().await?.into_iter();
-        Ok(monitors.find(|m| special_name(&m.special.name).as_deref() == Some(tab)))
-    }
-
-    /// Move a window to a tab, without moving focus.
-    pub async fn move_to(&self, address: &str, tab: &str) -> Result<()> {
+    async fn move_to(&self, address: &str, tab: &str) -> Result<()> {
         self.dispatch(&move_silent(address, tab)).await
     }
 
-    pub async fn close(&self, address: &str) -> Result<()> {
+    async fn close(&self, address: &str) -> Result<()> {
         self.dispatch(&close(address)).await
     }
 
-    pub async fn windows(&self) -> Result<Vec<Placed>> {
+    async fn windows(&self) -> Result<Vec<Placed>> {
         let answer = self.request("j/clients").await?;
         let clients: Vec<Client> = serde_json::from_str(&answer).context("reading clients")?;
         let placed = clients.into_iter().map(|client| Placed {
@@ -190,8 +190,7 @@ impl Hypr {
         Ok(placed.collect())
     }
 
-    /// The focused window's class; `None` without a focused window.
-    pub async fn focused(&self) -> Result<Option<String>> {
+    async fn focused(&self) -> Result<Option<String>> {
         #[derive(Deserialize)]
         struct Active {
             class: Option<String>,
@@ -202,8 +201,7 @@ impl Hypr {
         Ok(active.class)
     }
 
-    /// The tabs shown on any monitor.
-    pub async fn shown_tabs(&self) -> Result<BTreeSet<String>> {
+    async fn shown_tabs(&self) -> Result<BTreeSet<String>> {
         let monitors = self.monitors().await?;
         Ok(monitors
             .iter()
@@ -211,18 +209,13 @@ impl Hypr {
             .collect())
     }
 
-    async fn monitors(&self) -> Result<Vec<Monitor>> {
-        let answer = self.request("j/monitors").await?;
-        serde_json::from_str(&answer).context("reading monitors")
-    }
-
-    pub async fn events(&self) -> Result<Events> {
+    async fn events(&self) -> Result<Box<dyn wm::Events>> {
         let path = self.dir.join(EVENT_SOCKET);
         let socket = UnixStream::connect(&path)
             .await
             .with_context(|| format!("connecting to {}", path.display()))?;
         let (read, _) = socket.into_split();
-        Ok(Events::new(read))
+        Ok(Box::new(Events::new(read)))
     }
 }
 
@@ -232,10 +225,13 @@ impl<R: AsyncRead + Unpin> Events<R> {
     pub fn new(read: R) -> Self {
         Self(BufReader::new(read))
     }
+}
 
-    /// The next event; `None` when Hyprland closes the socket. Hyprland cuts long event data at
-    /// a byte count, which can split a character: what is cut reads as U+FFFD.
-    pub async fn next(&mut self) -> Result<Option<Event>> {
+#[async_trait]
+impl<R: AsyncRead + Send + Unpin> wm::Events for Events<R> {
+    /// Hyprland cuts long event data at a byte count, which can split a character: what is cut
+    /// reads as U+FFFD.
+    async fn next(&mut self) -> Result<Option<Event>> {
         let mut line = Vec::new();
         if self.0.read_until(b'\n', &mut line).await? == 0 {
             return Ok(None);
@@ -365,6 +361,7 @@ mod tests {
     use super::*;
     use crate::model::Intent;
     use crate::testing::scratch;
+    use crate::wm::Events as _;
 
     #[test]
     fn parses_window_events() {
