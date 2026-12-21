@@ -16,6 +16,7 @@ use super::ipc::{MoveTab, NewSession, Rename, Reply, Request, Side};
 use crate::actions;
 use crate::listing::SessionEntry;
 use crate::model::{Direction, LOCAL, class_block, workspace};
+use crate::rex::control::unless_lost;
 
 const SHELL_FLAVOR: &str = "com.superlogical.terminal.shell";
 /// How long a CLI client may take to send its request.
@@ -167,6 +168,10 @@ impl Daemon {
             Request::Back => self.back().await,
             Request::Close => self.close().await,
             Request::UndoClose => self.undo_close().await,
+            Request::Resized => {
+                unless_lost(self.rearranged().await)?;
+                Ok(Value::Null)
+            }
             Request::Open(_) | Request::Ports | Request::Actions => {
                 unreachable!("serve does these apart")
             }

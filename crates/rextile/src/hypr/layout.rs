@@ -36,6 +36,7 @@ pub fn parse(data: &str) -> Option<Intent> {
                 "after" => Half::After,
                 _ => return None,
             },
+            ratio: None,
         },
         _ => return None,
     };
@@ -587,6 +588,7 @@ mod tests {
                     anchor: "block:a".into(),
                     direction: Direction::Horizontal,
                     half: Half::After,
+                    ratio: None,
                 },
                 Intent::Swap {
                     block: "block:b".into(),

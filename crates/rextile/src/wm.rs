@@ -20,6 +20,15 @@ pub struct Placed {
     pub hidden: Option<String>,
 }
 
+/// A tab whose windows the user laid out anew.
+#[derive(Debug)]
+pub struct Rearranged {
+    pub tab: String,
+    /// As it was when last arranged, or last told.
+    pub was: Tree,
+    pub now: Tree,
+}
+
 /// The events the daemon acts on; others are `Other`.
 #[derive(Debug, PartialEq)]
 pub enum Event {
@@ -41,6 +50,8 @@ pub enum Event {
     TabShown(Option<String>),
     /// The user moved, swapped or resized windows of a tab.
     Arranged(Intent),
+    /// A key or button binding ran: it may have changed what no other event tells.
+    BindingRan,
     /// The config was read again, which drops what [`Wm::install`] loaded.
     ConfigReloaded,
     Other,
@@ -89,6 +100,20 @@ impl Wm {
             Self::Hypr(hypr) => hypr.arrange(tab, Some(tree)).await,
             Self::Sway(sway) => sway.arrange(tab, tree).await,
         }
+    }
+
+    /// What the user changed since that no event tells. Hyprland's layout tells it all:
+    /// [`Event::Arranged`].
+    pub async fn rearranged(&self) -> Result<Vec<Rearranged>> {
+        match self {
+            Self::Hypr(_) => Ok(Vec::new()),
+            Self::Sway(sway) => sway.rearranged().await,
+        }
+    }
+
+    /// Whether panes are to tell the daemon that their size changed.
+    pub fn misses_resizes(&self) -> bool {
+        matches!(self, Self::Sway(_))
     }
 
     /// Leave a tab that is no more.

@@ -4,7 +4,9 @@ use anyhow::Result;
 use serde_json::{Value, json};
 
 use super::Daemon;
+use crate::changes::changes;
 use crate::model::{Direction, Half, Intent, workspace};
+use crate::wm::Rearranged;
 
 pub(super) const BEFORE: &str = "before";
 pub(super) const AFTER: &str = "after";
@@ -38,22 +40,54 @@ fn request(intent: &Intent, session: &str) -> (&'static str, Value) {
             anchor,
             direction,
             half,
-        } => (
-            "session.move_block",
-            json!({"session_id": session, "block_id": block, "anchor_block_id": anchor,
-                   "direction": direction_name(*direction),
-                   "side": match half { Half::Before => BEFORE, Half::After => AFTER }}),
-        ),
+            ratio,
+        } => {
+            let mut args = json!({"session_id": session, "block_id": block,
+                   "anchor_block_id": anchor, "direction": direction_name(*direction),
+                   "side": match half { Half::Before => BEFORE, Half::After => AFTER }});
+            if let Some(ratio) = ratio {
+                args["ratio"] = json!(ratio);
+            }
+            ("session.move_block", args)
+        }
     }
 }
 
 impl Daemon {
+    /// Read what the user changed where the window manager doesn't tell it, and have Rex follow.
+    pub(super) async fn rearranged(&mut self) -> Result<()> {
+        for Rearranged { tab, was, now } in self.wm.rearranged().await? {
+            let Some((session, window)) = self.sessions.at(&tab) else {
+                continue;
+            };
+            let Some(rex) = &window.tree else {
+                continue;
+            };
+            let intents = changes(rex, &was, &now);
+            let (host, session) = (session.host.clone(), session.id.clone());
+
+            for intent in intents {
+                if !self.relay(intent).await {
+                    break;
+                }
+            }
+            self.refresh(&host, &session).await?;
+            // Laid out so already, unless Rex made something else of it. The user may be moving
+            // on: sizing the windows again would fight them.
+            if self.trees().get(&tab) == Some(&Some(now.clone())) {
+                self.pushed.insert(tab, Some(now));
+            }
+            self.push().await;
+        }
+        Ok(())
+    }
+
     /// Make a change from the window manager in Rex, which then sends the new tree. If Rex
-    /// doesn't take it, undo it: the windows were moved at once.
-    pub(super) async fn relay(&mut self, intent: Intent) {
+    /// doesn't take it, undo it: the windows were moved at once. Tells whether Rex took it.
+    pub(super) async fn relay(&mut self, intent: Intent) -> bool {
         let block = intent.blocks()[0];
         let Some((session, tab)) = self.sessions.holding(block) else {
-            return;
+            return false;
         };
         let (method, args) = request(&intent, &session.id);
         let tab = workspace(&session.id, &tab.id);
@@ -61,11 +95,12 @@ impl Daemon {
         let relayed: Result<Value> =
             async { self.rex(&session.host)?.call(method, args).await }.await;
         let Err(err) = relayed else {
-            return;
+            return true;
         };
         eprintln!("rextile: {method}: {err:#}");
         self.pushed.remove(&tab);
         self.push().await;
+        false
     }
 }
 
@@ -95,13 +130,14 @@ mod tests {
             anchor: "block:a".into(),
             direction: Direction::Horizontal,
             half: Half::After,
+            ratio: Some(0.25),
         };
         assert_eq!(
             request(&moved, "session:s"),
             (
                 "session.move_block",
                 json!({"session_id": "session:s", "block_id": "block:c", "anchor_block_id": "block:a",
-                       "direction": "horizontal", "side": "after"})
+                       "direction": "horizontal", "side": "after", "ratio": 0.25})
             )
         );
 

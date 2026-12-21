@@ -21,6 +21,7 @@ pub enum Kind {
 
 pub const WORKSPACE_EVENT: u32 = 0x8000_0000;
 pub const WINDOW_EVENT: u32 = 0x8000_0003;
+pub const BINDING_EVENT: u32 = 0x8000_0005;
 
 #[derive(Debug, PartialEq)]
 pub struct Message {

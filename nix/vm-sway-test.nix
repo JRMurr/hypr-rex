@@ -274,6 +274,75 @@ pkgs.testers.runNixOSTest {
         wait_panes(before + 4)
         laid_out("mirrored")
 
+    def ratio(label):
+        return rex_tree(label)[1]
+
+    def revision():
+        return rex_call("session.view", ids)["revision"]
+
+    def quiet(what):
+        """Nothing goes back and forth once a change has settled."""
+        time.sleep(1 * SLOW)
+        settled = revision()
+        time.sleep(1 * SLOW)
+        assert revision() == settled, f"{what}: {settled} became {revision()}"
+
+    with subtest("what the user's keys do to the windows reaches Rex"):
+        quiet("a change made in Rex")
+
+        sway(f'[app_id="{window_of(left)}"] focus')
+        was = ratio("mirrored")
+        machine.send_key("f1")
+        wait_for(lambda: abs(ratio("mirrored") - was) > 0.05, "the resize in Rex")
+        laid_out("mirrored")
+        quiet("a resize")
+
+        for key in ["f3", "f2", "f4"]:
+            was = rex_tree("mirrored")
+            machine.send_key(key)
+            wait_for(lambda: not alike(rex_tree("mirrored"), was), f"{key} in Rex")
+            quiet(key)
+
+    # QEMU's pointer is a tablet, which has positions only, each from 0 to this.
+    TABLET_MAX = 0x7FFF
+
+    def pointer(*events):
+        assert machine.qmp_client
+        # The driver's types know only text arguments; what JSON gives fits any.
+        args = json.loads(json.dumps({"events": events}))
+        machine.qmp_client.send("input-send-event", args)
+
+    def pointer_to(x, y):
+        pointer(*(
+            {"type": "abs", "data": {"axis": axis, "value": at * TABLET_MAX // size}}
+            for axis, at, size in [("x", x, 1280), ("y", y, 800)]
+        ))
+
+    def button(down):
+        pointer({"type": "btn", "data": {"button": "left", "down": down}})
+
+    with subtest("a border dragged with the mouse reaches Rex"):
+        shell = json.loads("""${builtins.toJSON shellBlock}""")
+        halves = {"split": {"direction": "horizontal", "before": shell, "after": shell}}
+        rex_call("session.create", {"label": "dragged", "initial_windows": [{"layout": halves}]})
+        machine.wait_until_succeeds("as-user rextile ls | grep -q dragged", timeout=10 * SLOW)
+        rextile("show dragged")
+        wait_panes(before + 6)
+        laid_out("dragged")
+        for block in blocks("dragged"):
+            sway(f'[app_id="{window_of(block)}"] border pixel 10')
+        pointer_to(637, 400)
+        button(True)
+        for x in range(640, 860, 20):
+            pointer_to(x, 400)
+            time.sleep(0.05)
+        button(False)
+        wait_for(lambda: ratio("dragged") > 0.55, "the drag in Rex")
+        laid_out("dragged")
+        rextile("kill dragged")
+        wait_panes(before + 4)
+        rextile("show mirrored")
+
     with subtest("a hidden tab is laid out too"):
         rextile("hide mirrored")
         screen = visible()

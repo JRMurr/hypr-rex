@@ -8,7 +8,7 @@ mod wire;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
@@ -18,14 +18,14 @@ use tokio::io::{AsyncRead, BufReader};
 use tokio::net::UnixStream;
 
 use crate::model::{Tree, is_workspace};
-use crate::wm::{Event, Placed, answers, newest};
-use layout::Held;
+use crate::wm::{Event, Placed, Rearranged, answers, newest};
+use layout::{Held, Size};
 use wire::Kind;
 
 /// Sway's socket in the runtime directory is `sway-ipc.<uid>.<pid>.sock`.
 const SOCKET_PREFIX: &str = "sway-ipc.";
 /// What the daemon follows.
-const EVENTS: [&str; 2] = ["window", "workspace"];
+const EVENTS: [&str; 3] = ["window", "workspace", "binding"];
 
 /// The running sway.
 #[derive(Clone, Debug)]
@@ -33,6 +33,30 @@ pub struct Sway {
     socket: PathBuf,
     /// The workspace a tab last replaced on each output, by name. Sway forgets an empty one.
     replaced: Arc<Mutex<BTreeMap<String, String>>>,
+    /// Each tab as sway had it once arranged. Sizes differ from those asked where sway refused
+    /// them, which isn't the user's doing.
+    settled: Arc<Mutex<BTreeMap<String, Settled>>>,
+}
+
+#[derive(Clone, Debug)]
+struct Settled {
+    /// The tree it was arranged by.
+    wanted: Tree,
+    /// The size of the whole.
+    area: Size,
+    /// What sway made of it.
+    tree: Tree,
+}
+
+impl Settled {
+    /// `None` if the user has it in a layout that Rex has no word for, such as tabbed.
+    fn new(held: &Held, wanted: Tree) -> Option<Self> {
+        Some(Self {
+            wanted,
+            area: held.area(),
+            tree: held.read()?,
+        })
+    }
 }
 
 /// What a command came to; a line can hold several.
@@ -44,6 +68,7 @@ struct Outcome {
 
 /// An output, a workspace, or a container with or without a window.
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(Default))]
 struct Node {
     id: i64,
     name: Option<String>,
@@ -127,6 +152,7 @@ impl Sway {
         Self {
             socket,
             replaced: Arc::default(),
+            settled: Arc::default(),
         }
     }
 
@@ -232,17 +258,36 @@ impl Sway {
 
     /// Lay a tab's panes out as its tree has them. Panes that aren't tiled in it are left out.
     pub async fn arrange(&self, tab: &str, tree: &Tree) -> Result<()> {
+        self.settled().remove(tab);
+        let Some(tree) = self.lay_out(tab, tree).await? else {
+            return Ok(());
+        };
+
+        let screen = self.tree().await?;
+        let settled = screen
+            .workspace(tab)
+            .and_then(|workspace| Held::of(workspace, &tree))
+            .and_then(|held| Settled::new(&held, tree));
+        if let Some(settled) = settled {
+            self.settled().insert(tab.into(), settled);
+        }
+        Ok(())
+    }
+
+    /// Gives the part of the tree laid out: `None` if there was nothing to.
+    async fn lay_out(&self, tab: &str, tree: &Tree) -> Result<Option<Tree>> {
         let screen = self.tree().await?;
         let Some(workspace) = screen.workspace(tab) else {
-            return Ok(());
+            return Ok(None);
         };
         let tiled = layout::tiled(workspace);
         let Some(tree) = tree.only(&|block| tiled.contains(block)) else {
-            return Ok(());
+            return Ok(None);
         };
         let held = Held::of(workspace, &tree).expect("panes of the tree");
         if held.matches(&tree) {
-            return self.size(&held, &tree).await;
+            self.size(&held, &tree).await?;
+            return Ok(Some(tree));
         }
 
         let build = layout::build(tab, &tree, &held.panes());
@@ -251,7 +296,56 @@ impl Sway {
         let workspace = screen.workspace(tab);
         let held = workspace.and_then(|w| Held::of(w, &tree));
         let held = held.with_context(|| format!("{tab} is gone"))?;
-        self.size(&held, &tree).await
+        self.size(&held, &tree).await?;
+        Ok(Some(tree))
+    }
+
+    /// The tabs whose panes the user laid out anew since they were arranged, or since this was
+    /// last asked. One with panes come or gone isn't told: it is about to be arranged.
+    pub async fn rearranged(&self) -> Result<Vec<Rearranged>> {
+        let screen = self.tree().await?;
+        let known: Vec<(String, Settled)> = self.settled().clone().into_iter().collect();
+        let mut rearranged = Vec::new();
+        for (tab, had) in known {
+            let Some(workspace) = screen.workspace(&tab) else {
+                continue;
+            };
+            let blocks: BTreeSet<String> =
+                had.tree.leaves().into_iter().map(str::to_string).collect();
+            if layout::tiled(workspace) != blocks {
+                continue;
+            }
+            let held = Held::of(workspace, &had.tree).expect("panes of the tree");
+            let Some(has) = Settled::new(&held, had.wanted.clone()) else {
+                continue;
+            };
+
+            // The tab has another size, as on another output: what sway had to refuse may fit.
+            if has.area != had.area && has.tree.nested_as(&had.tree) {
+                self.arrange(&tab, &had.wanted).await?;
+                continue;
+            }
+            let now = layout::settle(has.tree, &had.tree, has.area);
+            if now == had.tree {
+                continue;
+            }
+            let settled = Settled {
+                wanted: now.clone(),
+                area: has.area,
+                tree: now.clone(),
+            };
+            self.settled().insert(tab.clone(), settled);
+            rearranged.push(Rearranged {
+                tab,
+                was: had.tree,
+                now,
+            });
+        }
+        Ok(rearranged)
+    }
+
+    fn settled(&self) -> MutexGuard<'_, BTreeMap<String, Settled>> {
+        self.settled.lock().expect("no panic holds it")
     }
 
     async fn size(&self, held: &Held<'_>, tree: &Tree) -> Result<()> {
@@ -407,11 +501,13 @@ fn event(kind: u32, payload: &str) -> Event {
             match change {
                 "new" => Event::WindowOpened { address, class },
                 "close" => Event::WindowClosed { address },
-                "move" => Event::WindowMoved { address },
+                // One that floats no more is tiled somewhere anew.
+                "move" | "floating" => Event::WindowMoved { address },
                 "focus" => Event::WindowFocused { class },
                 _ => Event::Other,
             }
         }
+        (wire::BINDING_EVENT, ..) => Event::BindingRan,
         _ => Event::Other,
     }
 }

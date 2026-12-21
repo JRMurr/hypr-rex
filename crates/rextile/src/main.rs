@@ -1,4 +1,5 @@
 mod actions;
+mod changes;
 mod config;
 mod daemon;
 mod events;

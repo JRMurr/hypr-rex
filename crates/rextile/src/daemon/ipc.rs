@@ -59,6 +59,8 @@ pub enum Request {
     Close,
     /// Bring back the block closed last.
     UndoClose,
+    /// A pane's window has another size, which its window manager doesn't tell.
+    Resized,
 }
 
 /// A session to create.

@@ -97,6 +97,8 @@ pub enum Intent {
         anchor: String,
         direction: Direction,
         half: Half,
+        /// The new split's; Rex's own default without one.
+        ratio: Option<f64>,
     },
 }
 
@@ -121,6 +123,27 @@ impl Tree {
                 leaves.extend(split.after.leaves());
                 leaves
             }
+        }
+    }
+
+    /// Its first leaf.
+    pub fn first(&self) -> &str {
+        match self {
+            Tree::Leaf(block) => block,
+            Tree::Split(split) => split.before.first(),
+        }
+    }
+
+    /// Whether both split alike, whatever their blocks and ratios.
+    pub fn nested_as(&self, other: &Tree) -> bool {
+        match (self, other) {
+            (Tree::Leaf(_), Tree::Leaf(_)) => true,
+            (Tree::Split(a), Tree::Split(b)) => {
+                a.direction == b.direction
+                    && a.before.nested_as(&b.before)
+                    && a.after.nested_as(&b.after)
+            }
+            _ => false,
         }
     }
 

@@ -11,7 +11,7 @@ use tokio::net::UnixListener;
 use tokio::sync::broadcast;
 
 use crate::hypr::Hypr;
-use crate::model::TERMINAL_CREATOR;
+use crate::model::{Direction, Split, TERMINAL_CREATOR, Tree};
 use crate::wm::Wm;
 pub use rex::{Answer, PATIENCE, fake_rex, scratch};
 
@@ -111,4 +111,24 @@ pub async fn eventually(what: &str, mut check: impl FnMut() -> bool) {
     };
     let waited = tokio::time::timeout(PATIENCE, waiting).await;
     assert!(waited.is_ok(), "timed out waiting for {what}");
+}
+
+/// A split tree of `blocks`, in that order.
+pub fn draw_tree(tc: &hegel::TestCase, blocks: &[String]) -> Tree {
+    use hegel::generators::{integers, sampled_from};
+
+    if let [block] = blocks {
+        return Tree::Leaf(block.clone());
+    }
+    let cut = tc.draw(integers::<usize>().min_value(1).max_value(blocks.len() - 1));
+    let (before, after) = blocks.split_at(cut);
+    Tree::Split(Box::new(Split {
+        direction: tc.draw(sampled_from(vec![
+            Direction::Horizontal,
+            Direction::Vertical,
+        ])),
+        ratio: f64::from(tc.draw(integers::<u8>().min_value(10).max_value(90))) / 100.0,
+        before: draw_tree(tc, before),
+        after: draw_tree(tc, after),
+    }))
 }

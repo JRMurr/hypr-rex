@@ -50,6 +50,10 @@ const LONGEST_RETRY: Duration = Duration::from_secs(5);
 const MOVING_TIME: Duration = Duration::from_secs(1);
 const FIRST_LOOK: Duration = Duration::from_millis(50);
 
+/// How long a window's size must stay before the daemon is told of it: a border being dragged
+/// changes it many times.
+const STILL: Duration = Duration::from_millis(100);
+
 /// Why the pane stopped.
 #[derive(Debug)]
 pub enum End {
@@ -116,6 +120,8 @@ async fn bridge(
 
     let mut input = spawn_input(tokio::io::stdin(), typed_to, typed_in);
     let mut winch = signal(SignalKind::window_change())?;
+    // When to tell the daemon of the window's new size.
+    let mut tell_at = None;
 
     loop {
         tokio::select! {
@@ -132,7 +138,15 @@ async fn bridge(
                 ended.context("input task")??;
                 return Ok(End::StdinClosed);
             }
-            _ = winch.recv() => pane.claim().await?,
+            _ = winch.recv() => {
+                pane.claim().await?;
+                tell_at = focus.misses_resizes.then(|| Instant::now() + STILL);
+            }
+            _ = sleep_until(tell_at.unwrap_or_else(Instant::now)), if tell_at.is_some() => {
+                tell_at = None;
+                // The daemon may be away, or of a version that doesn't ask for it.
+                tokio::spawn(async { ipc::send(&Request::Resized).await });
+            }
             _ = focus.gained() => pane.claim().await?,
         }
     }
@@ -404,16 +418,20 @@ async fn claim(control: &Control, block: &Block) -> Result<()> {
 struct Focus {
     events: Option<wm::Events>,
     class: String,
+    /// Whether the window manager needs the pane to tell that its size changed.
+    misses_resizes: bool,
 }
 
 impl Focus {
     async fn follow(block: &Block) -> Self {
-        let events = match Wm::find() {
-            Ok(wm) => wm.events().await.ok(),
-            Err(_) => None,
+        let wm = Wm::find().ok();
+        let events = match &wm {
+            Some(wm) => wm.events().await.ok(),
+            None => None,
         };
         Self {
             events,
+            misses_resizes: wm.is_some_and(|wm| wm.misses_resizes()),
             class: block_class(&block.id),
         }
     }

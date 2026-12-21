@@ -18,9 +18,12 @@ fn waiting_room() -> String {
     workspace("00000000", "00000000")
 }
 
+/// How many pixels a border may be off by without the user having moved it: sizes are whole.
+const ROUNDING: f64 = 2.0;
+
 /// The size of a container, title bar included.
-#[derive(Clone, Copy)]
-struct Size {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Size {
     width: f64,
     height: f64,
 }
@@ -104,6 +107,41 @@ impl<'a> Held<'a> {
         (self.node.layout == layout(split.direction)).then_some((before, after))
     }
 
+    pub fn area(&self) -> Size {
+        Size::of(self.node)
+    }
+
+    /// Its panes as a split tree; `None` where some are tabbed or stacked. Sway puts any number
+    /// side by side: those after the first are taken for a split of their own.
+    pub fn read(&self) -> Option<Tree> {
+        let inner = self.inner();
+        if let Some(block) = &inner.block {
+            return Some(Tree::Leaf(block.clone()));
+        }
+
+        let direction = [Direction::Horizontal, Direction::Vertical]
+            .into_iter()
+            .find(|direction| layout(*direction) == inner.node.layout)?;
+        let along = |held: &Self| Size::of(held.node).along(direction);
+        let sizes: f64 = inner.inside.iter().map(along).sum();
+        let gaps = (along(inner) - sizes) / (inner.inside.len() - 1) as f64;
+
+        let (last, rest) = inner.inside.split_last()?;
+        let mut tree = last.read()?;
+        let mut length = along(last);
+        for side in rest.iter().rev() {
+            let shared = along(side) + length;
+            tree = Tree::Split(Box::new(Split {
+                direction,
+                ratio: along(side) / shared,
+                before: side.read()?,
+                after: tree,
+            }));
+            length = shared + gaps;
+        }
+        Some(tree)
+    }
+
     /// Whether its panes are nested as in `tree`, whatever their sizes.
     pub fn matches(&self, tree: &Tree) -> bool {
         let inner = self.inner();
@@ -126,6 +164,24 @@ pub fn tiled(node: &Node) -> BTreeSet<String> {
     let mut blocks: BTreeSet<String> = node.nodes.iter().flat_map(tiled).collect();
     blocks.extend(pane(node));
     blocks
+}
+
+/// `now` with the ratios of `was` where they differ by a rounding only, in a tab of size `area`.
+pub fn settle(now: Tree, was: &Tree, area: Size) -> Tree {
+    let split = match (now, was) {
+        (Tree::Split(now), Tree::Split(was)) if now.direction == was.direction => (now, was),
+        (now, _) => return now,
+    };
+    let (mut now, was) = split;
+    let length = area.along(now.direction);
+    let [before, after] =
+        [now.ratio, 1.0 - now.ratio].map(|share| area.with(now.direction, length * share));
+    if (now.ratio - was.ratio).abs() * length <= ROUNDING {
+        now.ratio = was.ratio;
+    }
+    now.before = settle(now.before, &was.before, before);
+    now.after = settle(now.after, &was.after, after);
+    Tree::Split(now)
 }
 
 /// Sway's name for a container split so.
@@ -209,12 +265,14 @@ fn size(held: &Held, becomes: Size, tree: &Tree, commands: &mut Vec<String>) {
     let has = (first * shared / (first + second)).round();
 
     let wanted = (shared * split.ratio).round();
-    let fits = shared >= 2.0 * least;
-    let gets = if fits {
+    let nearest = if shared >= 2.0 * least {
         wanted.clamp(least, (shared - least).floor())
     } else {
         has
     };
+    // A move can leave a pane smaller than a command may make it: that may be nearer.
+    let nearer = (nearest - wanted).abs() < (has - wanted).abs();
+    let gets = if nearer { nearest } else { has };
     if gets != has {
         commands.push(format!(
             "[con_id={}] resize set {dimension} {gets} px",

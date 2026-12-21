@@ -1,6 +1,7 @@
 use super::*;
-use crate::model::{Direction, Split, block_class, class_block};
-use crate::testing::{PATIENCE, scratch};
+use crate::changes::{changes, tests::follow};
+use crate::model::{Direction, block_class, class_block};
+use crate::testing::{PATIENCE, draw_tree, scratch};
 
 const TREE: &str = include_str!("../../../../docs/fixtures/sway-tree.json");
 const WORKSPACES: &str = include_str!("../../../../docs/fixtures/sway-workspaces.json");
@@ -89,6 +90,10 @@ fn reads_events() {
             focused("dev.rextile.ba"),
             opened("9", "dev.rextile.bb"),
             focused("dev.rextile.bb"),
+            // Made to float.
+            Event::WindowMoved {
+                address: "9".into()
+            },
             Event::WindowMoved {
                 address: "8".into()
             },
@@ -332,25 +337,6 @@ async fn shows_tabs() {
     }
 }
 
-fn draw_tree(tc: &hegel::TestCase, blocks: &[String]) -> Tree {
-    use hegel::generators::{integers, sampled_from};
-
-    if let [block] = blocks {
-        return Tree::Leaf(block.clone());
-    }
-    let cut = tc.draw(integers::<usize>().min_value(1).max_value(blocks.len() - 1));
-    let (before, after) = blocks.split_at(cut);
-    Tree::Split(Box::new(Split {
-        direction: tc.draw(sampled_from(vec![
-            Direction::Horizontal,
-            Direction::Vertical,
-        ])),
-        ratio: f64::from(tc.draw(integers::<u8>().min_value(10).max_value(90))) / 100.0,
-        before: draw_tree(tc, before),
-        after: draw_tree(tc, after),
-    }))
-}
-
 /// The panes' boxes as `tree` divides the screen, or `None` if one is too small for sway.
 fn boxes(tree: &Tree, area: [f64; 4], out: &mut BTreeMap<String, [f64; 4]>) -> Option<()> {
     let [x, y, width, height] = area;
@@ -373,6 +359,47 @@ fn boxes(tree: &Tree, area: [f64; 4], out: &mut BTreeMap<String, [f64; 4]>) -> O
     };
     boxes(&split.before, before, out)?;
     boxes(&split.after, after, out)
+}
+
+/// Open the panes there aren't yet: by the first case of a test, and kept for the others.
+async fn open_panes(sway: &Sway, blocks: &[String], tab: &str) {
+    let open = async |class: &str| {
+        let windows = sway.windows().await.unwrap();
+        windows.iter().any(|w| w.class == class)
+    };
+    for block in blocks {
+        let class = block_class(block);
+        if open(&class).await {
+            continue;
+        }
+        let foot = format!("foot --app-id {class} sleep 600");
+        sway.spawn(&foot, &class, tab).await.unwrap();
+        while !open(&class).await {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+}
+
+/// Only these blocks' panes in the shown tab, side by side; gives the class of the focused one.
+async fn bring(sway: &Sway, blocks: &[String], tab: &str) -> String {
+    let mut focused = None;
+    for window in sway.windows().await.unwrap() {
+        let block = class_block(&window.class).unwrap();
+        if !blocks.contains(&block) {
+            let away = format!(
+                "[con_id={}] move container to workspace away",
+                window.address
+            );
+            sway.run(&away).await.unwrap();
+            continue;
+        }
+        sway.move_to(&window.address, tab).await.unwrap();
+        sway.run(&format!("[con_id={}] focus", window.address))
+            .await
+            .unwrap();
+        focused = Some(window.class);
+    }
+    focused.expect("a pane")
 }
 
 /// Whatever the panes were nested like, sway ends up with Rex's tree and sizes, also where the
@@ -400,50 +427,11 @@ fn lays_out_any_tree(tc: hegel::TestCase) {
     runtime.block_on(async {
         let dir = std::env::var("XDG_RUNTIME_DIR").unwrap();
         let sway = Sway::running(Path::new(&dir)).unwrap();
-        // Opened by the first case, and kept for the others.
-        for block in &blocks {
-            let class = block_class(block);
-            if !sway
-                .windows()
-                .await
-                .unwrap()
-                .iter()
-                .any(|w| w.class == class)
-            {
-                let foot = format!("foot --app-id {class} sleep 600");
-                sway.spawn(&foot, &class, TAB).await.unwrap();
-                while !sway
-                    .windows()
-                    .await
-                    .unwrap()
-                    .iter()
-                    .any(|w| w.class == class)
-                {
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                }
-            }
-        }
+        open_panes(&sway, &blocks, TAB).await;
 
         sway.show(TAB).await.unwrap();
-        let windows = sway.windows().await.unwrap();
-        let mut focused = None;
-        for window in &windows {
-            let block = class_block(&window.class).unwrap();
-            let there = count + usize::from(closing);
-            if !blocks[..there].contains(&block) {
-                let away = format!(
-                    "[con_id={}] move container to workspace away",
-                    window.address
-                );
-                sway.run(&away).await.unwrap();
-                continue;
-            }
-            sway.move_to(&window.address, TAB).await.unwrap();
-            sway.run(&format!("[con_id={}] focus", window.address))
-                .await
-                .unwrap();
-            focused = Some(window.class.clone());
-        }
+        let there = count + usize::from(closing);
+        let mut focused = Some(bring(&sway, &blocks[..there], TAB).await);
         if closing {
             let kept = if closing_focused { count } else { 0 };
             let class = block_class(&blocks[kept]);
@@ -491,4 +479,147 @@ fn lays_out_any_tree(tc: hegel::TestCase) {
         }
         assert!(layout::resize(&held, &tree).is_empty(), "sized again");
     });
+}
+
+/// What the user does with keys reaches Rex, and Rex's answer changes nothing more. What sway
+/// made of an arrangement, refused sizes and all, isn't taken for the user's doing.
+#[hegel::test(test_cases = 100)]
+#[ignore = "needs a sway of its own; the sway-client check starts one"]
+fn tells_what_the_user_changed(tc: hegel::TestCase) {
+    use hegel::generators::{integers, sampled_from, vecs};
+
+    const PANES: usize = 5;
+    const TAB: &str = "rex-0000000c-0000000d";
+    const KEYS: [&str; 12] = [
+        "move left",
+        "move right",
+        "move up",
+        "move down",
+        "resize grow width 40 px",
+        "resize shrink width 40 px",
+        "resize grow height 40 px",
+        "resize shrink height 40 px",
+        "layout toggle split",
+        "splitv",
+        "focus left",
+        "focus down",
+    ];
+    let blocks: Vec<String> = (0..PANES).map(|n| format!("block:laid{n}")).collect();
+    let count = tc.draw(integers::<usize>().min_value(1).max_value(PANES));
+    let blocks = &blocks[..count];
+    let tree = draw_tree(&tc, blocks);
+    let keys = tc.draw(vecs(sampled_from(KEYS.to_vec())).max_size(5));
+    let swapped = tc.draw(integers::<usize>().max_value(count - 1));
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let dir = std::env::var("XDG_RUNTIME_DIR").unwrap();
+        let sway = Sway::running(Path::new(&dir)).unwrap();
+        open_panes(&sway, blocks, TAB).await;
+        sway.show(TAB).await.unwrap();
+        bring(&sway, blocks, TAB).await;
+
+        let first = tree.clone();
+        let mut rex = tree;
+        sway.arrange(TAB, &rex).await.unwrap();
+        let told = sway.rearranged().await.unwrap();
+        assert!(told.is_empty(), "an echo: {told:?}");
+
+        let class = block_class(&blocks[swapped]);
+        let mark = format!(r#"[app_id="^{class}$"] mark swapped"#);
+        let swap = format!("{mark}; swap container with mark swapped");
+        for key in keys.into_iter().chain([swap.as_str()]) {
+            // Some do nothing here, as growing a pane that fills the tab.
+            let _ = sway.run(key).await;
+            for told in sway.rearranged().await.unwrap() {
+                let intents = changes(&rex, &told.was, &told.now);
+                assert!(!intents.is_empty(), "nothing to tell of {told:?}");
+                rex = follow(rex, &intents);
+            }
+
+            let screen = sway.tree().await.unwrap();
+            // Moved to another output: the daemon brings it home.
+            let there = screen.workspace(TAB).map(layout::tiled);
+            if there.is_none_or(|there| there.len() < count) {
+                return;
+            }
+            let held = Held::of(screen.workspace(TAB).unwrap(), &rex).unwrap();
+            let has = held.read().expect("no tabs");
+            assert_eq!(has.leaves(), rex.leaves(), "{key}");
+            assert!(has.nested_as(&rex), "{key}: {has:?}, not {rex:?}");
+        }
+
+        let before = sway.tree().await.unwrap();
+        let workspace = before.workspace(TAB).unwrap();
+        let built = !Held::of(workspace, &rex).unwrap().matches(&rex);
+        let area = [0.0, 0.0, workspace.rect.width, workspace.rect.height];
+        let fits = |tree| boxes(tree, area, &mut BTreeMap::new()).is_some();
+        // What sway refused at first may fit now. Built anew, a pane can't be made as small as
+        // moving another made it.
+        if !fits(&first) || (built && !fits(&rex)) {
+            return;
+        }
+        sway.arrange(TAB, &rex).await.unwrap();
+        let after = sway.tree().await.unwrap();
+        let spots = |screen: &Node| {
+            let held = Held::of(screen.workspace(TAB).unwrap(), &rex).unwrap();
+            let panes = held.panes();
+            let spot = |node: &Node| [node.rect.width, node.rect.height + node.deco_rect.height];
+            panes
+                .into_iter()
+                .map(|(block, node)| (block.to_string(), spot(node)))
+                .collect::<Vec<_>>()
+        };
+        for ((block, was), (_, is)) in spots(&before).into_iter().zip(spots(&after)) {
+            let moved = was.iter().zip(is).any(|(a, b)| (a - b).abs() > 6.0);
+            assert!(
+                !moved,
+                "Rex's answer made {block} {is:?}, not {was:?}: {rex:?}"
+            );
+        }
+    });
+}
+
+/// A move made a pane smaller than a command may: a rounding off, it stays as it is.
+#[test]
+fn a_pane_too_small_to_size_is_left_alone() {
+    let pane = |block: &str, height: f64| Node {
+        kind: "con".into(),
+        rect: Rect {
+            width: 500.0,
+            height,
+        },
+        pid: Some(1),
+        app_id: Some(block_class(block)),
+        ..Node::default()
+    };
+    let workspace = Node {
+        kind: "workspace".into(),
+        layout: "splitv".into(),
+        rect: Rect {
+            width: 500.0,
+            height: 320.0,
+        },
+        nodes: vec![pane("block:a", 35.0), pane("block:b", 285.0)],
+        ..Node::default()
+    };
+    let tree = |ratio| {
+        Tree::Split(Box::new(crate::model::Split {
+            direction: Direction::Vertical,
+            ratio,
+            before: Tree::Leaf("block:a".into()),
+            after: Tree::Leaf("block:b".into()),
+        }))
+    };
+    let sized = |ratio| {
+        let tree = tree(ratio);
+        layout::resize(&Held::of(&workspace, &tree).unwrap(), &tree)
+    };
+
+    // 36 px of 320.
+    assert!(sized(0.1125).is_empty(), "{:?}", sized(0.1125));
+    assert_eq!(sized(0.5), ["[con_id=0] resize set height 160 px"]);
 }

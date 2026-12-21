@@ -356,8 +356,13 @@ impl Daemon {
 
     async fn wm_event(&mut self, event: Event) -> Result<()> {
         match event {
-            Event::WindowOpened { .. } | Event::WindowClosed { .. } | Event::WindowMoved { .. } => {
+            Event::WindowOpened { .. } | Event::WindowClosed { .. } => {}
+            Event::WindowMoved { .. } => {
+                // First, so that a window in the wrong tab isn't taken for a change to it.
+                self.sync().await?;
+                return self.rearranged().await;
             }
+            Event::BindingRan => return self.rearranged().await,
             Event::Arranged(intent) => {
                 self.relay(intent).await;
                 return Ok(());
