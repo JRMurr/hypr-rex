@@ -11,6 +11,9 @@ mod pane;
 mod rex;
 mod screen;
 mod status;
+// Nothing runs it yet.
+#[allow(dead_code)]
+mod sway;
 #[cfg(test)]
 mod testing;
 mod title;

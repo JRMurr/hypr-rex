@@ -9,6 +9,7 @@ const TILED: &str = "tiled";
 const BLOCK_PREFIX: &str = "block:";
 /// Ghostty's `--class` for a pane: a GTK application id, so no colon. Each block gets its own.
 const CLASS_PREFIX: &str = "dev.rextile.b";
+const WORKSPACE_PREFIX: &str = "rex-";
 /// Characters of an ID's UUID kept in a workspace name: its random tail.
 const ID_TAIL: usize = 8;
 
@@ -256,7 +257,17 @@ impl Labels {
 /// The workspace for a Rex window: `rex-<session>-<window>`, from the random tail
 /// of each ID, so it stays the same when either is renamed.
 pub fn workspace(session: &str, window: &str) -> String {
-    format!("rex-{}-{}", tail(session), tail(window))
+    format!("{WORKSPACE_PREFIX}{}-{}", tail(session), tail(window))
+}
+
+/// Whether a workspace is a Rex window's, by its name.
+pub fn is_workspace(name: &str) -> bool {
+    let tails = name.strip_prefix(WORKSPACE_PREFIX);
+    let Some((session, window)) = tails.and_then(|t| t.split_once('-')) else {
+        return false;
+    };
+    let is_tail = |t: &str| t.len() == ID_TAIL && t.bytes().all(|b| b.is_ascii_hexdigit());
+    is_tail(session) && is_tail(window)
 }
 
 fn tail(id: &str) -> &str {
@@ -481,6 +492,21 @@ mod tests {
             "window:01a28707-7b38-766c-8831-f7146b7b30be",
         );
         assert_eq!(name, "rex-3016540f-6b7b30be");
+        assert!(is_workspace(&name));
+    }
+
+    #[test]
+    fn the_users_workspaces_are_not_rex_windows() {
+        for name in [
+            "",
+            "1",
+            "rex",
+            "rex-notes",
+            "rex-3016540f",
+            "rex-3016540f-6b7b30be-x",
+        ] {
+            assert!(!is_workspace(name), "{name}");
+        }
     }
 
     /// A block's class reads back as that block, and is a valid GTK application id: dot-separated

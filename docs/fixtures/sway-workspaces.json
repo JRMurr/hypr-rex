@@ -1,0 +1,155 @@
+[
+ {
+  "id": 5,
+  "type": "workspace",
+  "orientation": "horizontal",
+  "percent": null,
+  "urgent": false,
+  "marks": [],
+  "layout": "splith",
+  "border": "none",
+  "current_border_width": 0,
+  "rect": {
+   "x": 0,
+   "y": 0,
+   "width": 1920,
+   "height": 1080
+  },
+  "deco_rect": {
+   "x": 0,
+   "y": 0,
+   "width": 0,
+   "height": 0
+  },
+  "window_rect": {
+   "x": 0,
+   "y": 0,
+   "width": 0,
+   "height": 0
+  },
+  "geometry": {
+   "x": 0,
+   "y": 0,
+   "width": 0,
+   "height": 0
+  },
+  "name": "main",
+  "window": null,
+  "nodes": [],
+  "floating_nodes": [],
+  "focus": [
+   6
+  ],
+  "fullscreen_mode": 1,
+  "sticky": false,
+  "floating": null,
+  "scratchpad_state": null,
+  "num": -1,
+  "output": "HEADLESS-1",
+  "representation": "H[firefox]",
+  "focused": false,
+  "visible": false
+ },
+ {
+  "id": 7,
+  "type": "workspace",
+  "orientation": "horizontal",
+  "percent": null,
+  "urgent": false,
+  "marks": [],
+  "layout": "splith",
+  "border": "none",
+  "current_border_width": 0,
+  "rect": {
+   "x": 0,
+   "y": 0,
+   "width": 1920,
+   "height": 1080
+  },
+  "deco_rect": {
+   "x": 0,
+   "y": 0,
+   "width": 0,
+   "height": 0
+  },
+  "window_rect": {
+   "x": 0,
+   "y": 0,
+   "width": 0,
+   "height": 0
+  },
+  "geometry": {
+   "x": 0,
+   "y": 0,
+   "width": 0,
+   "height": 0
+  },
+  "name": "rex-00000001-00000002",
+  "window": null,
+  "nodes": [],
+  "floating_nodes": [],
+  "focus": [
+   11
+  ],
+  "fullscreen_mode": 1,
+  "sticky": false,
+  "floating": null,
+  "scratchpad_state": null,
+  "num": -1,
+  "output": "HEADLESS-1",
+  "representation": "H[dev.rextile.bc]",
+  "focused": true,
+  "visible": true
+ },
+ {
+  "id": 10,
+  "type": "workspace",
+  "orientation": "horizontal",
+  "percent": null,
+  "urgent": false,
+  "marks": [],
+  "layout": "splith",
+  "border": "none",
+  "current_border_width": 0,
+  "rect": {
+   "x": 0,
+   "y": 0,
+   "width": 1920,
+   "height": 1080
+  },
+  "deco_rect": {
+   "x": 0,
+   "y": 0,
+   "width": 0,
+   "height": 0
+  },
+  "window_rect": {
+   "x": 0,
+   "y": 0,
+   "width": 0,
+   "height": 0
+  },
+  "geometry": {
+   "x": 0,
+   "y": 0,
+   "width": 0,
+   "height": 0
+  },
+  "name": "rex-00000003-00000004",
+  "window": null,
+  "nodes": [],
+  "floating_nodes": [],
+  "focus": [
+   8
+  ],
+  "fullscreen_mode": 1,
+  "sticky": false,
+  "floating": null,
+  "scratchpad_state": null,
+  "num": -1,
+  "output": "HEADLESS-1",
+  "representation": "H[dev.rextile.ba]",
+  "focused": false,
+  "visible": false
+ }
+]

@@ -79,6 +79,18 @@ let
       HEGEL_TEST_CASES = "10000";
     }
   );
+
+  swayTest = import ./sway-client.nix { inherit pkgs; };
+  swayClient = craneLib.cargoNextest (
+    checkArgs
+    // swayTest
+    // {
+      pname = "rextile-sway-client";
+      cargoArtifacts = checkArtifacts;
+      cargoNextestExtraArgs = "--run-ignored only sway::tests::drives_sway";
+      nativeBuildInputs = checkArgs.nativeBuildInputs ++ swayTest.nativeBuildInputs;
+    }
+  );
 in
 {
   rust-shell = rustVersion.override {
@@ -92,5 +104,8 @@ in
     fmt = rustFmt;
     clippy = rustClippy;
     tests = rustTests;
+  }
+  // lib.optionalAttrs pkgs.stdenv.isLinux {
+    sway-client = swayClient;
   };
 }
