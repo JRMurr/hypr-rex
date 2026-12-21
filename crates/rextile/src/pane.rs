@@ -22,7 +22,7 @@ use crate::{
     rex::{
         Server,
         apc::{Piece, Splitter},
-        control::{Block, Control, Lost, Refusal, lost, unless_lost},
+        control::{Block, Control, Lost, Refusal, unless_lost},
         data::{Next, Resume, Stream},
         event::Event as RexEvent,
         link::{Signal, Signals, link},
@@ -266,10 +266,9 @@ impl Pane {
                 tokio::time::sleep(READING_TIME).await;
                 return Err(err);
             }
-            Err(err) => {
-                if !lost(&err) {
-                    eprintln!("rextile: opening the stream: {err:#}");
-                }
+            // Not said here: it would land on the program's screen. The title shows the pane is
+            // disconnected, and the daemon logs why.
+            Err(_) => {
                 self.retry_at = Instant::now() + self.delay;
                 self.delay = (self.delay * 2).min(LONGEST_RETRY);
             }
@@ -313,9 +312,8 @@ impl Pane {
         self.block.session = session;
         self.moved.send_replace(self.block.clone());
         self.resume = None;
-        if let Err(err) = self.attach(&control).await {
-            eprintln!("rextile: following the block: {err:#}");
-        }
+        // If it fails, the block is claimed again once the window resizes or gains focus.
+        let _ = self.attach(&control).await;
         true
     }
 

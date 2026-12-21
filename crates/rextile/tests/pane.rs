@@ -138,3 +138,21 @@ async fn a_pane_given_a_damaged_snapshot_says_so_and_fails() {
     let ended = timeout(PATIENCE, child.wait()).await;
     assert!(!ended.expect("the pane to end").unwrap().success());
 }
+
+/// The stream drops, and the first try to resume it fails: only the program's output is seen.
+#[tokio::test]
+async fn reconnecting_writes_nothing_over_the_program() {
+    const RESUMED: &str = "output after the drop";
+
+    let dir = scratch("reconnect-quietly");
+    let endpoint = fake_rex_streaming(&dir, answer, |nth| match nth {
+        0 => Play::Cut(SHELL.to_vec()),
+        1 => Play::HangUp,
+        _ => Play::Hold(RESUMED.into()),
+    });
+    let (_child, screen) = pane(&dir, &endpoint);
+
+    let shown = shows(screen, RESUMED).await;
+    assert!(shown.contains(RESUMED), "{shown:?}");
+    assert!(!shown.contains("rextile:"), "{shown:?}");
+}
