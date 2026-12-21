@@ -6,6 +6,7 @@ import Quickshell.Wayland
 import qs.Common
 import qs.DCommon.Widgets
 import qs.Modules.Plugins
+import qs.Services
 
 PluginComponent {
     id: root
@@ -129,6 +130,15 @@ PluginComponent {
 
     // A click on a popout that hovering opened keeps it, instead of closing it.
     pillClickAction: popout?.shouldBeVisible && popout.hoverDismissEnabled ? () => popout.hoverDismissEnabled = false : null
+
+    // Instead of DMS's, which takes a hover for a click while there is a click action. The hover
+    // can come again for the popout it opened.
+    function triggerHoverPopout() {
+        if (popout?.shouldBeVisible || !positionPopout())
+            return;
+        const pill = children.find(child => child.popoutTarget);
+        PopoutManager.requestHoverPopout(pill.popoutTarget, undefined, popoutTriggerId);
+    }
 
     layerNamespacePlugin: "rextile"
     popoutWidth: 460
