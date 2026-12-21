@@ -781,4 +781,56 @@ mod tests {
 
         rig.until(|listing| listing.contains(SESSION)).await;
     }
+
+    /// A label two sessions share names neither, whatever is asked of it.
+    #[tokio::test]
+    async fn a_shared_label_is_refused() {
+        const TWIN: &str = "session:00000000-0000-0000-0000-0000000000a0";
+        const TWINS_TAB: &str = "window:00000000-0000-0000-0000-0000000000b0";
+        let rig = Rig::start("shared-label", |method, payload| match method {
+            "session.attach_all" => Answer::Ok(json!({"sessions": [
+                {"session_id": SESSION}, {"session_id": TWIN},
+            ]})),
+            "session.view" if payload["session_id"] == TWIN => {
+                Answer::Ok(view(TWIN, TWINS_TAB, &["block:twin"]))
+            }
+            "session.new_window" => Answer::Ok(json!({"window_id": TAB})),
+            _ => one_session(method, payload),
+        })
+        .await;
+        rig.until(|listing| listing.contains(SESSION) && listing.contains(TWIN))
+            .await;
+
+        let asking = |target: &str| {
+            let target = target.to_string();
+            [
+                Request::Show(target.clone()),
+                Request::Hide(target.clone()),
+                Request::Toggle(Some(target.clone())),
+                Request::NewTab(target.clone()),
+                Request::Rename(Rename {
+                    target: target.clone(),
+                    label: "play".into(),
+                }),
+                Request::MoveTab(MoveTab {
+                    tab: TAB.into(),
+                    before: None,
+                    to: Some(target.clone()),
+                }),
+                Request::Kill(target),
+            ]
+        };
+        for request in asking("work") {
+            let refused = send(&request).await;
+            let refused = refused.expect_err(&format!("{request:?}")).to_string();
+            assert!(
+                refused.contains(SESSION) && refused.contains(TWIN),
+                "{request:?}: {refused}"
+            );
+        }
+        for request in asking(TWIN) {
+            let done = send(&request).await;
+            assert!(done.is_ok(), "{request:?}: {done:?}");
+        }
+    }
 }

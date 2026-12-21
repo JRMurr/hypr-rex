@@ -27,9 +27,13 @@ use daemon::ipc::{self, MoveTab, NewHost, NewSession, Open, Rename, Request, Sid
 use listing::ForwardEntry;
 use rex::{Server, control::Block};
 
+/// Shown below `--help`'s commands.
+const NAMING: &str =
+    "A session is named by ID, label or `label @ host`; a label several share is refused.";
+
 /// Rex blocks as Hyprland windows.
 #[derive(Parser)]
-#[command(version)]
+#[command(version, after_help = NAMING)]
 struct Cli {
     /// The Rex server's endpoint: `unix:///path` or a socket path.
     #[arg(long, env = "REX_SERVER", global = true)]
@@ -71,7 +75,7 @@ enum Command {
     },
     /// Open a tab with one shell in a session, and show it.
     NewTab { session: String },
-    /// Destroy a session and every block in it: by ID, label, or `label @ host` as `ls` prints.
+    /// Destroy a session and every block in it.
     Kill { session: String },
     /// Close a tab by ID and every block in it, ending their programs.
     CloseTab { tab: String },

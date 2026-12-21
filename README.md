@@ -11,11 +11,11 @@ Rex terminal blocks as Ghostty windows tiled by Hyprland, one special workspace 
 | `rextile watch` | Prints what `ls --json` gives, now and at each change, a line each |
 | `rextile events` | Prints each change, such as a tab coming to need you, a JSON line each |
 | `rextile actions [--json]` | Lists what can be done, and to what, as `rextile` commands |
-| `rextile show/hide/toggle <target>` | A session by label or ID (its active tab), or a tab by ID |
+| `rextile show/hide/toggle <target>` | A session (its active tab), or a tab by ID |
 | `rextile toggle` | Toggles the tab shown last, also after a reboot; fails if it is gone |
 | `rextile new [label] [--host H]` | Creates a session with one shell, on host `H` if given, and shows it |
 | `rextile new-tab <session>` | Opens a tab with one shell, and shows it |
-| `rextile kill <session>` | Destroys a session, by ID, label or `label @ host`; refuses a label several share |
+| `rextile kill <session>` | Destroys a session |
 | `rextile close-tab <tab>` | Closes a tab by ID, ending its programs |
 | `rextile move-tab <tab> [--before <tab>] [--to <session>]` | Moves a tab by ID before another, by default to the end, or to another session on its server |
 | `rextile rename <target> [label]` | Renames a session, or a tab by ID; without a label, back to Rex's own |
@@ -23,6 +23,8 @@ Rex terminal blocks as Ghostty windows tiled by Hyprland, one special workspace 
 | `rextile back` | Returns the focused pane to its tab, if its window was moved elsewhere, and shows the tab |
 | `rextile undo-close` | Brings back the pane `rextile close` closed last, up to 5 minutes later |
 | `rextile menu` | Picks a session or tab in rofi, or one of `rextile actions` |
+
+A session is named by ID, label or `label @ host`; a label several share is refused.
 
 ## Config
 

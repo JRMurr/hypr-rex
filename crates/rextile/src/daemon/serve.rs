@@ -449,7 +449,10 @@ impl Daemon {
 
     /// The ID of the session a target names, or of the tab's session.
     fn session_of(&self, target: &str) -> Result<String> {
-        Ok(self.sessions.find(target)?.id.clone())
+        if let Some((session, _)) = self.sessions.tab(target) {
+            return Ok(session.id.clone());
+        }
+        named(&self.listing().sessions, target)
     }
 
     /// The ID of the session holding the tab with this ID.
@@ -461,22 +464,37 @@ impl Daemon {
         Ok(session.id.clone())
     }
 
+    /// The workspace of the tab a target names: by its ID, or a session's active tab. Without a
+    /// target, the last shown tab's.
     fn target(&self, target: Option<&str>) -> Result<String> {
-        self.sessions.resolve(target, self.last.get())
+        let Some(target) = target else {
+            return self.sessions.last_shown(self.last.get());
+        };
+
+        let session = self.session_of(target)?;
+        if self.sessions.tab(target).is_some() {
+            return Ok(workspace(&session, target));
+        }
+        let active = self.sessions[&session]
+            .active_tab()
+            .with_context(|| format!("{target} has no tabs"))?;
+        Ok(workspace(&session, &active.id))
     }
 }
 
-/// The one session `target` names for a kill: by ID, label, or `label @ host` as `ls` prints it.
-/// A tab or a label several sessions share is refused, rather than ending more than meant.
+/// The session `target` names for a kill. A tab is refused, rather than ending its whole session.
 fn killed(sessions: &[SessionEntry], target: &str) -> Result<String> {
-    if let Some(session) = sessions.iter().find(|s| s.session_id == target) {
-        return Ok(session.session_id.clone());
-    }
-    if sessions
-        .iter()
-        .any(|s| s.windows.iter().any(|w| w.window_id == target))
-    {
+    let mut tabs = sessions.iter().flat_map(|s| &s.windows);
+    if tabs.any(|w| w.window_id == target) {
         bail!("{target} is a tab; kill takes a session");
+    }
+    named(sessions, target)
+}
+
+/// The ID of the one session `target` names: by ID, label, or `label @ host` as `ls` prints it.
+fn named(sessions: &[SessionEntry], target: &str) -> Result<String> {
+    if sessions.iter().any(|s| s.session_id == target) {
+        return Ok(target.to_string());
     }
 
     let matching: Vec<&SessionEntry> = sessions
@@ -538,19 +556,19 @@ mod tests {
     }
 
     #[test]
-    fn kill_takes_a_session_by_id_label_or_label_at_host() {
+    fn a_session_is_named_by_id_label_or_label_at_host() {
         let sessions = [
             entry("session:a", "work", None, "window:1"),
             entry("session:b", "work", Some("attic"), "window:2"),
             entry("session:c", "play", None, "window:3"),
         ];
-        assert_eq!(killed(&sessions, "session:b").unwrap(), "session:b");
-        assert_eq!(killed(&sessions, "play").unwrap(), "session:c");
-        assert_eq!(killed(&sessions, "work @ attic").unwrap(), "session:b");
+        assert_eq!(named(&sessions, "session:b").unwrap(), "session:b");
+        assert_eq!(named(&sessions, "play").unwrap(), "session:c");
+        assert_eq!(named(&sessions, "work @ attic").unwrap(), "session:b");
     }
 
     #[test]
-    fn kill_refuses_a_tab_and_a_repeated_label() {
+    fn a_repeated_label_is_refused_and_kill_refuses_a_tab() {
         let sessions = [
             entry("session:a", "work", None, "window:1"),
             entry("session:b", "work", Some("attic"), "window:2"),
@@ -558,16 +576,16 @@ mod tests {
         let tab = killed(&sessions, "window:1").unwrap_err().to_string();
         assert!(tab.contains("tab"), "{tab}");
 
-        let repeated = killed(&sessions, "work").unwrap_err().to_string();
+        let repeated = named(&sessions, "work").unwrap_err().to_string();
         assert!(
             repeated.contains("session:a") && repeated.contains("work @ attic"),
             "{repeated}"
         );
     }
 
-    /// A label names a session for a kill only when it names exactly one.
+    /// A label names a session only when no other has it.
     #[hegel::test]
-    fn kill_by_label_needs_exactly_one_match(tc: hegel::TestCase) {
+    fn a_label_needs_exactly_one_match(tc: hegel::TestCase) {
         use hegel::generators::{sampled_from, vecs};
 
         let picks: Vec<(&str, Option<&str>)> = tc.draw(vecs(sampled_from(vec![
@@ -591,7 +609,7 @@ mod tests {
         let label = tc.draw(sampled_from(vec!["work", "play"]));
 
         let matching: Vec<&SessionEntry> = sessions.iter().filter(|s| s.label == label).collect();
-        match killed(&sessions, label) {
+        match named(&sessions, label) {
             Ok(id) => {
                 assert_eq!(matching.len(), 1);
                 assert_eq!(id, matching[0].session_id);

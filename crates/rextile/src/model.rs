@@ -190,6 +190,13 @@ impl Session {
         }
     }
 
+    /// The tab Rex has active, else the first.
+    pub fn active_tab(&self) -> Option<&Window> {
+        let mut tabs = self.windows.iter();
+        let active = tabs.find(|w| Some(&w.id) == self.active_window.as_ref());
+        active.or(self.windows.first())
+    }
+
     /// The host every terminal block runs on, when that is one other host.
     pub fn runs_on(&self) -> Option<&str> {
         let mut blocks = self.blocks();

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
 
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, ensure};
 
 use crate::model::{Session, Window, workspace};
 
@@ -47,44 +47,11 @@ impl Sessions {
         self.tabs().find(|(s, w)| workspace(&s.id, &w.id) == name)
     }
 
-    /// The session a target names: by its ID or label, or by a tab's ID.
-    pub fn find(&self, target: &str) -> Result<&Session> {
-        let tab = self.tab(target).map(|(session, _)| session);
-        tab.or_else(|| self.get(target))
-            .or_else(|| self.values().find(|s| s.label == target))
-            .ok_or_else(|| anyhow!("no session or tab {target}"))
-    }
-
-    /// The tab a target names: by its ID, or a session's active tab, by the session's ID or
-    /// label.
-    pub fn find_tab(&self, target: &str) -> Result<(&Session, &Window)> {
-        if let Some(tab) = self.tab(target) {
-            return Ok(tab);
-        }
-
-        let session = self.find(target)?;
-        let active = session
-            .windows
-            .iter()
-            .find(|w| Some(&w.id) == session.active_window.as_ref());
-        let window = active.or(session.windows.first());
-        Ok((
-            session,
-            window.with_context(|| format!("no session or tab {target}"))?,
-        ))
-    }
-
-    /// The workspace of the tab a target names. Without a target, `last`, the last shown tab's,
-    /// if that still exists.
-    pub fn resolve(&self, target: Option<&str>, last: Option<&str>) -> Result<String> {
-        let Some(target) = target else {
-            let last = last.context("no tab shown yet")?;
-            ensure!(self.at(last).is_some(), "the last shown tab is gone");
-            return Ok(last.to_string());
-        };
-
-        let (session, window) = self.find_tab(target)?;
-        Ok(workspace(&session.id, &window.id))
+    /// The workspace of `last`, the last shown tab's, if that still exists.
+    pub fn last_shown(&self, last: Option<&str>) -> Result<String> {
+        let last = last.context("no tab shown yet")?;
+        ensure!(self.at(last).is_some(), "the last shown tab is gone");
+        Ok(last.to_string())
     }
 }
 
@@ -118,33 +85,15 @@ mod tests {
     }
 
     #[test]
-    fn finds_tabs_by_session_label_or_id() {
-        let work = session(
-            "session:a",
-            "work",
-            &["window:1", "window:2"],
-            Some("window:2"),
-        );
-        let play = session("session:b", "play", &["window:3"], None);
-        let sessions = held(&[&work, &play]);
-        let tab = |target| {
-            sessions
-                .find_tab(target)
-                .ok()
-                .map(|(s, w)| (s.id.clone(), w.id.clone()))
+    fn the_active_tab_is_the_first_until_rex_names_one() {
+        let active = |tabs: &[&str], active| {
+            let session = session("session:a", "work", tabs, active);
+            session.active_tab().map(|w| w.id.clone())
         };
-
-        assert_eq!(tab("work"), Some(("session:a".into(), "window:2".into())));
-        assert_eq!(
-            tab("session:a"),
-            Some(("session:a".into(), "window:2".into()))
-        );
-        assert_eq!(
-            tab("window:1"),
-            Some(("session:a".into(), "window:1".into()))
-        );
-        assert_eq!(tab("play"), Some(("session:b".into(), "window:3".into())));
-        assert_eq!(tab("nope"), None);
+        let tabs = ["window:1", "window:2"];
+        assert_eq!(active(&tabs, Some("window:2")), Some("window:2".into()));
+        assert_eq!(active(&tabs, None), Some("window:1".into()));
+        assert_eq!(active(&[], None), None);
     }
 
     #[test]
@@ -153,12 +102,11 @@ mod tests {
         let sessions = held(&[&work]);
         let last = workspace("session:a", "window:1");
 
-        assert_eq!(sessions.resolve(None, Some(&last)).ok(), Some(last.clone()));
-        assert_eq!(sessions.resolve(Some("work"), None).ok(), Some(last));
-        assert!(sessions.resolve(None, None).is_err());
+        assert_eq!(sessions.last_shown(Some(&last)).ok(), Some(last));
+        assert!(sessions.last_shown(None).is_err());
 
         let gone = workspace("session:b", "window:9");
-        assert!(sessions.resolve(None, Some(&gone)).is_err());
+        assert!(sessions.last_shown(Some(&gone)).is_err());
     }
 
     #[test]
