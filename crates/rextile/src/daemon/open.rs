@@ -77,7 +77,7 @@ const PORTS_TIMEOUT: Duration = Duration::from_secs(2);
 
 impl Daemon {
     /// Asks for the ports every pane's programs listen on, apart from the daemon: it can take a
-    /// while. A host that doesn't answer in time is left out.
+    /// while. A pane that doesn't answer in time is left out.
     pub(super) fn ports(&self) -> impl Future<Output = Vec<ListedPort>> + 'static {
         let mut asked = Vec::new();
         for session in self.sessions.values() {
@@ -105,14 +105,15 @@ impl Daemon {
                         },
                         program: None,
                     };
-                    asked.push(ports_of(control.clone(), block, listed));
+                    let ports = ports_of(control.clone(), block, listed);
+                    asked.push(timeout(PORTS_TIMEOUT, ports));
                 }
             }
         }
 
         async {
-            let answers = timeout(PORTS_TIMEOUT, join_all(asked)).await;
-            answers.unwrap_or_default().into_iter().flatten().collect()
+            let answers = join_all(asked).await.into_iter();
+            answers.flatten().flatten().collect()
         }
     }
 

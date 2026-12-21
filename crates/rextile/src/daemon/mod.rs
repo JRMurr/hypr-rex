@@ -474,8 +474,8 @@ fn placed(client: &Client) -> Placed {
 #[cfg(test)]
 mod tests {
     use super::ipc::{Request, send};
-    use super::rig::{Rig, SESSION, one_session};
-    use crate::testing::{Answer, eventually, fake_rex, scratch};
+    use super::rig::{BLOCK, Rig, SESSION, TAB, one_session};
+    use crate::testing::{Answer, eventually, fake_rex, scratch, view};
     use serde_json::json;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -550,6 +550,25 @@ mod tests {
             assert!(slow.await.unwrap().is_ok(), "{name}");
             rig.daemon.abort();
         }
+    }
+
+    /// One pane that never answers doesn't hide what the others listen on.
+    #[tokio::test]
+    async fn a_silent_pane_leaves_other_ports_listed() {
+        const QUIET: &str = "block:00000000-0000-0000-0000-00000000dddd";
+        let rig = Rig::start("other-ports", |method, payload| match method {
+            "session.view" => Answer::Ok(view(SESSION, TAB, &[BLOCK, QUIET])),
+            "com.superlogical.terminal.ports" if payload["block_id"] == QUIET => Answer::Silence,
+            "com.superlogical.terminal.ports" => {
+                Answer::Ok(json!({"ports": [{"port": 5173, "address": "127.0.0.1"}]}))
+            }
+            _ => one_session(method, payload),
+        })
+        .await;
+        rig.until(|listing| listing.contains(QUIET)).await;
+
+        let ports = send(&Request::Ports).await.unwrap();
+        assert_eq!(ports[0]["listener"]["port"], 5173, "{ports}");
     }
 
     /// One session that can't be read doesn't keep the others out.
