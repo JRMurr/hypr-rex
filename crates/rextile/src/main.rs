@@ -11,6 +11,8 @@ mod pane;
 mod rex;
 mod screen;
 mod status;
+#[cfg(test)]
+mod testing;
 mod title;
 mod tty;
 

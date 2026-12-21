@@ -22,7 +22,7 @@ impl Last {
         Ok(Self::read(base.join(FILE)))
     }
 
-    fn read(path: PathBuf) -> Self {
+    pub(super) fn read(path: PathBuf) -> Self {
         let tab = std::fs::read_to_string(&path).ok();
         Self { path, tab }
     }

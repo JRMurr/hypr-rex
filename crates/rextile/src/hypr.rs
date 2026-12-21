@@ -87,6 +87,12 @@ impl Hypr {
         })
     }
 
+    /// The instance whose sockets are in `dir`.
+    #[cfg(test)]
+    pub fn at(dir: PathBuf) -> Self {
+        Self { dir }
+    }
+
     /// One request on its own connection: Hyprland serves the command socket synchronously.
     /// Under load it may drop a connection with the request unread; that one is sent again.
     async fn request(&self, command: &str) -> Result<String> {

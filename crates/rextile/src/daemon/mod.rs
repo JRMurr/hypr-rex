@@ -9,6 +9,8 @@ mod last;
 mod launch;
 mod open;
 mod plan;
+#[cfg(test)]
+mod rig;
 mod serve;
 mod state;
 
@@ -23,7 +25,7 @@ use tokio::sync::{broadcast, watch};
 use crate::hypr::{self, Client, Event, Hypr};
 use crate::listing::Listing;
 use crate::model::{LOCAL, Session, Tree, View, class_block, workspace};
-use crate::rex::control::{Block, Control, Lost, refused, unless_lost};
+use crate::rex::control::{Block, Control, Lost, lost, refused, unless_lost};
 use crate::rex::event::Event as RexEvent;
 use crate::rex::link::Signal;
 use crate::status::{Report, Reports, Sight};
@@ -78,13 +80,24 @@ struct Daemon {
 /// Run against the Rex server at `endpoint`, and the hosts in its `hosts.list`.
 pub async fn run(endpoint: String, launcher: Launcher, hook: Option<String>) -> Result<()> {
     let hypr = Hypr::from_env()?;
-    let mut hypr_events = hypr.events().await?;
-    let (hosts, mut signals) = Hosts::new(endpoint);
-
     let path = ipc::socket()?;
     let _ = std::fs::remove_file(&path);
     let listener =
         UnixListener::bind(&path).with_context(|| format!("binding {}", path.display()))?;
+    run_in(hypr, endpoint, launcher, hook, Last::load()?, listener).await
+}
+
+/// Run with what [`run`] finds in the environment.
+async fn run_in(
+    hypr: Hypr,
+    endpoint: String,
+    launcher: Launcher,
+    hook: Option<String>,
+    last: Last,
+    listener: UnixListener,
+) -> Result<()> {
+    let mut hypr_events = hypr.events().await?;
+    let (hosts, mut signals) = Hosts::new(endpoint);
 
     let mut daemon = Daemon {
         hosts,
@@ -101,7 +114,7 @@ pub async fn run(endpoint: String, launcher: Launcher, hook: Option<String>) -> 
         told: None,
         events: broadcast::Sender::new(EVENT_BACKLOG),
         hook,
-        last: Last::load()?,
+        last,
         closed: Vec::new(),
         pushed: BTreeMap::new(),
     };
@@ -111,17 +124,13 @@ pub async fn run(endpoint: String, launcher: Launcher, hook: Option<String>) -> 
     let mut tick = tokio::time::interval(TICK);
     loop {
         tokio::select! {
-            // Rex going away mid-request is no error: a `Down` follows, then an `Up`, which
-            // reads everything again.
             signal = signals.recv() => {
                 let (host, signal) = signal.context("the Rex links stopped")?;
-                let handled = daemon.signal(&host, signal).await;
-                unless_lost(handled)?;
+                logged(daemon.signal(&host, signal).await);
             }
             event = hypr_events.next() => {
                 let event = event?.context("lost Hyprland")?;
-                let handled = daemon.hypr_event(event).await;
-                unless_lost(handled)?;
+                logged(daemon.hypr_event(event).await);
             }
             accepted = listener.accept() => {
                 let (stream, _) = accepted?;
@@ -133,8 +142,7 @@ pub async fn run(endpoint: String, launcher: Launcher, hook: Option<String>) -> 
             _ = daemon.forwards.changed() => {}
             _ = tick.tick() => {
                 if daemon.expire() {
-                    let handled = daemon.sync().await;
-                    unless_lost(handled)?;
+                    logged(daemon.sync().await);
                 }
             }
         }
@@ -191,8 +199,9 @@ impl Daemon {
                 followed.machine = machine(&control).await?;
                 followed.control = Some(control);
                 self.load(host).await?;
+                // Its own sessions still count.
                 if host == LOCAL {
-                    self.read_hosts().await?;
+                    logged(self.read_hosts().await);
                 }
                 if let Some(followed) = self.hosts.hosts.get_mut(host) {
                     followed.loaded = true;
@@ -260,7 +269,12 @@ impl Daemon {
             .collect();
         self.reports.retain(|block, _| !blocks.contains(block));
         for id in &ids {
-            self.refresh(host, id).await?;
+            match self.refresh(host, id).await {
+                Err(err) if lost(&err) => return Err(err),
+                // Read again at its next change.
+                Err(err) => eprintln!("rextile: reading {id}: {err:#}"),
+                Ok(()) => {}
+            }
         }
         Ok(())
     }
@@ -502,6 +516,15 @@ impl Daemon {
     }
 }
 
+/// Log a handler's failure: the daemon goes on with what it could do, and only losing Hyprland
+/// ends it. Rex going away mid-request is no failure: a `Down` follows, then an `Up`, which
+/// reads everything again.
+fn logged(handled: Result<()>) {
+    if let Err(err) = unless_lost(handled) {
+        eprintln!("rextile: {err:#}");
+    }
+}
+
 /// What identifies the machine a server runs on, if it says.
 async fn machine(control: &Control) -> Result<Option<String>> {
     #[derive(serde::Deserialize)]
@@ -523,5 +546,44 @@ fn placed(client: &Client) -> Placed {
         address: client.address.clone(),
         class: client.class.clone(),
         hidden: hypr::special_name(&client.workspace.name),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ipc::{Request, send};
+    use super::rig::{Rig, SESSION, one_session};
+    use crate::testing::Answer;
+    use serde_json::json;
+
+    /// A refused request is logged, and the daemon goes on with what it could read.
+    #[tokio::test]
+    async fn a_refused_host_list_leaves_local_sessions_working() {
+        let rig = Rig::start("refused-hosts", |method, payload| match method {
+            "hosts.list" => Answer::Refuse("permission_denied"),
+            _ => one_session(method, payload),
+        })
+        .await;
+
+        rig.until(|listing| listing.contains(SESSION)).await;
+        assert!(send(&Request::Ls).await.is_ok());
+        assert!(!rig.daemon.is_finished(), "the daemon stopped");
+    }
+
+    /// One session that can't be read doesn't keep the others out.
+    #[tokio::test]
+    async fn a_refused_view_leaves_other_sessions_working() {
+        // Read first: IDs are read in order.
+        const OTHER: &str = "session:00000000-0000-0000-0000-000000000001";
+        let rig = Rig::start("refused-view", |method, payload| match method {
+            "session.attach_all" => Answer::Ok(json!({"sessions": [
+                {"session_id": OTHER}, {"session_id": SESSION},
+            ]})),
+            "session.view" if payload["session_id"] == OTHER => Answer::Refuse("internal"),
+            _ => one_session(method, payload),
+        })
+        .await;
+
+        rig.until(|listing| listing.contains(SESSION)).await;
     }
 }

@@ -1,0 +1,72 @@
+//! A daemon running against a fake Rex and a fake Hyprland, for tests.
+
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::net::UnixListener;
+use tokio::task::JoinHandle;
+
+use super::ipc::{Request, send};
+use super::{Launcher, last::Last, run_in};
+use crate::testing::{Answer, PATIENCE, fake_hypr, fake_rex, scratch, view};
+
+pub const SESSION: &str = "session:00000000-0000-0000-0000-00000000aaaa";
+pub const TAB: &str = "window:00000000-0000-0000-0000-00000000bbbb";
+pub const BLOCK: &str = "block:00000000-0000-0000-0000-00000000cccc";
+
+pub struct Rig {
+    pub daemon: JoinHandle<anyhow::Result<()>>,
+}
+
+impl Rig {
+    /// A daemon following a Rex that answers with `handler`. The daemon's socket and files go
+    /// in a directory of the test's own.
+    pub async fn start(
+        name: &str,
+        handler: impl Fn(&str, &Value) -> Answer + Send + Sync + 'static,
+    ) -> Self {
+        let dir = scratch(name);
+        // SAFETY: nextest runs each test in its own process, and nothing reads the environment
+        // concurrently yet.
+        unsafe { std::env::set_var("XDG_RUNTIME_DIR", &dir) };
+
+        let endpoint = fake_rex(&dir, handler);
+        let hypr = fake_hypr(&dir);
+        let listener = UnixListener::bind(super::ipc::socket().unwrap()).unwrap();
+        let launcher = Launcher {
+            terminal: "ghostty".into(),
+            rex: "rex".into(),
+            exe: "rextile".into(),
+            spawn_timeout: Duration::from_secs(60),
+        };
+        let last = Last::read(dir.join("last-tab"));
+        let daemon = tokio::spawn(run_in(hypr, endpoint, launcher, None, last, listener));
+        Self { daemon }
+    }
+
+    /// Wait until `ls --json` gives what `check` accepts, or fail if the daemon stops first.
+    pub async fn until(&self, check: impl Fn(&str) -> bool) {
+        let deadline = tokio::time::Instant::now() + PATIENCE;
+        loop {
+            assert!(!self.daemon.is_finished(), "the daemon stopped");
+            if let Ok(listing) = send(&Request::Ls).await
+                && check(&listing.to_string())
+            {
+                return;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "timed out");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+/// The answers of a Rex holding one session with one tab of one block.
+pub fn one_session(method: &str, _payload: &Value) -> Answer {
+    match method {
+        "server.status" => Answer::Ok(json!({})),
+        "session.attach_all" => Answer::Ok(json!({"sessions": [{"session_id": SESSION}]})),
+        "session.view" => Answer::Ok(view(SESSION, TAB, &[BLOCK])),
+        "hosts.list" => Answer::Ok(json!({"hosts": []})),
+        _ => Answer::Ok(json!({})),
+    }
+}
