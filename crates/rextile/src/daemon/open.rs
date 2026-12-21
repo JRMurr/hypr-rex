@@ -15,6 +15,7 @@ use tokio_tungstenite::tungstenite::http::Uri;
 use super::Daemon;
 use super::forwards::{Forwards, Route, Until};
 use super::ipc::{self, ListedPort, Listener};
+use super::kind;
 use super::launch::quote;
 use crate::hypr::{self, Hypr};
 use crate::listing::ForwardEntry;
@@ -292,7 +293,8 @@ impl Opening {
                 .output()
                 .await?;
             if copied.status.success() {
-                return self.show(&folder.join(name).to_string_lossy()).await;
+                let shown = shown(&folder.join(name))?;
+                return self.show(&shown.to_string_lossy()).await;
             }
             failure = String::from_utf8_lossy(&copied.stderr).trim().to_string();
         }
@@ -305,6 +307,26 @@ impl Opening {
         let command = format!("xdg-open {}", quote(target));
         self.hypr.dispatch(&hypr::exec(&command)).await
     }
+}
+
+/// What to open for a file copied from another machine: the file if it is a type whose app only
+/// shows it, else its folder, since this machine's app for it could run it.
+fn shown(file: &Path) -> Result<PathBuf> {
+    use std::io::Read;
+
+    let mut head = Vec::with_capacity(kind::HEAD);
+    std::fs::File::open(file)
+        .with_context(|| format!("reading {}", file.display()))?
+        .take(kind::HEAD as u64)
+        .read_to_end(&mut head)?;
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    if kind::safe(&name, &head) {
+        return Ok(file.to_path_buf());
+    }
+    eprintln!(
+        "rextile: opening the folder of {name}: not a type safe to open from another machine"
+    );
+    Ok(file.parent().context("no folder")?.to_path_buf())
 }
 
 /// A new folder that only this user can read.
@@ -493,6 +515,21 @@ mod tests {
             away("file:///home/ada/my%20report%20%C3%A9.pdf"),
             Step::Fetch("/home/ada/my report é.pdf".into())
         );
+    }
+
+    #[test]
+    fn a_fetched_program_opens_its_folder() {
+        let folder = crate::testing::scratch("fetched");
+        let plot = folder.join("plot.png");
+        std::fs::write(&plot, b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR").unwrap();
+        let setup = folder.join("setup.exe");
+        std::fs::write(&setup, b"MZ\x90\0").unwrap();
+        let disguised = folder.join("photo.jpg");
+        std::fs::write(&disguised, b"\x7fELF\x02\x01").unwrap();
+
+        assert_eq!(shown(&plot).unwrap(), plot);
+        assert_eq!(shown(&setup).unwrap(), folder);
+        assert_eq!(shown(&disguised).unwrap(), folder);
     }
 
     #[test]

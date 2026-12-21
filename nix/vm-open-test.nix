@@ -134,6 +134,12 @@ pkgs.testers.runNixOSTest {
         assert copy.endswith("/my [1] plans.txt") and not copy.startswith("/tmp/web"), copy
         assert machine.succeed(f"cat {shlex.quote(copy)}") == "secret plans\n"
 
+    with subtest("another machine's program opens as its folder"):
+        machine.succeed("as-user sh -c 'printf \"#!/bin/sh\\nid\\n\" > /tmp/web/run.sh'")
+        folder = opens("/tmp/web/run.sh")
+        assert not folder.startswith("/tmp/web"), folder
+        machine.succeed(f"test -d {shlex.quote(folder)} && test -f {shlex.quote(folder)}/run.sh")
+
     with subtest("another machine can't start just any app"):
         code, said, opened = rex_open(attic, "${atticSocket}", upstairs, "slack://channel")
         assert code != "0" and "slack" in said and not opened, (code, said, opened)

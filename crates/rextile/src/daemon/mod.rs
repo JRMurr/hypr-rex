@@ -5,6 +5,7 @@ mod arrange;
 mod forwards;
 mod hosts;
 pub mod ipc;
+mod kind;
 mod last;
 mod launch;
 mod open;
