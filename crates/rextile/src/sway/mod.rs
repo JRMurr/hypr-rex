@@ -3,6 +3,7 @@
 //!
 //! Tried against sway 1.12. See sway-ipc(7).
 
+mod layout;
 mod wire;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,8 +17,9 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncRead, BufReader};
 use tokio::net::UnixStream;
 
-use crate::model::is_workspace;
+use crate::model::{Tree, is_workspace};
 use crate::wm::{Event, Placed, answers, newest};
+use layout::Held;
 use wire::Kind;
 
 /// Sway's socket in the runtime directory is `sway-ipc.<uid>.<pid>.sock`.
@@ -49,6 +51,15 @@ struct Node {
     kind: String,
     #[serde(default)]
     focused: bool,
+    /// How its children sit, such as `splith`.
+    #[serde(default)]
+    layout: String,
+    /// Without its title bar.
+    #[serde(default)]
+    rect: Rect,
+    /// Its title bar.
+    #[serde(default)]
+    deco_rect: Rect,
     /// Only a window's container has one.
     pid: Option<i64>,
     /// A Wayland window's class.
@@ -59,6 +70,12 @@ struct Node {
     nodes: Vec<Node>,
     #[serde(default)]
     floating_nodes: Vec<Node>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct Rect {
+    width: f64,
+    height: f64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -213,6 +230,38 @@ impl Sway {
         .await
     }
 
+    /// Lay a tab's panes out as its tree has them. Panes that aren't tiled in it are left out.
+    pub async fn arrange(&self, tab: &str, tree: &Tree) -> Result<()> {
+        let screen = self.tree().await?;
+        let Some(workspace) = screen.workspace(tab) else {
+            return Ok(());
+        };
+        let tiled = layout::tiled(workspace);
+        let Some(tree) = tree.only(&|block| tiled.contains(block)) else {
+            return Ok(());
+        };
+        let held = Held::of(workspace, &tree).expect("panes of the tree");
+        if held.matches(&tree) {
+            return self.size(&held, &tree).await;
+        }
+
+        let build = layout::build(tab, &tree, &held.panes());
+        self.run(&build).await?;
+        let screen = self.tree().await?;
+        let workspace = screen.workspace(tab);
+        let held = workspace.and_then(|w| Held::of(w, &tree));
+        let held = held.with_context(|| format!("{tab} is gone"))?;
+        self.size(&held, &tree).await
+    }
+
+    async fn size(&self, held: &Held<'_>, tree: &Tree) -> Result<()> {
+        let commands = layout::resize(held, tree);
+        if commands.is_empty() {
+            return Ok(());
+        }
+        self.run(&commands.join("; ")).await
+    }
+
     /// Move a window to a tab, without moving focus.
     pub async fn move_to(&self, address: &str, tab: &str) -> Result<()> {
         self.run(&format!(
@@ -266,6 +315,14 @@ impl Node {
         self.app_id
             .as_deref()
             .or_else(|| x11.and_then(|w| w.class.as_deref()))
+    }
+
+    /// The workspace with this name.
+    fn workspace(&self, name: &str) -> Option<&Node> {
+        if self.kind == "workspace" && self.name.as_deref() == Some(name) {
+            return Some(self);
+        }
+        self.nodes.iter().find_map(|node| node.workspace(name))
     }
 
     fn children(&self) -> impl Iterator<Item = &Node> {

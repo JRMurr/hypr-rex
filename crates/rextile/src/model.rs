@@ -124,6 +124,22 @@ impl Tree {
         }
     }
 
+    /// The tree with only the blocks that `keep` accepts. A split losing a side becomes the other.
+    pub fn only(&self, keep: &impl Fn(&str) -> bool) -> Option<Tree> {
+        let split = match self {
+            Tree::Leaf(block) => return keep(block).then(|| self.clone()),
+            Tree::Split(split) => split,
+        };
+        match (split.before.only(keep), split.after.only(keep)) {
+            (Some(before), Some(after)) => Some(Tree::Split(Box::new(Split {
+                before,
+                after,
+                ..**split
+            }))),
+            (side, None) | (None, side) => side,
+        }
+    }
+
     /// The tree of `node`'s blocks that `keep` accepts. A split losing a side becomes the other.
     fn prune(node: &Node, keep: &impl Fn(&str) -> bool) -> Option<Tree> {
         if let Some(id) = &node.block_id {

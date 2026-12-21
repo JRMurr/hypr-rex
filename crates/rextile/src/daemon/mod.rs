@@ -75,8 +75,9 @@ struct Daemon {
     last: Last,
     /// The host of each block closed and not brought back, the newest last.
     closed: Vec<String>,
-    /// The tree the window manager was last given for each tab, by workspace.
-    pushed: BTreeMap<String, Tree>,
+    /// The tree the window manager was last given for each tab, by workspace; `None` where it
+    /// had nothing to lay out.
+    pushed: BTreeMap<String, Option<Tree>>,
 }
 
 /// Run against the Rex server at `endpoint`, and the hosts in its `hosts.list`.
@@ -430,7 +431,7 @@ impl Daemon {
             .collect();
 
         for tab in gone {
-            match self.wm.arrange(&tab, None).await {
+            match self.wm.forget(&tab).await {
                 Ok(()) => drop(self.pushed.remove(&tab)),
                 Err(err) => eprintln!("rextile: {err:#}"),
             }
@@ -439,18 +440,36 @@ impl Daemon {
             if self.pushed.get(&tab) == Some(&tree) {
                 continue;
             }
-            match self.wm.arrange(&tab, Some(&tree)).await {
+            let arranged = match &tree {
+                Some(tree) => self.wm.arrange(&tab, tree).await,
+                None => Ok(()),
+            };
+            match arranged {
                 Ok(()) => drop(self.pushed.insert(tab, tree)),
                 Err(err) => eprintln!("rextile: {err:#}"),
             }
         }
     }
 
-    /// Each tab's split tree, by workspace.
-    fn trees(&self) -> BTreeMap<String, Tree> {
+    /// Each tab's split tree, as far as the window manager can lay it out, by workspace.
+    fn trees(&self) -> BTreeMap<String, Option<Tree>> {
+        let mut open: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+        for window in &self.windows {
+            let (Some(tab), Some(block)) = (&window.hidden, class_block(&window.class)) else {
+                continue;
+            };
+            open.entry(tab).or_default().insert(block);
+        }
+
+        let none = BTreeSet::new();
         self.sessions
             .tabs()
-            .filter_map(|(s, w)| Some((workspace(&s.id, &w.id), w.tree.clone()?)))
+            .filter_map(|(s, w)| {
+                let tab = workspace(&s.id, &w.id);
+                let open = open.get(tab.as_str()).unwrap_or(&none);
+                let tree = self.wm.arrangeable(w.tree.as_ref()?, open);
+                Some((tab, tree))
+            })
             .collect()
     }
 

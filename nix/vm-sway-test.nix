@@ -10,6 +10,28 @@ let
     inherit pkgs rex module;
     compositor = "sway";
   };
+
+  # A session with one pane on the left, at 30%, and two stacked on the right.
+  shellBlock.block.flavor = "com.superlogical.terminal.shell";
+  mirroredSession = pkgs.writeText "mirrored.json" (
+    builtins.toJSON {
+      label = "mirrored";
+      initial_windows = [
+        {
+          layout.split = {
+            direction = "horizontal";
+            ratio = 0.3;
+            before = shellBlock;
+            after.split = {
+              direction = "vertical";
+              before = shellBlock;
+              after = shellBlock;
+            };
+          };
+        }
+      ];
+    }
+  );
 in
 pkgs.testers.runNixOSTest {
   name = "rextile-vm-sway";
@@ -172,6 +194,98 @@ pkgs.testers.runNixOSTest {
         wait_panes(1)
         rextile("undo-close")
         wait_panes(2)
+
+    def rex_call(method, args):
+        return json.loads(rex(f"api call {method} '{json.dumps(args)}'"))
+
+    def rex_tree(label):
+        """The tab's splits as Rex has them: a block, or (direction, ratio, before, after)."""
+        def read(node):
+            if "block_id" in node:
+                return window_of(node["block_id"])
+            split = node["split"]
+            return (split["direction"], split["ratio"], read(split["before"]), read(split["after"]))
+
+        view = rex_call("session.view", {"session_id": session(label)["session_id"]})
+        return read(next(l for l in view["windows"][0]["layers"] if l["kind"] == "tiled")["layout"])
+
+    def sway_tree(label):
+        """The same, as sway has them."""
+        def read(node):
+            if node.get("pid"):
+                return node["app_id"]
+            if len(node["nodes"]) == 1:
+                return read(node["nodes"][0])
+            before, after = node["nodes"]
+            direction, size = {"splith": ("horizontal", "width"), "splitv": ("vertical", "height")}[node["layout"]]
+            total = before["rect"][size] + after["rect"][size]
+            return (direction, before["rect"][size] / total, read(before), read(after))
+
+        def find(node):
+            if node["type"] == "workspace" and node["name"] == tab(label)["workspace"]:
+                return node
+            return next((found for child in node["nodes"] if (found := find(child))), None)
+
+        return read(find(asked("get_tree")))
+
+    def alike(a, b):
+        if isinstance(a, str) or isinstance(b, str):
+            return a == b
+        return a[0] == b[0] and abs(a[1] - b[1]) < 0.01 and alike(a[2], b[2]) and alike(a[3], b[3])
+
+    def laid_out(label):
+        """Until sway has the tab as Rex does."""
+        def same():
+            try:
+                return alike(rex_tree(label), sway_tree(label))
+            except (ValueError, KeyError):
+                return False  # Panes are still opening.
+
+        try:
+            wait_for(same, f"{label} to be laid out", 20)
+        except AssertionError:
+            print("Rex:", rex_tree(label), "sway:", asked("get_tree"))
+            raise
+
+    with subtest("a session opens in Rex's arrangement, and follows it"):
+        laid_out("work")
+        rex_call("session.create", json.loads(machine.succeed("cat ${mirroredSession}")))
+        machine.wait_until_succeeds("as-user rextile ls | grep -q mirrored", timeout=10 * SLOW)
+        before = len(panes())
+        rextile("show mirrored")
+        wait_panes(before + 3)
+        laid_out("mirrored")
+        assert rex_tree("mirrored")[1] == 0.3, rex_tree("mirrored")
+        machine.screenshot("mirrored")
+
+        left, top, bottom = blocks("mirrored")
+        ids = {"session_id": session("mirrored")["session_id"]}
+        sway(f'[app_id="{window_of(top)}"] focus')
+        rex_call("session.resize_pane", ids | {
+            "direction": "horizontal", "before_block_id": left, "after_block_id": top, "ratio": 0.6125,
+        })
+        laid_out("mirrored")
+        rex_call("session.swap_blocks", ids | {"block_id": left, "other_block_id": bottom})
+        laid_out("mirrored")
+        assert panes()[window_of(top)][1], panes()
+
+    with subtest("a split below a block opens below its window"):
+        rextile("split down")
+        wait_panes(before + 4)
+        laid_out("mirrored")
+
+    with subtest("a hidden tab is laid out too"):
+        rextile("hide mirrored")
+        screen = visible()
+        rex_call("session.swap_blocks", ids | {"block_id": left, "other_block_id": top})
+        laid_out("mirrored")
+        rex(f"send -b {bottom} --submit exit")
+        wait_panes(before + 3)
+        laid_out("mirrored")
+        assert visible() == screen, visible()
+        rextile("kill mirrored")
+        wait_panes(before)
+        rextile("show work")
 
     with subtest("a tab on another output is focused, hidden and shown there"):
         [here] = visible()

@@ -74,14 +74,29 @@ impl Wm {
         }
     }
 
-    /// Lay a tab's windows out as its tree has them; without a tree, forget the tab.
-    pub async fn arrange(&self, tab: &str, tree: Option<&Tree>) -> Result<()> {
-        match (self, tree) {
-            (Self::Hypr(hypr), _) => hypr.arrange(tab, tree).await,
-            // TODO: sway places the windows its own way.
-            (Self::Sway(_), Some(_)) => Ok(()),
+    /// The part of a tab's tree to [`Self::arrange`] while windows of `open` blocks are in the
+    /// tab: Hyprland places a window as it opens, sway only those that are there.
+    pub fn arrangeable(&self, tree: &Tree, open: &BTreeSet<String>) -> Option<Tree> {
+        match self {
+            Self::Hypr(_) => Some(tree.clone()),
+            Self::Sway(_) => tree.only(&|block| open.contains(block)),
+        }
+    }
+
+    /// Lay a tab's windows out as its tree has them.
+    pub async fn arrange(&self, tab: &str, tree: &Tree) -> Result<()> {
+        match self {
+            Self::Hypr(hypr) => hypr.arrange(tab, Some(tree)).await,
+            Self::Sway(sway) => sway.arrange(tab, tree).await,
+        }
+    }
+
+    /// Leave a tab that is no more.
+    pub async fn forget(&self, tab: &str) -> Result<()> {
+        match self {
+            Self::Hypr(hypr) => hypr.arrange(tab, None).await,
             // An emptied workspace stays on screen.
-            (Self::Sway(sway), None) => sway.hide(tab).await,
+            Self::Sway(sway) => sway.hide(tab).await,
         }
     }
 

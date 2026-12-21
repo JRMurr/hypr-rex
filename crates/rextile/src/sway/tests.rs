@@ -1,4 +1,5 @@
 use super::*;
+use crate::model::{Direction, Split, block_class, class_block};
 use crate::testing::{PATIENCE, scratch};
 
 const TREE: &str = include_str!("../../../../docs/fixtures/sway-tree.json");
@@ -329,4 +330,165 @@ async fn shows_tabs() {
     for class in [PANE, LATE] {
         sway.close(&opened(class).await.address).await.unwrap();
     }
+}
+
+fn draw_tree(tc: &hegel::TestCase, blocks: &[String]) -> Tree {
+    use hegel::generators::{integers, sampled_from};
+
+    if let [block] = blocks {
+        return Tree::Leaf(block.clone());
+    }
+    let cut = tc.draw(integers::<usize>().min_value(1).max_value(blocks.len() - 1));
+    let (before, after) = blocks.split_at(cut);
+    Tree::Split(Box::new(Split {
+        direction: tc.draw(sampled_from(vec![
+            Direction::Horizontal,
+            Direction::Vertical,
+        ])),
+        ratio: f64::from(tc.draw(integers::<u8>().min_value(10).max_value(90))) / 100.0,
+        before: draw_tree(tc, before),
+        after: draw_tree(tc, after),
+    }))
+}
+
+/// The panes' boxes as `tree` divides the screen, or `None` if one is too small for sway.
+fn boxes(tree: &Tree, area: [f64; 4], out: &mut BTreeMap<String, [f64; 4]>) -> Option<()> {
+    let [x, y, width, height] = area;
+    let split = match tree {
+        Tree::Leaf(block) => {
+            out.insert(block.clone(), area);
+            return (width >= 102.0 && height >= 62.0).then_some(());
+        }
+        Tree::Split(split) => split,
+    };
+    let (before, after) = match split.direction {
+        Direction::Horizontal => {
+            let cut = width * split.ratio;
+            ([x, y, cut, height], [x + cut, y, width - cut, height])
+        }
+        Direction::Vertical => {
+            let cut = height * split.ratio;
+            ([x, y, width, cut], [x, y + cut, width, height - cut])
+        }
+    };
+    boxes(&split.before, before, out)?;
+    boxes(&split.after, after, out)
+}
+
+/// Whatever the panes were nested like, sway ends up with Rex's tree and sizes, also where the
+/// tab is hidden, and with the focus where it was.
+#[hegel::test(test_cases = 150)]
+#[ignore = "needs a sway of its own; the sway-client check starts one"]
+fn lays_out_any_tree(tc: hegel::TestCase) {
+    use hegel::generators::{booleans, integers};
+
+    const PANES: usize = 6;
+    const TAB: &str = "rex-0000000a-0000000b";
+    let blocks: Vec<String> = (0..PANES).map(|n| format!("block:laid{n}")).collect();
+    let count = tc.draw(integers::<usize>().min_value(1).max_value(PANES));
+    let tree = draw_tree(&tc, &blocks[..count]);
+    let hidden = tc.draw(booleans());
+    let own = tc.draw(booleans());
+    // A pane that Rex has closed, and that is about to: maybe the focused one.
+    let closing = count < PANES && tc.draw(booleans());
+    let closing_focused = closing && tc.draw(booleans());
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let dir = std::env::var("XDG_RUNTIME_DIR").unwrap();
+        let sway = Sway::running(Path::new(&dir)).unwrap();
+        // Opened by the first case, and kept for the others.
+        for block in &blocks {
+            let class = block_class(block);
+            if !sway
+                .windows()
+                .await
+                .unwrap()
+                .iter()
+                .any(|w| w.class == class)
+            {
+                let foot = format!("foot --app-id {class} sleep 600");
+                sway.spawn(&foot, &class, TAB).await.unwrap();
+                while !sway
+                    .windows()
+                    .await
+                    .unwrap()
+                    .iter()
+                    .any(|w| w.class == class)
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            }
+        }
+
+        sway.show(TAB).await.unwrap();
+        let windows = sway.windows().await.unwrap();
+        let mut focused = None;
+        for window in &windows {
+            let block = class_block(&window.class).unwrap();
+            let there = count + usize::from(closing);
+            if !blocks[..there].contains(&block) {
+                let away = format!(
+                    "[con_id={}] move container to workspace away",
+                    window.address
+                );
+                sway.run(&away).await.unwrap();
+                continue;
+            }
+            sway.move_to(&window.address, TAB).await.unwrap();
+            sway.run(&format!("[con_id={}] focus", window.address))
+                .await
+                .unwrap();
+            focused = Some(window.class.clone());
+        }
+        if closing {
+            let kept = if closing_focused { count } else { 0 };
+            let class = block_class(&blocks[kept]);
+            sway.run(&format!(r#"[app_id="^{class}$"] focus"#))
+                .await
+                .unwrap();
+            focused = Some(class);
+        }
+        // The user nested them some other way since.
+        if own {
+            sway.run("splitv; move left").await.unwrap();
+        }
+        if hidden {
+            sway.run("workspace main").await.unwrap();
+            focused = None;
+        }
+
+        sway.arrange(TAB, &tree).await.unwrap();
+
+        let screen = sway.tree().await.unwrap();
+        let workspace = screen.workspace(TAB).expect("the tab's workspace");
+        let held = Held::of(workspace, &tree).expect("the panes");
+        assert!(held.matches(&tree), "{workspace:?}");
+        assert_eq!(screen.focused(), focused);
+        if closing {
+            return;
+        }
+
+        let area = [0.0, 0.0, workspace.rect.width, workspace.rect.height];
+        let mut wanted = BTreeMap::new();
+        if boxes(&tree, area, &mut wanted).is_none() {
+            return;
+        }
+        let placed = held.panes();
+        for (block, [_, _, width, height]) in wanted {
+            let pane = placed[block.as_str()];
+            let got_width = pane.rect.width;
+            let got_height = pane.rect.height + pane.deco_rect.height;
+            // A pixel for each split above it.
+            let near = |a: f64, b: f64| (a - b).abs() <= PANES as f64;
+            assert!(
+                near(got_width, width) && near(got_height, height),
+                "{block}: {got_width}x{got_height}, not {width}x{height}"
+            );
+        }
+        assert!(layout::resize(&held, &tree).is_empty(), "sized again");
+    });
 }
