@@ -12,6 +12,7 @@ use tokio::sync::broadcast;
 
 use crate::hypr::Hypr;
 use crate::model::TERMINAL_CREATOR;
+use crate::wm::Wm;
 pub use rex::{Answer, PATIENCE, fake_rex, scratch};
 
 /// Longer than any request Hyprland's command socket is sent.
@@ -56,7 +57,7 @@ pub struct FakeHypr {
 
 /// Start a Hyprland stand-in in `dir`: it has no windows or monitors, answers every other
 /// command `ok`, and sends the events the test tells it to.
-pub fn fake_hypr(dir: &Path) -> (Hypr, FakeHypr) {
+pub fn fake_hypr(dir: &Path) -> (Wm, FakeHypr) {
     let dir = dir.join("hypr");
     std::fs::create_dir_all(&dir).unwrap();
 
@@ -98,7 +99,7 @@ pub fn fake_hypr(dir: &Path) -> (Hypr, FakeHypr) {
             });
         }
     });
-    (Hypr::at(dir), FakeHypr { asked, events })
+    (Wm::Hypr(Hypr::at(dir)), FakeHypr { asked, events })
 }
 
 /// Wait until `check` holds, or fail after [`PATIENCE`].

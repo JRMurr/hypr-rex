@@ -5,8 +5,9 @@
 
 mod wire;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
@@ -15,8 +16,8 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncRead, BufReader};
 use tokio::net::UnixStream;
 
-use crate::hypr::{Event, Placed};
 use crate::model::is_workspace;
+use crate::wm::{Event, Placed, answers, newest};
 use wire::Kind;
 
 /// Sway's socket in the runtime directory is `sway-ipc.<uid>.<pid>.sock`.
@@ -24,10 +25,12 @@ const SOCKET_PREFIX: &str = "sway-ipc.";
 /// What the daemon follows.
 const EVENTS: [&str; 2] = ["window", "workspace"];
 
-/// The running sway's socket.
+/// The running sway.
 #[derive(Clone, Debug)]
 pub struct Sway {
     socket: PathBuf,
+    /// The workspace a tab last replaced on each output, by name. Sway forgets an empty one.
+    replaced: Arc<Mutex<BTreeMap<String, String>>>,
 }
 
 /// What a command came to; a line can hold several.
@@ -66,22 +69,63 @@ struct X11 {
 #[derive(Deserialize)]
 struct Workspace {
     name: String,
+    output: String,
     /// Whether an output shows it, focused or not.
     visible: bool,
+    focused: bool,
+}
+
+/// The workspaces there are.
+struct Screen(Vec<Workspace>);
+
+impl Screen {
+    fn named(&self, name: &str) -> Option<&Workspace> {
+        self.0.iter().find(|w| w.name == name)
+    }
+
+    fn focused(&self) -> Option<&Workspace> {
+        self.0.iter().find(|w| w.focused)
+    }
+
+    /// The workspace to show on `output` instead of a tab: the one the tab replaced, unless that
+    /// is on another output by now; else one of the user's there; else a new one.
+    fn beneath(&self, output: &str, replaced: Option<String>) -> String {
+        let here = |name: &String| self.named(name).is_none_or(|w| w.output == output);
+        if let Some(replaced) = replaced.filter(here) {
+            return replaced;
+        }
+
+        let mut users = self.0.iter().filter(|w| !is_workspace(&w.name));
+        if let Some(own) = users.find(|w| w.output == output) {
+            return own.name.clone();
+        }
+        let mut numbers = (1..).map(|n: u32| n.to_string());
+        let free = numbers.find(|n| self.named(n).is_none());
+        free.expect("numbers don't run out")
+    }
 }
 
 impl Sway {
-    pub fn from_env() -> Result<Self> {
-        // A systemd service can start before sway's environment is imported.
-        if let Some(socket) = std::env::var_os("SWAYSOCK") {
-            return Ok(Self {
-                socket: socket.into(),
-            });
+    fn at(socket: PathBuf) -> Self {
+        Self {
+            socket,
+            replaced: Arc::default(),
         }
-        let runtime = std::env::var("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is not set")?;
-        Ok(Self {
-            socket: running(Path::new(&runtime))?,
-        })
+    }
+
+    /// The sway the environment names, if it answers.
+    pub fn named() -> Option<Self> {
+        let socket = PathBuf::from(std::env::var_os("SWAYSOCK")?);
+        answers(&socket).then(|| Self::at(socket))
+    }
+
+    /// The newest sway that answers.
+    pub fn running(runtime: &Path) -> Option<Self> {
+        let files = std::fs::read_dir(runtime).ok()?.flatten();
+        let sockets = files
+            .filter(|f| f.file_name().to_string_lossy().starts_with(SOCKET_PREFIX))
+            .map(|f| f.path());
+        newest(sockets.filter(|socket| answers(socket))).map(Self::at)
     }
 
     async fn connect(&self) -> Result<UnixStream> {
@@ -110,6 +154,77 @@ impl Sway {
         bail!("{commands}: {}", failed.error.unwrap_or_default());
     }
 
+    /// Run `command` through the shell, as a key binding would.
+    pub async fn exec(&self, command: &str) -> Result<()> {
+        self.run(&exec(command)).await
+    }
+
+    /// Run `command` through the shell; its window, of `class`, opens in `tab`, and takes focus
+    /// only if the tab has it.
+    pub async fn spawn(&self, command: &str, class: &str, tab: &str) -> Result<()> {
+        let class = class.replace('.', r"\.");
+        let assign = format!(r#"assign [app_id="^{class}$"] workspace {tab}"#);
+        self.run(&format!("{assign}; {}", exec(command))).await
+    }
+
+    /// Show a tab on the focused output, or focus the one that shows it.
+    pub async fn show(&self, tab: &str) -> Result<()> {
+        let screen = Screen(self.workspaces().await?);
+        let Some(here) = screen.focused() else {
+            bail!("sway has no output to show {tab} on");
+        };
+        if !is_workspace(&here.name) {
+            let mut replaced = self.replaced.lock().expect("no panic holds it");
+            replaced.insert(here.output.clone(), here.name.clone());
+        }
+
+        let away = screen
+            .named(tab)
+            .filter(|t| !t.visible && t.output != here.output);
+        let fetch = away.map(|_| {
+            let output = quoted(&here.output);
+            format!(r#"[workspace="^{tab}$"] move workspace to output {output}; "#)
+        });
+        let fetch = fetch.unwrap_or_default();
+        self.run(&format!("{fetch}{}", switch(tab))).await
+    }
+
+    /// Hide a tab, on whichever output shows it: the workspace it replaced comes back. Focus on
+    /// another output stays there.
+    pub async fn hide(&self, tab: &str) -> Result<()> {
+        let screen = Screen(self.workspaces().await?);
+        let Some(shown) = screen.named(tab).filter(|t| t.visible) else {
+            return Ok(());
+        };
+        let replaced = {
+            let replaced = self.replaced.lock().expect("no panic holds it");
+            replaced.get(&shown.output).cloned()
+        };
+        let back = switch(&screen.beneath(&shown.output, replaced));
+
+        let elsewhere = screen.focused().filter(|w| w.output != shown.output);
+        let Some(elsewhere) = elsewhere else {
+            return self.run(&back).await;
+        };
+        let (there, here) = (quoted(&shown.output), quoted(&elsewhere.output));
+        self.run(&format!(
+            "focus output {there}; {back}; focus output {here}"
+        ))
+        .await
+    }
+
+    /// Move a window to a tab, without moving focus.
+    pub async fn move_to(&self, address: &str, tab: &str) -> Result<()> {
+        self.run(&format!(
+            "[con_id={address}] move --no-auto-back-and-forth container to workspace {tab}"
+        ))
+        .await
+    }
+
+    pub async fn close(&self, address: &str) -> Result<()> {
+        self.run(&format!("[con_id={address}] kill")).await
+    }
+
     pub async fn windows(&self) -> Result<Vec<Placed>> {
         Ok(self.tree().await?.windows())
     }
@@ -121,8 +236,11 @@ impl Sway {
 
     /// The tabs shown on any output.
     pub async fn shown_tabs(&self) -> Result<BTreeSet<String>> {
-        let workspaces: Vec<Workspace> = self.ask(Kind::GetWorkspaces, "").await?;
-        Ok(shown(workspaces))
+        Ok(shown(self.workspaces().await?))
+    }
+
+    async fn workspaces(&self) -> Result<Vec<Workspace>> {
+        self.ask(Kind::GetWorkspaces, "").await
     }
 
     async fn tree(&self) -> Result<Node> {
@@ -241,31 +359,31 @@ fn event(kind: u32, payload: &str) -> Event {
     }
 }
 
-/// The socket of the newest sway in `runtime` that answers.
-fn running(runtime: &Path) -> Result<PathBuf> {
-    let entries = std::fs::read_dir(runtime)
-        .with_context(|| format!("looking for sway in {}", runtime.display()))?;
-
-    let mut live = Vec::new();
-    for entry in entries.flatten() {
-        if !entry
-            .file_name()
-            .to_string_lossy()
-            .starts_with(SOCKET_PREFIX)
-        {
-            continue;
+/// Sway's `exec` of a shell command. Sway would replace its own `$variables` in it, and end it at
+/// a `;` or `,` where it reads quotes unlike the shell, so the shell decodes what isn't plain.
+fn exec(command: &str) -> String {
+    let mut encoded = String::new();
+    for byte in command.bytes() {
+        match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b' ' | b'/' | b'-' | b'.' | b':' => {
+                encoded.push(byte.into())
+            }
+            _ => encoded.push_str(&format!("\\{byte:03o}")),
         }
-        if std::os::unix::net::UnixStream::connect(entry.path()).is_err() {
-            continue;
-        }
-        let modified = entry.metadata().and_then(|meta| meta.modified()).ok();
-        live.push((modified, entry.path()));
     }
+    format!("exec eval \"$(printf '{encoded}')\"")
+}
 
-    live.into_iter()
-        .max()
-        .map(|(_, socket)| socket)
-        .with_context(|| format!("no running sway in {}", runtime.display()))
+/// Switch to a workspace, also if it is the current one: sway can be set to go back then.
+fn switch(workspace: &str) -> String {
+    format!("workspace --no-auto-back-and-forth {}", quoted(workspace))
+}
+
+/// One word of a sway command. Sway has no escapes: a name with both kinds of quotes can't be
+/// given.
+fn quoted(word: &str) -> String {
+    let quote = if word.contains('"') { '\'' } else { '"' };
+    format!("{quote}{}{quote}", word.replace('$', "$$"))
 }
 
 #[cfg(test)]

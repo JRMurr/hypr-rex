@@ -1,4 +1,4 @@
-# Runs the ignored test that drives a real sway: a headless one, alone in the build sandbox.
+# Runs the ignored tests that drive a real sway: a headless one, alone in the build sandbox.
 { pkgs }:
 {
   nativeBuildInputs = [

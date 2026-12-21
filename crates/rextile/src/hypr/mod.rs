@@ -15,8 +15,11 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufRead
 use tokio::net::UnixStream;
 use tokio::net::unix::OwnedReadHalf;
 
-use crate::model::{Intent, Tree};
+use crate::model::Tree;
+use crate::wm::{Event, Placed, answers, newest};
 
+/// Holds a directory for each instance.
+const INSTANCES: &str = "hypr";
 const COMMAND_SOCKET: &str = ".socket.sock";
 const EVENT_SOCKET: &str = ".socket2.sock";
 const OK: &str = "ok";
@@ -30,15 +33,6 @@ const RETRY_DELAY: Duration = Duration::from_millis(100);
 #[derive(Clone, Debug)]
 pub struct Hypr {
     dir: PathBuf,
-}
-
-/// A window on the screen or in a tab.
-#[derive(Clone, Debug)]
-pub struct Placed {
-    pub address: String,
-    pub class: String,
-    /// The hidden workspace it sits in, by name; `None` on one the user sees as usual.
-    pub hidden: Option<String>,
 }
 
 /// A window, as `clients` lists it.
@@ -62,44 +56,20 @@ struct Monitor {
     special: WorkspaceRef,
 }
 
-/// The events the daemon acts on; others are `Other`.
-#[derive(Debug, PartialEq)]
-pub enum Event {
-    WindowOpened {
-        address: String,
-        class: String,
-    },
-    WindowClosed {
-        address: String,
-    },
-    WindowMoved {
-        address: String,
-    },
-    /// A window gained focus.
-    WindowFocused {
-        class: String,
-    },
-    /// A hidden workspace was shown, by name; `None` when one was hidden.
-    TabShown(Option<String>),
-    /// The user moved, swapped or resized windows of a tab.
-    Arranged(Intent),
-    /// The config was read again, which drops what [`Hypr::install`] loaded.
-    ConfigReloaded,
-    Other,
-}
-
 impl Hypr {
-    pub fn from_env() -> Result<Self> {
-        let runtime = std::env::var("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is not set")?;
-        let hypr = PathBuf::from(runtime).join("hypr");
-        // A systemd service can start before Hyprland's environment is imported.
-        let instance = match std::env::var("HYPRLAND_INSTANCE_SIGNATURE") {
-            Ok(instance) => instance,
-            Err(_) => running(&hypr)?,
-        };
-        Ok(Self {
-            dir: hypr.join(instance),
-        })
+    /// The instance the environment names, if it answers.
+    pub fn named(runtime: &Path) -> Option<Self> {
+        let instance = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")?;
+        let dir = runtime.join(INSTANCES).join(instance);
+        answers(&dir.join(COMMAND_SOCKET)).then_some(Self { dir })
+    }
+
+    /// The newest instance that answers.
+    pub fn running(runtime: &Path) -> Option<Self> {
+        let instances = std::fs::read_dir(runtime.join(INSTANCES)).ok()?;
+        let dirs = instances.flatten().map(|entry| entry.path());
+        let dir = newest(dirs.filter(|dir| answers(&dir.join(COMMAND_SOCKET))))?;
+        Some(Self { dir })
     }
 
     /// The instance whose sockets are in `dir`.
@@ -271,39 +241,37 @@ impl<R: AsyncRead + Unpin> Events<R> {
             return Ok(None);
         }
         let line = String::from_utf8_lossy(&line);
-        Ok(Some(Event::parse(line.trim_end_matches('\n'))))
+        Ok(Some(parse(line.trim_end_matches('\n'))))
     }
 }
 
-impl Event {
-    pub fn parse(line: &str) -> Self {
-        let Some((name, args)) = line.split_once(EVENT_SEPARATOR) else {
-            return Event::Other;
-        };
-        let mut fields = args.split(',');
-        let mut field = || fields.next().unwrap_or("").to_string();
+fn parse(line: &str) -> Event {
+    let Some((name, args)) = line.split_once(EVENT_SEPARATOR) else {
+        return Event::Other;
+    };
+    let mut fields = args.split(',');
+    let mut field = || fields.next().unwrap_or("").to_string();
 
-        match name {
-            "openwindow" => {
-                let address = address(&field());
-                let _workspace = field();
-                Event::WindowOpened {
-                    address,
-                    class: field(),
-                }
+    match name {
+        "openwindow" => {
+            let address = address(&field());
+            let _workspace = field();
+            Event::WindowOpened {
+                address,
+                class: field(),
             }
-            "closewindow" => Event::WindowClosed {
-                address: address(&field()),
-            },
-            "movewindowv2" => Event::WindowMoved {
-                address: address(&field()),
-            },
-            "activewindow" => Event::WindowFocused { class: field() },
-            "activespecial" => Event::TabShown(special_name(&field())),
-            "custom" => layout::parse(args).map_or(Event::Other, Event::Arranged),
-            "configreloaded" => Event::ConfigReloaded,
-            _ => Event::Other,
         }
+        "closewindow" => Event::WindowClosed {
+            address: address(&field()),
+        },
+        "movewindowv2" => Event::WindowMoved {
+            address: address(&field()),
+        },
+        "activewindow" => Event::WindowFocused { class: field() },
+        "activespecial" => Event::TabShown(special_name(&field())),
+        "custom" => layout::parse(args).map_or(Event::Other, Event::Arranged),
+        "configreloaded" => Event::ConfigReloaded,
+        _ => Event::Other,
     }
 }
 
@@ -392,51 +360,29 @@ fn lua_string(text: &str) -> String {
     out
 }
 
-/// The newest Hyprland instance in `hypr` whose command socket answers.
-fn running(hypr: &Path) -> Result<String> {
-    let entries = std::fs::read_dir(hypr).with_context(|| {
-        format!(
-            "no Hyprland instances in {}; is Hyprland running?",
-            hypr.display()
-        )
-    })?;
-
-    let mut live = Vec::new();
-    for entry in entries.flatten() {
-        if std::os::unix::net::UnixStream::connect(entry.path().join(COMMAND_SOCKET)).is_err() {
-            continue;
-        }
-        let modified = entry.metadata().and_then(|meta| meta.modified()).ok();
-        live.push((modified, entry.file_name().to_string_lossy().into_owned()));
-    }
-
-    live.into_iter()
-        .max()
-        .map(|(_, instance)| instance)
-        .with_context(|| format!("no running Hyprland in {}", hypr.display()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Intent;
+    use crate::testing::scratch;
 
     #[test]
     fn parses_window_events() {
         assert_eq!(
-            Event::parse("openwindow>>55e6de562440,1,dev.rextile.probe1,Ghostty"),
+            parse("openwindow>>55e6de562440,1,dev.rextile.probe1,Ghostty"),
             Event::WindowOpened {
                 address: "0x55e6de562440".into(),
                 class: "dev.rextile.probe1".into()
             }
         );
         assert_eq!(
-            Event::parse("closewindow>>55e6de562440"),
+            parse("closewindow>>55e6de562440"),
             Event::WindowClosed {
                 address: "0x55e6de562440".into()
             }
         );
         assert_eq!(
-            Event::parse("movewindowv2>>55e6de562440,-98,special:rexA"),
+            parse("movewindowv2>>55e6de562440,-98,special:rexA"),
             Event::WindowMoved {
                 address: "0x55e6de562440".into()
             }
@@ -446,7 +392,7 @@ mod tests {
     #[test]
     fn parses_focus_by_class() {
         assert_eq!(
-            Event::parse("activewindow>>dev.rextile.b1,fish, in ~"),
+            parse("activewindow>>dev.rextile.b1,fish, in ~"),
             Event::WindowFocused {
                 class: "dev.rextile.b1".into()
             }
@@ -456,34 +402,31 @@ mod tests {
     #[test]
     fn parses_special_shown_and_hidden() {
         assert_eq!(
-            Event::parse("activespecial>>special:rexA,WAYLAND-1"),
+            parse("activespecial>>special:rexA,WAYLAND-1"),
             Event::TabShown(Some("rexA".into()))
         );
-        assert_eq!(
-            Event::parse("activespecial>>,WAYLAND-1"),
-            Event::TabShown(None)
-        );
+        assert_eq!(parse("activespecial>>,WAYLAND-1"), Event::TabShown(None));
     }
 
     /// As the probe VM saw them.
     #[test]
     fn parses_custom_events_and_reloads() {
         assert_eq!(
-            Event::parse("custom>>rextile>>swap dev.rextile.ba dev.rextile.bb"),
+            parse("custom>>rextile>>swap dev.rextile.ba dev.rextile.bb"),
             Event::Arranged(Intent::Swap {
                 block: "block:a".into(),
                 other: "block:b".into(),
             })
         );
-        assert_eq!(Event::parse("custom>>rextile>>pong B,C"), Event::Other);
-        assert_eq!(Event::parse("configreloaded>>"), Event::ConfigReloaded);
+        assert_eq!(parse("custom>>rextile>>pong B,C"), Event::Other);
+        assert_eq!(parse("configreloaded>>"), Event::ConfigReloaded);
     }
 
     #[test]
     fn other_lines_are_other() {
-        assert_eq!(Event::parse("workspace>>2"), Event::Other);
-        assert_eq!(Event::parse("garbage"), Event::Other);
-        assert_eq!(Event::parse(""), Event::Other);
+        assert_eq!(parse("workspace>>2"), Event::Other);
+        assert_eq!(parse("garbage"), Event::Other);
+        assert_eq!(parse(""), Event::Other);
     }
 
     #[test]
@@ -514,23 +457,21 @@ mod tests {
         );
     }
 
-    /// Without HYPRLAND_INSTANCE_SIGNATURE, the instance whose socket answers; a newer one
-    /// left behind by a crashed Hyprland doesn't.
+    /// The instance whose socket answers; a newer one left behind by a crashed Hyprland doesn't.
     #[test]
     fn finds_the_running_instance() {
-        let hypr = std::env::temp_dir().join(format!("rextile-instances-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&hypr);
-        let live = hypr.join("live");
-        let stale = hypr.join("stale");
+        let runtime = scratch("instances");
+        let live = runtime.join(INSTANCES).join("live");
+        let stale = runtime.join(INSTANCES).join("stale");
         std::fs::create_dir_all(&live).unwrap();
         let _listener = std::os::unix::net::UnixListener::bind(live.join(COMMAND_SOCKET)).unwrap();
         std::fs::create_dir_all(&stale).unwrap();
         drop(std::os::unix::net::UnixListener::bind(stale.join(COMMAND_SOCKET)).unwrap());
 
-        assert_eq!(running(&hypr).unwrap(), "live");
+        assert_eq!(Hypr::running(&runtime).unwrap().dir, live);
 
-        std::fs::remove_dir_all(&hypr).unwrap();
-        assert!(running(&hypr).is_err());
+        std::fs::remove_dir_all(&live).unwrap();
+        assert!(Hypr::running(&runtime).is_none());
     }
 
     /// A request Hyprland dropped unread, as it does under load, is sent again.

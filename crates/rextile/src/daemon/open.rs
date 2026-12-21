@@ -17,10 +17,10 @@ use super::forwards::{Forwards, Route, Until};
 use super::ipc::{self, ListedPort, Listener};
 use super::kind;
 use super::launch::quote;
-use crate::hypr::Hypr;
 use crate::listing::ForwardEntry;
 use crate::model::LOCAL;
 use crate::rex::control::{Block, Control};
+use crate::wm::Wm;
 
 const FILE: &str = "file://";
 const HTTP_PORT: u16 = 80;
@@ -61,7 +61,7 @@ pub enum Step {
 /// Everything needed to open a link or file, apart from the daemon.
 pub struct Opening {
     step: Step,
-    hypr: Hypr,
+    wm: Wm,
     rex: String,
     forwards: Forwards,
     control: Control,
@@ -144,7 +144,7 @@ impl Daemon {
 
         Ok(Opening {
             step: step(&open.url, open.back, self.place(host))?,
-            hypr: self.hypr.clone(),
+            wm: self.wm.clone(),
             rex: self.launcher.rex.clone(),
             forwards: self.forwards.clone(),
             control: self.rex_for(&session.id)?.clone(),
@@ -303,11 +303,11 @@ impl Opening {
         bail!("{failure}")
     }
 
-    /// Open with this machine's app for it, from Hyprland so that the app outlives the daemon.
+    /// Open with this machine's app for it, from the window manager so that the app outlives the daemon.
     async fn show(&self, target: &str) -> Result<()> {
         ensure!(!target.starts_with('-'), "not a link: {target}");
         let command = format!("xdg-open {}", quote(target));
-        self.hypr.run(&command).await
+        self.wm.run(&command).await
     }
 }
 

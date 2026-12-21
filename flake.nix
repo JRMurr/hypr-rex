@@ -115,6 +115,11 @@
               rex = rex.packages.${system}.rex;
               module = self.nixosModules.default;
             };
+            vm-sway = import ./nix/vm-sway-test.nix {
+              inherit pkgs;
+              rex = rex.packages.${system}.rex;
+              module = self.nixosModules.default;
+            };
             vm-dms = import ./nix/vm-dms-test.nix {
               inherit pkgs;
               rex = rex.packages.${system}.rex;

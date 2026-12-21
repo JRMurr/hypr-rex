@@ -25,11 +25,11 @@ use serde_json::Value;
 use tokio::net::UnixListener;
 use tokio::sync::{broadcast, watch};
 
-use crate::hypr::{Event, Hypr, Placed};
-use crate::model::{LOCAL, Session, Tree, class_block, workspace};
+use crate::model::{LOCAL, Session, Tree, block_class, class_block, workspace};
 use crate::rex::control::{Control, Lost, unless_lost};
 use crate::rex::event::Event as RexEvent;
 use crate::status::{Report, Reports, Sight};
+use crate::wm::{Event, Placed, Wm};
 use forwards::Forwards;
 use hosts::{Hosts, Listed};
 use last::Last;
@@ -42,7 +42,7 @@ const TICK: Duration = Duration::from_secs(1);
 /// Events a slow follower may fall behind by before it misses some.
 const EVENT_BACKLOG: usize = 64;
 
-/// A pane window asked of Hyprland that hasn't opened yet.
+/// A pane window asked of the window manager that hasn't opened yet.
 struct Spawn {
     at: Instant,
     command: String,
@@ -52,7 +52,7 @@ struct Daemon {
     /// The servers followed. While one is away, what it last said is kept, windows and all,
     /// until it is back.
     hosts: Hosts,
-    hypr: Hypr,
+    wm: Wm,
     forwards: Forwards,
     launcher: Launcher,
     sessions: Sessions,
@@ -75,7 +75,7 @@ struct Daemon {
     last: Last,
     /// The host of each block closed and not brought back, the newest last.
     closed: Vec<String>,
-    /// The tree Hyprland was last given for each tab, by workspace.
+    /// The tree the window manager was last given for each tab, by workspace.
     pushed: BTreeMap<String, Tree>,
 }
 
@@ -86,10 +86,10 @@ pub async fn run(
     hook: Option<String>,
     picker: String,
 ) -> Result<()> {
-    let hypr = Hypr::from_env()?;
+    let wm = Wm::find()?;
     let listener = ipc::listen(&ipc::socket()?)?;
     run_in(
-        hypr,
+        wm,
         endpoint,
         launcher,
         hook,
@@ -102,7 +102,7 @@ pub async fn run(
 
 /// Run with what [`run`] finds in the environment.
 async fn run_in(
-    hypr: Hypr,
+    wm: Wm,
     endpoint: String,
     launcher: Launcher,
     hook: Option<String>,
@@ -110,12 +110,12 @@ async fn run_in(
     last: Last,
     listener: UnixListener,
 ) -> Result<()> {
-    let mut hypr_events = hypr.events().await?;
+    let mut wm_events = wm.events().await?;
     let (hosts, mut news) = Hosts::new(endpoint);
 
     let mut daemon = Daemon {
         hosts,
-        hypr,
+        wm,
         forwards: Forwards::new(launcher.rex.clone()),
         launcher,
         sessions: Sessions::default(),
@@ -143,9 +143,9 @@ async fn run_in(
                 let (host, news) = told.context("the hosts' readers stopped")?;
                 logged(daemon.news(&host, news).await);
             }
-            event = hypr_events.next() => {
-                let event = event?.context("lost Hyprland")?;
-                logged(daemon.hypr_event(event).await);
+            event = wm_events.next() => {
+                let event = event?.context("lost the window manager")?;
+                logged(daemon.wm_event(event).await);
             }
             accepted = listener.accept() => {
                 let (stream, _) = accepted?;
@@ -336,7 +336,7 @@ impl Daemon {
 
     /// Read which tabs are on screen; what finished in them has been seen.
     async fn look(&mut self) -> Result<()> {
-        self.shown = self.hypr.shown_tabs().await?;
+        self.shown = self.wm.shown_tabs().await?;
         for block in self.shown_blocks() {
             if let Some(reports) = self.reports.get_mut(&block) {
                 reports.unseen_done = false;
@@ -353,7 +353,7 @@ impl Daemon {
             .collect()
     }
 
-    async fn hypr_event(&mut self, event: Event) -> Result<()> {
+    async fn wm_event(&mut self, event: Event) -> Result<()> {
         match event {
             Event::WindowOpened { .. } | Event::WindowClosed { .. } | Event::WindowMoved { .. } => {
             }
@@ -375,10 +375,10 @@ impl Daemon {
         self.sync().await
     }
 
-    /// Read Hyprland's windows and bring them in line with Rex. A host that is away is taken to
+    /// Read the windows and bring them in line with Rex. A host that is away is taken to
     /// hold what it last said.
     async fn sync(&mut self) -> Result<()> {
-        self.windows = self.hypr.windows().await?;
+        self.windows = self.wm.windows().await?;
         self.opened.extend(adopted(&self.windows));
 
         let open: BTreeSet<_> = self
@@ -414,12 +414,12 @@ impl Daemon {
     }
 
     async fn install(&mut self) -> Result<()> {
-        self.hypr.install().await?;
+        self.wm.install().await?;
         self.pushed.clear();
         Ok(())
     }
 
-    /// Give Hyprland each tab's tree, where it changed.
+    /// Give the window manager each tab's tree, where it changed.
     async fn push(&mut self) {
         let wanted = self.trees();
         let gone: Vec<String> = self
@@ -430,7 +430,7 @@ impl Daemon {
             .collect();
 
         for tab in gone {
-            match self.hypr.arrange(&tab, None).await {
+            match self.wm.arrange(&tab, None).await {
                 Ok(()) => drop(self.pushed.remove(&tab)),
                 Err(err) => eprintln!("rextile: {err:#}"),
             }
@@ -439,7 +439,7 @@ impl Daemon {
             if self.pushed.get(&tab) == Some(&tree) {
                 continue;
             }
-            match self.hypr.arrange(&tab, Some(&tree)).await {
+            match self.wm.arrange(&tab, Some(&tree)).await {
                 Ok(()) => drop(self.pushed.insert(tab, tree)),
                 Err(err) => eprintln!("rextile: {err:#}"),
             }
@@ -457,8 +457,8 @@ impl Daemon {
     async fn act(&mut self, action: Action) -> Result<()> {
         match action {
             Action::Spawn(pane) => self.launch(pane).await?,
-            Action::Close { address } => self.hypr.close(&address).await?,
-            Action::Move { address, workspace } => self.hypr.move_to(&address, &workspace).await?,
+            Action::Close { address } => self.wm.close(&address).await?,
+            Action::Move { address, workspace } => self.wm.move_to(&address, &workspace).await?,
         }
         Ok(())
     }
@@ -472,7 +472,9 @@ impl Daemon {
             .map(|h| h.endpoints.clone())
             .unwrap_or_default();
         let command = self.launcher.command(&pane, &endpoints);
-        self.hypr.spawn(&command, &pane.workspace).await?;
+        self.wm
+            .spawn(&command, &block_class(&pane.block), &pane.workspace)
+            .await?;
         let spawn = Spawn {
             at: Instant::now(),
             command,
@@ -500,7 +502,7 @@ impl Daemon {
     }
 }
 
-/// Log a handler's failure: the daemon goes on with what it could do, and only losing Hyprland
+/// Log a handler's failure: the daemon goes on with what it could do, and only losing the
 /// ends it. Rex going away mid-request is no failure: a `Down` follows, then an `Up`, which
 /// reads everything again.
 fn logged(handled: Result<()>) {

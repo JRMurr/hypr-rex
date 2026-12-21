@@ -3,11 +3,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::hypr::Placed;
-use crate::model::{Session, class_block, workspace};
-
-/// Workspaces this client names start with it; see [`workspace`].
-const WORKSPACE_PREFIX: &str = "rex-";
+use crate::model::{Session, class_block, is_workspace, workspace};
+use crate::wm::Placed;
 
 /// Whether every host's sessions have been read since the daemon started.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -73,10 +70,7 @@ pub fn plan(world: &World) -> Vec<Action> {
         };
 
         // A window the user moved out of our workspaces is theirs to place.
-        let ours = window
-            .hidden
-            .as_ref()
-            .filter(|w| w.starts_with(WORKSPACE_PREFIX));
+        let ours = window.hidden.as_ref().filter(|w| is_workspace(w));
         let misplaced = ours.is_some_and(|current| current != home);
         if misplaced && !world.opened.contains(home) {
             // It opens again when its new tab is shown.
@@ -118,7 +112,7 @@ pub fn adopted(windows: &[Placed]) -> BTreeSet<String> {
         .iter()
         .filter(|w| class_block(&w.class).is_some())
         .filter_map(|w| w.hidden.clone())
-        .filter(|w| w.starts_with(WORKSPACE_PREFIX))
+        .filter(|w| is_workspace(w))
         .collect()
 }
 

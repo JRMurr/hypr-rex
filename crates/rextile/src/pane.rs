@@ -16,7 +16,6 @@ use tokio::{
 
 use crate::{
     daemon::ipc::{self, Open, Request},
-    hypr::{self, Event},
     input::Utf8Chunks,
     model::{Labels, View, block_class},
     rex::{
@@ -28,6 +27,7 @@ use crate::{
         link::{Signal, Signals, link},
     },
     screen, title, tty,
+    wm::{self, Event, Wm},
 };
 
 /// Full reset (RIS): the blank terminal a paint starts from.
@@ -106,7 +106,7 @@ async fn bridge(
 ) -> Result<End> {
     pane.show_state().await?;
 
-    // Outside Hyprland there is no focus to follow.
+    // Without a window manager there is no focus to follow.
     let mut focus = Focus::follow(&pane.block).await;
 
     let mut input = spawn_input(tokio::io::stdin(), typed_to, typed_in);
@@ -381,16 +381,16 @@ async fn claim(control: &Control, block: &Block) -> Result<()> {
     Ok(())
 }
 
-/// Hyprland's focus changes, watched for this block's window.
+/// Focus changes, watched for this block's window.
 struct Focus {
-    events: Option<hypr::Events>,
+    events: Option<wm::Events>,
     class: String,
 }
 
 impl Focus {
     async fn follow(block: &Block) -> Self {
-        let events = match hypr::Hypr::from_env() {
-            Ok(hypr) => hypr.events().await.ok(),
+        let events = match Wm::find() {
+            Ok(wm) => wm.events().await.ok(),
             Err(_) => None,
         };
         Self {
@@ -399,7 +399,7 @@ impl Focus {
         }
     }
 
-    /// When this block's window next gains focus; never, without Hyprland's events.
+    /// When this block's window next gains focus; never, without a window manager's events.
     async fn gained(&mut self) {
         while let Some(events) = &mut self.events {
             match events.next().await {

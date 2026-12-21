@@ -11,13 +11,12 @@ mod pane;
 mod rex;
 mod screen;
 mod status;
-// Nothing runs it yet.
-#[allow(dead_code)]
 mod sway;
 #[cfg(test)]
 mod testing;
 mod title;
 mod tty;
+mod wm;
 
 use std::path::PathBuf;
 use std::time::Duration;

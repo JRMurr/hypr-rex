@@ -201,16 +201,16 @@ impl Daemon {
         let show = match visibility {
             Visibility::Shown => true,
             Visibility::Hidden => false,
-            Visibility::Flipped => !self.hypr.shown_tabs().await?.contains(&target),
+            Visibility::Flipped => !self.wm.shown_tabs().await?.contains(&target),
         };
         if !show {
-            self.hypr.hide(&target).await?;
+            self.wm.hide(&target).await?;
             return Ok(json!({"workspace": target, "shown": false}));
         }
 
         // Before its windows open: Hyprland gives the focus back to the tab on screen when they
         // were started, which would show that one again.
-        self.hypr.show(&target).await?;
+        self.wm.show(&target).await?;
         self.last.set(&target);
         self.opened.insert(target.clone());
         self.sync().await?;
@@ -393,7 +393,7 @@ impl Daemon {
             .address
             .clone();
 
-        self.hypr.move_to(&address, &home).await?;
+        self.wm.move_to(&address, &home).await?;
         self.apply(home, Visibility::Shown).await
     }
 
@@ -438,7 +438,7 @@ impl Daemon {
 
     /// The focused window's block, and the session holding it.
     async fn focused_block(&self) -> Result<(String, String)> {
-        let class = self.hypr.focused().await?.context("no focused window")?;
+        let class = self.wm.focused().await?.context("no focused window")?;
         let block = class_block(&class).context("the focused window isn't a Rex pane")?;
         let (session, _) = self
             .sessions

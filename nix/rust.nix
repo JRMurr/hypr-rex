@@ -87,7 +87,8 @@ let
     // {
       pname = "rextile-sway-client";
       cargoArtifacts = checkArtifacts;
-      cargoNextestExtraArgs = "--run-ignored only sway::tests::drives_sway";
+      # One sway for all of them: one after another.
+      cargoNextestExtraArgs = "--run-ignored only --test-threads 1 --no-fail-fast sway::";
       nativeBuildInputs = checkArgs.nativeBuildInputs ++ swayTest.nativeBuildInputs;
     }
   );

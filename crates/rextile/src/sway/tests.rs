@@ -105,7 +105,7 @@ fn reads_events() {
     assert_eq!(event(wire::WINDOW_EVENT, "garbage"), Event::Other);
 }
 
-/// Without SWAYSOCK, the sway whose socket answers; one left behind by a crash doesn't.
+/// The sway whose socket answers; one left behind by a crash doesn't.
 #[test]
 fn finds_the_running_sway() {
     use std::os::unix::net::UnixListener;
@@ -116,10 +116,10 @@ fn finds_the_running_sway() {
     drop(UnixListener::bind(runtime.join("sway-ipc.1000.2.sock")).unwrap());
     let _other = UnixListener::bind(runtime.join("wayland-1")).unwrap();
 
-    assert_eq!(running(&runtime).unwrap(), live);
+    assert_eq!(Sway::running(&runtime).unwrap().socket, live);
 
     std::fs::remove_file(&live).unwrap();
-    assert!(running(&runtime).is_err());
+    assert!(Sway::running(&runtime).is_none());
 }
 
 /// Every call, against a real sway.
@@ -127,7 +127,8 @@ fn finds_the_running_sway() {
 #[ignore = "needs a sway of its own; the sway-client check starts one"]
 async fn drives_sway() {
     const PANE: &str = "dev.rextile.bprobe";
-    let sway = Sway::from_env().unwrap();
+    let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap();
+    let sway = Sway::running(Path::new(&runtime)).unwrap();
     let mut events = sway.events().await.unwrap();
     let mut until = async |wanted: &dyn Fn(&Event) -> bool| {
         let waiting = async {
@@ -182,4 +183,150 @@ async fn drives_sway() {
     sway.run(&format!("[con_id={window}] kill")).await.unwrap();
     until(&|e| matches!(e, Event::WindowClosed { address } if address == window)).await;
     assert!(sway.windows().await.unwrap().is_empty());
+}
+
+/// Any command survives sway's reading of it and the shell's, and gives sway nothing to replace
+/// or to end it at.
+#[hegel::test]
+fn exec_passes_any_command_on(tc: hegel::TestCase) {
+    use hegel::generators::text;
+
+    let word: String = tc.draw(text());
+    let word = word.replace('\0', "");
+    let quoted = format!("'{}'", word.replace('\'', r"'\''"));
+    let command = exec(&format!("printf %s {quoted}"));
+
+    let shell = command.strip_prefix("exec ").unwrap();
+    assert!(!shell.contains([';', ',']), "{shell}");
+    assert_eq!(shell.matches('$').count(), 1, "{shell}");
+
+    let ran = std::process::Command::new("sh")
+        .args(["-c", shell])
+        .output()
+        .unwrap();
+    assert_eq!(ran.stdout, word.as_bytes(), "{shell}");
+}
+
+/// Hiding a tab never leads to another tab, nor moves the user to another output.
+#[hegel::test]
+fn beneath_a_tab_is_the_users_own(tc: hegel::TestCase) {
+    use hegel::generators::{booleans, sampled_from, vecs};
+
+    let names = vec!["1", "2", "mail", SHOWN, HIDDEN];
+    let mut held: Vec<&str> = tc.draw(vecs(sampled_from(names.clone())));
+    held.sort();
+    held.dedup();
+    let screen = Screen(
+        held.iter()
+            .map(|name| Workspace {
+                name: name.to_string(),
+                output: tc.draw(sampled_from(vec!["left", "right"])).into(),
+                visible: false,
+                focused: false,
+            })
+            .collect(),
+    );
+    let replaced = tc
+        .draw(booleans())
+        .then(|| tc.draw(sampled_from(vec!["1", "2", "mail"])).to_string());
+
+    let beneath = screen.beneath("left", replaced.clone());
+    assert!(!is_workspace(&beneath));
+    let on_left = |name: &str| screen.named(name).is_none_or(|w| w.output == "left");
+    assert!(on_left(&beneath), "{beneath}");
+    if let Some(replaced) = replaced.filter(|name| on_left(name)) {
+        assert_eq!(beneath, replaced);
+    }
+}
+
+/// Tabs on two outputs, against a real sway.
+#[tokio::test]
+#[ignore = "needs a sway of its own; the sway-client check starts one"]
+async fn shows_tabs() {
+    const PANE: &str = "dev.rextile.bshown";
+    const LATE: &str = "dev.rextile.blate";
+    // Names sway would read its own way.
+    const MINE: &str = r#"my "own" $mod, 1; 2"#;
+
+    let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap();
+    let sway = Sway::running(Path::new(&runtime)).unwrap();
+    let foot = |class: &str| format!("foot --app-id '{class}' sleep 60");
+    let opened = async |class: &str| {
+        let opening = async {
+            loop {
+                let windows = sway.windows().await.unwrap();
+                if let Some(window) = windows.into_iter().find(|w| w.class == class) {
+                    return window;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(PATIENCE, opening).await.expect(class)
+    };
+    /// The visible workspace of each output, and whether it has the focus.
+    async fn visible(sway: &Sway) -> Vec<(String, bool)> {
+        let mut workspaces = sway.workspaces().await.unwrap();
+        workspaces.retain(|w| w.visible);
+        workspaces.sort_by(|a, b| a.output.cmp(&b.output));
+        workspaces
+            .into_iter()
+            .map(|w| (w.name, w.focused))
+            .collect()
+    }
+    let on = |name: &str, focused: bool| (name.to_string(), focused);
+
+    sway.run("set $mod Mod4").await.unwrap();
+    sway.run(&switch(MINE)).await.unwrap();
+    assert_eq!(visible(&sway).await, [on(MINE, true)]);
+
+    // An empty workspace, which sway forgets, comes back too.
+    sway.show(SHOWN).await.unwrap();
+    sway.show(SHOWN).await.unwrap();
+    sway.spawn(&foot(PANE), PANE, SHOWN).await.unwrap();
+    assert_eq!(opened(PANE).await.hidden.as_deref(), Some(SHOWN));
+    assert_eq!(visible(&sway).await, [on(SHOWN, true)]);
+    sway.hide(SHOWN).await.unwrap();
+    sway.hide(SHOWN).await.unwrap();
+    assert_eq!(visible(&sway).await, [on(MINE, true)]);
+
+    // A window for a hidden tab opens there, and leaves the screen be.
+    sway.spawn(&foot(LATE), LATE, HIDDEN).await.unwrap();
+    let late = opened(LATE).await;
+    assert_eq!(late.hidden.as_deref(), Some(HIDDEN));
+    assert_eq!(visible(&sway).await, [on(MINE, true)]);
+    sway.move_to(&late.address, SHOWN).await.unwrap();
+    assert_eq!(opened(LATE).await.hidden.as_deref(), Some(SHOWN));
+    assert_eq!(visible(&sway).await, [on(MINE, true)]);
+
+    // A hidden tab shows on the focused output, wherever it was before.
+    sway.run("create_output").await.unwrap();
+    sway.run("focus output HEADLESS-2; workspace side")
+        .await
+        .unwrap();
+    assert_eq!(visible(&sway).await, [on(MINE, false), on("side", true)]);
+    sway.show(SHOWN).await.unwrap();
+    assert_eq!(visible(&sway).await, [on(MINE, false), on(SHOWN, true)]);
+
+    // Shown on the other output, it is focused there, and hidden without moving focus.
+    sway.run("focus output HEADLESS-1").await.unwrap();
+    sway.show(SHOWN).await.unwrap();
+    assert_eq!(visible(&sway).await, [on(MINE, false), on(SHOWN, true)]);
+    sway.run("focus output HEADLESS-1").await.unwrap();
+    sway.hide(SHOWN).await.unwrap();
+    assert_eq!(visible(&sway).await, [on(MINE, true), on("side", false)]);
+
+    // The user's variables stay out of what runs.
+    let proof = Path::new(&runtime).join("proof");
+    let said = "a;b, $mod \\ \"q\"";
+    sway.exec(&format!("printf %s '{said}' > {}", proof.display()))
+        .await
+        .unwrap();
+    crate::testing::eventually("the command to run", || {
+        std::fs::read_to_string(&proof).is_ok_and(|text| text == said)
+    })
+    .await;
+
+    for class in [PANE, LATE] {
+        sway.close(&opened(class).await.address).await.unwrap();
+    }
 }

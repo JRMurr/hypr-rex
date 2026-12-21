@@ -1,9 +1,11 @@
-# What the VM tests share: a machine with Hyprland, a throwaway Rex server and the rextile
+# What the VM tests share: a machine with Hyprland or sway, a throwaway Rex server and the rextile
 # daemon, and Python helpers to drive them.
 {
   pkgs,
   rex,
   module,
+  # "hyprland" or "sway".
+  compositor ? "hyprland",
 }:
 let
   user = "alice";
@@ -11,13 +13,28 @@ let
   runtimeDir = "/run/user/${toString uid}";
   rexSocket = "unix://${runtimeDir}/rex.sock";
 
-  # Run a command as the test user, inside the running Hyprland session.
+  session =
+    {
+      hyprland = {
+        command = "Hyprland -c ${./hyprland.lua}";
+        socket = "${runtimeDir}/hypr/*/.socket.sock";
+        env = "HYPRLAND_INSTANCE_SIGNATURE=$(ls ${runtimeDir}/hypr | head -1)";
+      };
+      sway = {
+        command = "sway -c ${./sway.conf}";
+        socket = "${runtimeDir}/sway-ipc.*.sock";
+        env = "SWAYSOCK=$(ls ${runtimeDir}/sway-ipc.*.sock | head -1)";
+      };
+    }
+    .${compositor};
+
+  # Run a command as the test user, inside the running session.
   asUser = pkgs.writeShellScriptBin "as-user" ''
     export HOME=/home/${user}
     export XDG_RUNTIME_DIR=${runtimeDir}
     export DBUS_SESSION_BUS_ADDRESS=unix:path=${runtimeDir}/bus
     export WAYLAND_DISPLAY=wayland-1
-    export HYPRLAND_INSTANCE_SIGNATURE=$(ls ${runtimeDir}/hypr | head -1)
+    export ${session.env}
     exec ${pkgs.util-linux}/bin/runuser -u ${user} --preserve-environment -- "$@"
   '';
 
@@ -80,7 +97,7 @@ in
     };
 
     hardware.graphics.enable = true;
-    programs.hyprland.enable = true;
+    programs.${compositor}.enable = true;
 
     users.users.${user} = {
       isNormalUser = true;
@@ -89,7 +106,7 @@ in
     services.getty.autologinUser = user;
     environment.loginShellInit = ''
       if [ "$(tty)" = /dev/tty1 ]; then
-        exec Hyprland -c ${./hyprland.lua} > /tmp/hyprland.log 2>&1
+        exec ${session.command} > /tmp/${compositor}.log 2>&1
       fi
     '';
 
@@ -156,8 +173,8 @@ in
         machine.send_monitor_command("mouse_move 1 0")
 
     def start_session():
-        """Waits for Hyprland, and starts the Rex server."""
-        machine.wait_until_succeeds("ls ${runtimeDir}/hypr/*/.socket.sock", timeout=120 * SLOW)
+        """Waits for the compositor, and starts the Rex server."""
+        machine.wait_until_succeeds("ls ${session.socket}", timeout=120 * SLOW)
         machine.succeed("as-user systemd-run --user --unit=rex-server rex-server")
         machine.wait_until_succeeds("test -S ${runtimeDir}/rex.sock", timeout=30 * SLOW)
   '';
