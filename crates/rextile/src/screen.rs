@@ -1,8 +1,10 @@
 //! A pane's first paint: Rex's Ghostty snapshot turned into VT for the local terminal.
 
+use std::io::Read;
+
 use anyhow::{Context, Result};
 use ghostty_vt::{
-    Terminal,
+    Error, Terminal,
     fmt::{Format, Formatter, FormatterOptions},
     screen::{CellContentTag, Screen},
     snapshot::Decoder,
@@ -108,8 +110,12 @@ pub struct Painted {
 /// what follows on its row, which lands on the row before: the formatter writes erased cells as
 /// cursor movement, which doesn't wrap. When that wrap scrolls, the new row's blank cells take the
 /// background of the character that wrapped, which differs if it was recolored later.
-pub fn paint(stream: &[u8]) -> Result<Painted> {
-    let (terminal, len) = decode(stream)?;
+///
+/// `None` while `stream` ends before the snapshot does.
+pub fn paint(stream: &[u8]) -> Result<Option<Painted>> {
+    let Some((terminal, len)) = decode(stream)? else {
+        return Ok(None);
+    };
     let mut painter = Painter {
         stream,
         vt: Vec::new(),
@@ -129,10 +135,10 @@ pub fn paint(stream: &[u8]) -> Result<Painted> {
         painter.screen(b"")?;
     }
 
-    Ok(Painted {
+    Ok(Some(Painted {
         vt: painter.vt,
         len,
-    })
+    }))
 }
 
 /// Writes VT for successive terminal states, each over what the one before left behind.
@@ -202,7 +208,7 @@ impl Painter<'_> {
 
     /// The snapshot's terminal after `output`.
     fn after(&self, output: &[u8]) -> Result<Terminal> {
-        let (mut terminal, _) = decode(self.stream)?;
+        let (mut terminal, _) = decode(self.stream)?.context("snapshot cut short")?;
         terminal.vt_write(output);
         Ok(terminal)
     }
@@ -272,14 +278,23 @@ fn write_mode(mode: Mode, value: bool, out: &mut Vec<u8>) {
     out.extend_from_slice(format!("\x1b[{private}{}{action}", mode.value()).as_bytes());
 }
 
-fn decode(stream: &[u8]) -> Result<(Terminal, usize)> {
-    let mut decoder = Decoder::from_slice(stream);
-    decoder.ready().context("decoding snapshot")?;
-    while decoder
-        .next_page()
-        .context("decoding snapshot history")?
-        .is_some()
-    {}
+/// The snapshot at the start of `stream` and its length; `None` if `stream` ends before it does.
+fn decode(stream: &[u8]) -> Result<Option<(Terminal, usize)>> {
+    // The decoder calls a source that ends early as invalid as a damaged one, but reports one
+    // that fails apart.
+    let mut decoder = Decoder::new(Arriving(stream))?;
+    match decoder.ready() {
+        Err(Error::IoError) => return Ok(None),
+        ready => ready.context("decoding snapshot")?,
+    };
+    loop {
+        match decoder.next_page() {
+            Ok(Some(_)) => {}
+            Ok(None) => break,
+            Err(Error::IoError) => return Ok(None),
+            Err(err) => return Err(err).context("decoding snapshot history"),
+        }
+    }
 
     let len = decoder
         .source_offset()?
@@ -287,7 +302,19 @@ fn decode(stream: &[u8]) -> Result<(Terminal, usize)> {
     let terminal = decoder
         .into_terminal()
         .context("decoder kept no terminal")?;
-    Ok((terminal, len))
+    Ok(Some((terminal, len)))
+}
+
+/// What has arrived of a stream: reading past it fails, as more may come.
+struct Arriving<'a>(&'a [u8]);
+
+impl Read for Arriving<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if self.0.is_empty() && !buffer.is_empty() {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        self.0.read(buffer)
+    }
 }
 
 /// The active screen's cells and the state the formatter can write, but modes.
@@ -407,7 +434,7 @@ mod tests {
     /// the painted one. Later output exposes state that can't be read back, such as margins,
     /// tabstops and charsets.
     fn assert_paint_restores(stream: &[u8], later: &[u8]) {
-        let painted = paint(stream).unwrap();
+        let painted = paint(stream).unwrap().expect("a whole snapshot");
         let mut source = decode(stream);
         let mut target = replay(&source, &painted.vt);
         let on_alternate = source.active_screen().unwrap() == Screen::Alternate;
@@ -688,16 +715,39 @@ mod tests {
         let live = tc.draw(hegel::generators::binary().max_size(64));
         let stream = [snapshot.as_slice(), &live].concat();
 
-        assert_eq!(paint(&stream).unwrap().len, snapshot.len());
+        assert_eq!(
+            paint(&stream).unwrap().expect("a whole snapshot").len,
+            snapshot.len()
+        );
     }
 
     /// A snapshot split across data frames can't be painted until all of it has arrived.
     #[hegel::test]
-    fn paint_rejects_partial_snapshot(tc: hegel::TestCase) {
+    fn paint_waits_for_the_rest_of_a_snapshot(tc: hegel::TestCase) {
         let snapshot = draw_snapshot(&tc);
         let cut = tc.draw(hegel::generators::integers::<usize>().max_value(snapshot.len() - 1));
 
-        assert!(paint(&snapshot[..cut]).is_err());
+        assert!(paint(&snapshot[..cut]).unwrap().is_none());
+    }
+
+    /// Damage shows at once, but in a length: that one may read as a longer snapshot still
+    /// arriving.
+    #[test]
+    fn paint_never_paints_a_damaged_snapshot() {
+        const LENGTHS: usize = 8;
+
+        let len = paint(SHELL).unwrap().expect("a whole snapshot").len;
+        let mut waiting = Vec::new();
+        for at in 0..len {
+            let mut damaged = SHELL.to_vec();
+            damaged[at] ^= 0xff;
+            match paint(&damaged) {
+                Err(_) => {}
+                Ok(None) => waiting.push(at),
+                Ok(Some(_)) => panic!("painted with byte {at} damaged"),
+            }
+        }
+        assert!(waiting.len() < LENGTHS, "waits for more at {waiting:?}");
     }
 
     #[test]
@@ -705,7 +755,7 @@ mod tests {
         const SNAPSHOT_MAGIC: &[u8] = b"GHOSTSNP";
         const REX_APC: &[u8] = b"\x1b_rex1;";
 
-        let painted = paint(SHELL).unwrap();
+        let painted = paint(SHELL).unwrap().expect("a whole snapshot");
         assert!(SHELL.starts_with(SNAPSHOT_MAGIC));
         assert!(
             SHELL[painted.len..].starts_with(REX_APC),

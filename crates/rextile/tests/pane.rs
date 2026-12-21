@@ -22,6 +22,9 @@ const BLOCK: &str = "block:1";
 /// How soon a pane told to stop must be gone.
 const PROMPTLY: Duration = Duration::from_secs(2);
 
+const SHELL: &[u8] = include_bytes!("../../../docs/fixtures/stream/shell.bin");
+const UNREADABLE: &str = "can't read Rex's snapshot";
+
 /// 16 zero bytes, as `data.connect` gives a ticket.
 const TICKET: &str = "AAAAAAAAAAAAAAAAAAAAAA";
 
@@ -100,4 +103,38 @@ async fn a_pane_without_its_snapshot_stops_on_hangup() {
 #[tokio::test]
 async fn a_pane_without_its_snapshot_stops_on_terminate() {
     stops_on("terminate", Signal::TERM).await;
+}
+
+/// Until the pane has written `text`; gives all it wrote.
+async fn shows(mut screen: std::fs::File, text: &'static str) -> String {
+    let read = tokio::task::spawn_blocking(move || {
+        use std::io::Read;
+
+        let mut shown = Vec::new();
+        let mut buffer = [0; 4096];
+        loop {
+            // Reading fails once the pane and its terminal are gone.
+            let read = screen.read(&mut buffer).unwrap_or(0);
+            shown.extend_from_slice(&buffer[..read]);
+            let said = String::from_utf8_lossy(&shown).into_owned();
+            if said.contains(text) || read == 0 {
+                return said;
+            }
+        }
+    });
+    timeout(PATIENCE, read).await.expect(text).unwrap()
+}
+
+#[tokio::test]
+async fn a_pane_given_a_damaged_snapshot_says_so_and_fails() {
+    let dir = scratch("damaged");
+    let mut damaged = SHELL.to_vec();
+    damaged[0] ^= 0xff;
+    let endpoint = fake_rex_streaming(&dir, answer, move |_| Play::Hold(damaged.clone()));
+    let (mut child, screen) = pane(&dir, &endpoint);
+
+    let said = shows(screen, UNREADABLE).await;
+    assert!(said.contains(UNREADABLE), "{said:?}");
+    let ended = timeout(PATIENCE, child.wait()).await;
+    assert!(!ended.expect("the pane to end").unwrap().success());
 }

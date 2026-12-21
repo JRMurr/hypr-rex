@@ -37,6 +37,11 @@ const TITLE_CHANGED: &str = "title_changed";
 /// What `rex open` asks of a client.
 const OPEN_URL: &str = "client.url.open";
 
+/// A damaged snapshot can claim to be longer than any real one; scrollback takes 10 MB by default.
+const LONGEST_SNAPSHOT: usize = 64 << 20;
+/// How long the pane shows why it ends before its window closes. The daemon opens another then.
+const READING_TIME: Duration = Duration::from_secs(5);
+
 const FIRST_RETRY: Duration = Duration::from_millis(100);
 const LONGEST_RETRY: Duration = Duration::from_secs(5);
 
@@ -47,6 +52,19 @@ pub enum End {
     /// SIGHUP or SIGTERM: the window went away. The block keeps running.
     Hangup,
     StdinClosed,
+}
+
+/// Rex sent a snapshot this build can't decode; trying again gives the same.
+#[derive(Debug)]
+struct Unreadable;
+
+impl std::fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(
+            f,
+            "can't read Rex's snapshot; its Rex may be newer than this rextile"
+        )
+    }
 }
 
 /// Show `block` here until it closes or the pane is told to stop.
@@ -239,6 +257,15 @@ impl Pane {
                 }
                 self.retry_at = Instant::now();
             }
+            Err(err) if err.is::<Unreadable>() => {
+                self.out.write_all(RESET).await?;
+                self.out
+                    .write_all(format!("{err:#}\r\n").as_bytes())
+                    .await?;
+                self.out.flush().await?;
+                tokio::time::sleep(READING_TIME).await;
+                return Err(err);
+            }
             Err(err) => {
                 if !lost(&err) {
                     eprintln!("rextile: opening the stream: {err:#}");
@@ -397,8 +424,11 @@ async fn paint(stream: &mut Stream, out: &mut Stdout) -> Result<Splitter> {
             other => bail!("stream ended before its snapshot: {other:?}"),
         }
 
-        // A snapshot can span several messages: until it is whole, it doesn't decode.
-        let Ok(painted) = screen::paint(&received) else {
+        // A snapshot can span several messages: painted once it is whole.
+        let Some(painted) = screen::paint(&received).context(Unreadable)? else {
+            if received.len() > LONGEST_SNAPSHOT {
+                bail!(Unreadable);
+            }
             continue;
         };
         out.write_all(RESET).await?;
