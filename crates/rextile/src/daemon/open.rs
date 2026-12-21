@@ -130,9 +130,7 @@ impl Daemon {
     pub(super) fn opening(&self, open: ipc::Open) -> Result<Opening> {
         let (session, _) = self
             .sessions
-            .values()
-            .flat_map(|s| s.windows.iter().map(move |w| (s, w)))
-            .find(|(_, w)| w.blocks.contains(&open.block))
+            .holding(&open.block)
             .with_context(|| format!("no tab holds {}", open.block))?;
 
         // Where its programs run: a server forwards from its own machine only.

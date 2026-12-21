@@ -190,11 +190,7 @@ impl Daemon {
     /// Make a change from Hyprland in Rex, which then sends the new tree.
     pub(super) async fn relay(&mut self, intent: Intent) {
         let block = intent.blocks()[0];
-        let Some(session) = self.sessions.values().find(|s| {
-            s.windows
-                .iter()
-                .any(|w| w.blocks.iter().any(|b| b == block))
-        }) else {
+        let Some((session, _)) = self.sessions.holding(block) else {
             return;
         };
         let (method, args) = intent.request(&session.id);

@@ -14,6 +14,7 @@ mod reader;
 #[cfg(test)]
 mod rig;
 mod serve;
+mod sessions;
 mod state;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,6 +37,7 @@ use last::Last;
 pub use launch::Launcher;
 use plan::{Action, Known, Pane, Placed, World, adopted, plan};
 use reader::{News, Read, Up};
+use sessions::Sessions;
 
 const TICK: Duration = Duration::from_secs(1);
 /// Events a slow follower may fall behind by before it misses some.
@@ -54,7 +56,7 @@ struct Daemon {
     hypr: Hypr,
     forwards: Forwards,
     launcher: Launcher,
-    sessions: BTreeMap<String, Session>,
+    sessions: Sessions,
     /// What programs report, by block.
     reports: BTreeMap<String, Reports>,
     windows: Vec<Placed>,
@@ -100,7 +102,7 @@ async fn run_in(
         hypr,
         forwards: Forwards::new(launcher.rex.clone()),
         launcher,
-        sessions: BTreeMap::new(),
+        sessions: Sessions::default(),
         reports: BTreeMap::new(),
         windows: Vec::new(),
         opened: BTreeSet::new(),
@@ -328,8 +330,7 @@ impl Daemon {
 
     fn shown_blocks(&self) -> BTreeSet<String> {
         self.sessions
-            .values()
-            .flat_map(|s| s.windows.iter().map(move |w| (s, w)))
+            .tabs()
             .filter(|(s, w)| self.shown.contains(&workspace(&s.id, &w.id)))
             .flat_map(|(_, w)| w.blocks.iter().cloned())
             .collect()
@@ -349,7 +350,7 @@ impl Daemon {
             Event::SpecialShown(name) => {
                 self.look().await?;
                 // A tab shown some other way, such as by hand, gets its windows too.
-                if let Some(name) = name.filter(|n| self.tab_of(n).is_some()) {
+                if let Some(name) = name.filter(|n| self.sessions.at(n).is_some()) {
                     self.last.set(&name);
                     self.opened.insert(name);
                 }
@@ -400,8 +401,7 @@ impl Daemon {
     /// Each tab's split tree, by workspace.
     fn trees(&self) -> BTreeMap<String, Tree> {
         self.sessions
-            .values()
-            .flat_map(|s| s.windows.iter().map(move |w| (s, w)))
+            .tabs()
             .filter_map(|(s, w)| Some((workspace(&s.id, &w.id), w.tree.clone()?)))
             .collect()
     }

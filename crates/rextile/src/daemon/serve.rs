@@ -15,7 +15,7 @@ use super::ipc::{MoveTab, NewSession, Rename, Reply, Request, Side};
 use crate::actions;
 use crate::hypr;
 use crate::listing::SessionEntry;
-use crate::model::{Direction, LOCAL, Session, Window, class_block, workspace};
+use crate::model::{Direction, LOCAL, class_block, workspace};
 
 const SHELL_FLAVOR: &str = "com.superlogical.terminal.shell";
 /// How long a CLI client may take to send its request.
@@ -285,11 +285,7 @@ impl Daemon {
 
     /// Close a tab and its blocks, ending their programs.
     async fn close_tab(&mut self, tab: &str) -> Result<Value> {
-        let sessions: Vec<&Session> = self.sessions.values().collect();
-        let session = tab_session(&sessions, tab)
-            .with_context(|| format!("no tab {tab}"))?
-            .id
-            .clone();
+        let session = self.session_with(tab)?;
         let closed: Value = self
             .rex_for(&session)?
             .call(
@@ -305,11 +301,7 @@ impl Daemon {
 
     /// Move a tab within its session, or to another on the same server, showing it there.
     async fn move_tab(&mut self, MoveTab { tab, before, to }: MoveTab) -> Result<Value> {
-        let sessions: Vec<&Session> = self.sessions.values().collect();
-        let session = tab_session(&sessions, &tab)
-            .with_context(|| format!("no tab {tab}"))?
-            .id
-            .clone();
+        let session = self.session_with(&tab)?;
         let host = self.host_of(&session);
 
         let Some(to) = to else {
@@ -352,8 +344,7 @@ impl Daemon {
     /// Label a tab, if the target is one's ID, or else a session.
     async fn rename(&mut self, Rename { target, label }: Rename) -> Result<Value> {
         let session = self.session_of(&target)?;
-        let sessions: Vec<&Session> = self.sessions.values().collect();
-        let (method, args) = if tab_session(&sessions, &target).is_some() {
+        let (method, args) = if self.sessions.tab(&target).is_some() {
             (
                 "session.set_window_label",
                 json!({"session_id": session, "window_id": target, "label": label}),
@@ -391,10 +382,9 @@ impl Daemon {
     /// Move the focused window to its block's tab, and show the tab.
     async fn back(&mut self) -> Result<Value> {
         let (session, block) = self.focused_block().await?;
-        let tab = self.sessions[&session]
-            .windows
-            .iter()
-            .find(|w| w.blocks.contains(&block))
+        let (_, tab) = self
+            .sessions
+            .holding(&block)
             .with_context(|| format!("no tab holds {block}"))?;
         let home = workspace(&session, &tab.id);
         let address = self
@@ -465,84 +455,30 @@ impl Daemon {
             .await?
             .context("no focused window")?;
         let block = class_block(&class).context("the focused window isn't a Rex pane")?;
-        let sessions: Vec<&Session> = self.sessions.values().collect();
-        let session = block_session(&sessions, &block)
-            .with_context(|| format!("no tab holds {block}"))?
-            .id
-            .clone();
-        Ok((session, block))
+        let (session, _) = self
+            .sessions
+            .holding(&block)
+            .with_context(|| format!("no tab holds {block}"))?;
+        Ok((session.id.clone(), block))
     }
 
     /// The ID of the session a target names, or of the tab's session.
     fn session_of(&self, target: &str) -> Result<String> {
-        let sessions: Vec<&Session> = self.sessions.values().collect();
-        let session = tab_session(&sessions, target)
-            .or_else(|| find_session(&sessions, target))
-            .ok_or_else(|| anyhow!("no session or tab {target}"))?;
+        Ok(self.sessions.find(target)?.id.clone())
+    }
+
+    /// The ID of the session holding the tab with this ID.
+    fn session_with(&self, tab: &str) -> Result<String> {
+        let (session, _) = self
+            .sessions
+            .tab(tab)
+            .with_context(|| format!("no tab {tab}"))?;
         Ok(session.id.clone())
     }
 
     fn target(&self, target: Option<&str>) -> Result<String> {
-        let sessions: Vec<&Session> = self.sessions.values().collect();
-        resolve(&sessions, target, self.last.get())
+        self.sessions.resolve(target, self.last.get())
     }
-
-    /// The tab whose workspace is `name`.
-    pub(super) fn tab_of(&self, name: &str) -> Option<(&Session, &Window)> {
-        self.sessions
-            .values()
-            .flat_map(|s| s.windows.iter().map(move |w| (s, w)))
-            .find(|(s, w)| workspace(&s.id, &w.id) == name)
-    }
-}
-
-/// The workspace a target names: a session by ID or label (its active tab), or a tab by ID.
-/// Without a target, the last shown tab, if it still exists.
-fn resolve(sessions: &[&Session], target: Option<&str>, last: Option<&str>) -> Result<String> {
-    let Some(target) = target else {
-        let last = last.context("no tab shown yet")?;
-        let exists = sessions
-            .iter()
-            .any(|s| s.windows.iter().any(|w| workspace(&s.id, &w.id) == last));
-        anyhow::ensure!(exists, "the last shown tab is gone");
-        return Ok(last.to_string());
-    };
-
-    let (session, window) =
-        find_tab(sessions, target).ok_or_else(|| anyhow!("no session or tab {target}"))?;
-    Ok(workspace(&session.id, &window.id))
-}
-
-/// A target's tab: a tab by ID, or a session by ID or label, through its active tab.
-fn find_tab<'a>(sessions: &[&'a Session], target: &str) -> Option<(&'a Session, &'a Window)> {
-    if let Some(session) = tab_session(sessions, target) {
-        let window = session.windows.iter().find(|w| w.id == target)?;
-        return Some((session, window));
-    }
-
-    let session = find_session(sessions, target)?;
-    let active = session
-        .windows
-        .iter()
-        .find(|w| Some(&w.id) == session.active_window.as_ref());
-    Some((session, active.or(session.windows.first())?))
-}
-
-/// The session holding the tab with this ID.
-fn tab_session<'a>(sessions: &[&'a Session], tab: &str) -> Option<&'a Session> {
-    sessions
-        .iter()
-        .find(|s| s.windows.iter().any(|w| w.id == tab))
-        .copied()
-}
-
-/// A session by ID or label.
-fn find_session<'a>(sessions: &[&'a Session], target: &str) -> Option<&'a Session> {
-    sessions
-        .iter()
-        .find(|s| s.id == target)
-        .or_else(|| sessions.iter().find(|s| s.label == target))
-        .copied()
 }
 
 /// The one session `target` names for a kill: by ID, label, or `label @ host` as `ls` prints it.
@@ -601,41 +537,9 @@ fn split_args(session: &str, block: &str, host: Option<&str>, side: Side) -> Val
     })
 }
 
-/// The session whose tabs hold `block`.
-fn block_session<'a>(sessions: &[&'a Session], block: &str) -> Option<&'a Session> {
-    sessions
-        .iter()
-        .find(|s| {
-            s.windows
-                .iter()
-                .any(|w| w.blocks.iter().any(|b| b == block))
-        })
-        .copied()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn session(id: &str, label: &str, tabs: &[&str], active: Option<&str>) -> Session {
-        Session {
-            id: id.into(),
-            host: crate::model::LOCAL.into(),
-            label: label.into(),
-            revision: 1,
-            active_window: active.map(str::to_string),
-            windows: tabs
-                .iter()
-                .map(|t| Window {
-                    id: t.to_string(),
-                    label: String::new(),
-                    blocks: vec![],
-                    tree: None,
-                })
-                .collect(),
-            relayed: Default::default(),
-        }
-    }
 
     fn entry(id: &str, label: &str, host: Option<&str>, tab: &str) -> SessionEntry {
         SessionEntry {
@@ -711,48 +615,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn finds_tabs_by_session_label_or_id() {
-        let work = session(
-            "session:a",
-            "work",
-            &["window:1", "window:2"],
-            Some("window:2"),
-        );
-        let play = session("session:b", "play", &["window:3"], None);
-        let sessions = [&work, &play];
-        let tab = |target| find_tab(&sessions, target).map(|(s, w)| (s.id.clone(), w.id.clone()));
-
-        assert_eq!(tab("work"), Some(("session:a".into(), "window:2".into())));
-        assert_eq!(
-            tab("session:a"),
-            Some(("session:a".into(), "window:2".into()))
-        );
-        assert_eq!(
-            tab("window:1"),
-            Some(("session:a".into(), "window:1".into()))
-        );
-        assert_eq!(tab("play"), Some(("session:b".into(), "window:3".into())));
-        assert_eq!(tab("nope"), None);
-    }
-
-    #[test]
-    fn no_target_means_the_last_shown_tab_while_it_exists() {
-        let work = session("session:a", "work", &["window:1"], None);
-        let sessions = [&work];
-        let last = workspace("session:a", "window:1");
-
-        assert_eq!(
-            resolve(&sessions, None, Some(&last)).ok(),
-            Some(last.clone())
-        );
-        assert_eq!(resolve(&sessions, Some("work"), None).ok(), Some(last));
-        assert!(resolve(&sessions, None, None).is_err());
-
-        let gone = workspace("session:b", "window:9");
-        assert!(resolve(&sessions, None, Some(&gone)).is_err());
-    }
-
     const ATTIC: &str = "host:01a293f3-4180-7fe9-b3b1-44ebb34e044f";
 
     #[test]
@@ -785,24 +647,5 @@ mod tests {
                 "{side:?}"
             );
         }
-    }
-
-    #[test]
-    fn finds_the_session_holding_a_block() {
-        let mut work = session("session:a", "work", &["window:1"], None);
-        work.windows[0].blocks = vec!["block:1".into()];
-        let mut play = session("session:b", "play", &["window:2", "window:3"], None);
-        play.windows[1].blocks = vec!["block:2".into(), "block:3".into()];
-        let sessions = [&work, &play];
-
-        assert_eq!(
-            block_session(&sessions, "block:3").map(|s| &s.id),
-            Some(&play.id)
-        );
-        assert_eq!(
-            block_session(&sessions, "block:1").map(|s| &s.id),
-            Some(&work.id)
-        );
-        assert!(block_session(&sessions, "block:9").is_none());
     }
 }
