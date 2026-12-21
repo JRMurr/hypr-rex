@@ -7,7 +7,7 @@ mod rex;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use rustix::process::{Pid, Signal, kill_process};
@@ -19,6 +19,8 @@ use rex::{Answer, PATIENCE, Play, fake_rex_streaming, scratch};
 
 const SESSION: &str = "session:a";
 const BLOCK: &str = "block:1";
+/// Where a test moves the block's tab.
+const DESTINATION: &str = "session:b";
 /// How soon a pane told to stop must be gone.
 const PROMPTLY: Duration = Duration::from_secs(2);
 
@@ -36,7 +38,7 @@ fn answer(method: &str, _payload: &Value) -> Answer {
 }
 
 /// A pane on a new terminal, whose other end is given too. It can't reach the session these
-/// tests run in: not its Hyprland, nor its daemon.
+/// tests run in: not its window manager, nor its daemon.
 fn pane(dir: &Path, endpoint: &str) -> (Child, std::fs::File) {
     use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
     use rustix::termios::{Winsize, tcsetwinsize};
@@ -62,6 +64,7 @@ fn pane(dir: &Path, endpoint: &str) -> (Child, std::fs::File) {
         .args(["pane", "--endpoint", endpoint, SESSION, BLOCK])
         .env("XDG_RUNTIME_DIR", dir)
         .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
+        .env_remove("SWAYSOCK")
         .stdin(Stdio::from(terminal.try_clone().unwrap()))
         .stdout(Stdio::from(terminal.try_clone().unwrap()))
         .stderr(Stdio::from(terminal))
@@ -155,4 +158,45 @@ async fn reconnecting_writes_nothing_over_the_program() {
     let shown = shows(screen, RESUMED).await;
     assert!(shown.contains(RESUMED), "{shown:?}");
     assert!(!shown.contains("rextile:"), "{shown:?}");
+}
+
+/// A view of the destination, whose tab shows `block`.
+fn view(block: Option<&str>) -> Value {
+    let blocks = block.map(|id| json!({"block_id": id, "label": "shell", "creator_name": ""}));
+    json!({
+        "session_id": DESTINATION, "label": "destination", "revision": 1,
+        "active_window_id": null,
+        "windows": [{"window_id": "window:1", "label": "tab", "layers": [
+            {"kind": "tiled", "blocks": blocks.as_slice()},
+        ]}],
+    })
+}
+
+/// Rex ends the stream of a block whose tab moves before the other session has it, and says the
+/// block closed.
+#[tokio::test]
+async fn a_moving_tab_is_followed_before_it_has_arrived() {
+    const MISSES: usize = 3;
+    const ARRIVED: &str = "output after the move";
+
+    let dir = scratch("moving");
+    let looks = AtomicUsize::new(0);
+    let moving = move |method: &str, payload: &Value| match method {
+        "session.list" => Answer::Ok(json!({"sessions": [
+            {"session_id": SESSION}, {"session_id": DESTINATION},
+        ]})),
+        "session.attach" if payload["session_id"] == DESTINATION => {
+            let arrived = looks.fetch_add(1, Ordering::SeqCst) >= MISSES;
+            Answer::Ok(json!({"view": view(arrived.then_some(BLOCK))}))
+        }
+        _ => answer(method, payload),
+    };
+    let endpoint = fake_rex_streaming(&dir, moving, |nth| match nth {
+        0 => Play::Close(SHELL.to_vec()),
+        _ => Play::Hold([SHELL, ARRIVED.as_bytes()].concat()),
+    });
+    let (_child, screen) = pane(&dir, &endpoint);
+
+    let shown = shows(screen, ARRIVED).await;
+    assert!(shown.contains(ARRIVED), "{shown:?}");
 }

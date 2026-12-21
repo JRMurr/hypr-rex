@@ -13,12 +13,15 @@ use tokio_tungstenite::tungstenite::{
     Message,
     handshake::server::{Request, Response},
     http::header::SEC_WEBSOCKET_PROTOCOL,
+    protocol::CloseFrame,
 };
 
 const DATA_PATH: &str = "/api/data";
 /// A stream's welcome: this tag, then token, keep time and nonce, all zero here.
 const STREAM_WELCOME: u8 = 0x81;
 const STREAM_WELCOME_REST: usize = 31;
+/// Close code of a stream whose block closed.
+const BLOCK_CLOSED: u16 = 4000;
 /// How long a test waits for something it expects.
 pub const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -52,6 +55,8 @@ pub enum Play {
     Hold(Vec<u8>),
     /// Accept the stream, send these bytes, and drop the connection.
     Cut(Vec<u8>),
+    /// Accept the stream, send these bytes, and close it as the block's own end does.
+    Close(Vec<u8>),
     /// Drop the connection instead of answering.
     HangUp,
 }
@@ -160,9 +165,17 @@ async fn connection(
 }
 
 async fn play(mut websocket: WebSocketStream<UnixStream>, play: Play) {
+    let mut closing = None;
     let (bytes, held) = match play {
         Play::Hold(bytes) => (bytes, true),
         Play::Cut(bytes) => (bytes, false),
+        Play::Close(bytes) => {
+            closing = Some(CloseFrame {
+                code: BLOCK_CLOSED.into(),
+                reason: "block closed".into(),
+            });
+            (bytes, true)
+        }
         Play::HangUp => return,
     };
     let welcome = [&[STREAM_WELCOME][..], &[0; STREAM_WELCOME_REST]].concat();
@@ -170,6 +183,9 @@ async fn play(mut websocket: WebSocketStream<UnixStream>, play: Play) {
         if !message.is_empty() && websocket.send(Message::binary(message)).await.is_err() {
             return;
         }
+    }
+    if closing.is_some() && websocket.send(Message::Close(closing)).await.is_err() {
+        return;
     }
     // Reading also answers pings.
     while held && matches!(websocket.next().await, Some(Ok(_))) {}

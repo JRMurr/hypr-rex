@@ -45,6 +45,11 @@ const READING_TIME: Duration = Duration::from_secs(5);
 const FIRST_RETRY: Duration = Duration::from_millis(100);
 const LONGEST_RETRY: Duration = Duration::from_secs(5);
 
+/// How long to look for a block that left its session: Rex tells a tab's move as a close, and
+/// may do so before the other session has it.
+const MOVING_TIME: Duration = Duration::from_secs(1);
+const FIRST_LOOK: Duration = Duration::from_millis(50);
+
 /// Why the pane stopped.
 #[derive(Debug)]
 pub enum End {
@@ -305,7 +310,7 @@ impl Pane {
         let Ok(control) = self.rex() else {
             return false;
         };
-        let Ok(Some(session)) = holder(&control, &self.block).await else {
+        let Ok(Some(session)) = arrival(&control, &self.block).await else {
             return false;
         };
 
@@ -329,6 +334,20 @@ async fn read(stream: &mut Option<Stream>) -> Next {
     match stream {
         Some(stream) => stream.next().await,
         None => std::future::pending().await,
+    }
+}
+
+/// The session the block's tab is moving to; `None` if none has it in time.
+async fn arrival(control: &Control, block: &Block) -> Result<Option<String>> {
+    let deadline = Instant::now() + MOVING_TIME;
+    let mut delay = FIRST_LOOK;
+    loop {
+        let found = holder(control, block).await?;
+        if found.is_some() || Instant::now() + delay > deadline {
+            return Ok(found);
+        }
+        tokio::time::sleep(delay).await;
+        delay *= 2;
     }
 }
 
