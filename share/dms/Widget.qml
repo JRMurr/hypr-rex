@@ -2,7 +2,6 @@
 // popout lists every session. `rextile watch` decides what to show; this only draws it.
 import QtQuick
 import Quickshell
-import Quickshell.Io
 import Quickshell.Wayland
 import qs.Common
 import qs.DCommon.Widgets
@@ -11,9 +10,6 @@ import qs.Modules.Plugins
 PluginComponent {
     id: root
 
-    // The package puts its own rextile here.
-    readonly property string bin: "rextile"
-    readonly property int restartDelay: 2000
     readonly property int maxLabelWidth: 280
     // The popout's share of the screen's height before it scrolls.
     readonly property real maxListShare: 0.7
@@ -26,14 +22,7 @@ PluginComponent {
     property var editing: null
     property string draft: ""
 
-    property var overview: null
-    // `ls --json`'s, for the footer.
-    property var hosts: []
-    // `rextile actions --json`'s. Asked for when the popout opens, and while it is open when what
-    // they act on changes: it asks every pane for its ports, which takes a while.
-    property var actions: []
-    property string actedOn: ""
-    property var forwards: []
+    readonly property var overview: rextile.listing?.overview ?? null
     // Typing a new host's label and addresses.
     property bool addingHost: false
     readonly property bool online: overview !== null
@@ -79,45 +68,17 @@ PluginComponent {
         }
     }
 
-    function run(command, target) {
-        Quickshell.execDetached([root.bin, command, target]);
-    }
-
-    // Asked while an answer is on its way, asks again after it: that one may be out of date.
-    function refresh() {
-        actionsQuery.again = actionsQuery.running;
-        actionsQuery.running = true;
-    }
-
-    // What of a listing the actions depend on. Not what programs report, which changes all the time.
-    function actsOn(listing) {
-        const tabs = s => s.windows.map(w => [w.window_id, w.label, w.blocks.map(b => b.block_id)]);
-        const sessions = listing.sessions.map(s => [s.session_id, s.label, s.host, tabs(s)]);
-        return JSON.stringify([sessions, listing.hosts, listing.forwards, listing.overview?.focused]);
-    }
-
-    // The action with `id` on `target`; undefined before the actions arrive.
-    function find(id, target) {
-        return root.actions.find(a => a.id === id && a.target === target);
-    }
-
-    // With `typed` after its command.
-    function runAction(action, typed = []) {
-        if (action)
-            Quickshell.execDetached([root.bin, ...action.command, ...typed]);
-    }
-
     function pick(action) {
         if (action.input.kind !== "none")
             return root.edit(action);
-        root.runAction(action);
+        rextile.run(action);
         // It would cover the tab.
         if (action.shows)
             root.closePopout();
     }
 
     function show(target) {
-        root.run("show", target);
+        rextile.exec(["show", target]);
         root.closePopout();
     }
 
@@ -127,10 +88,7 @@ PluginComponent {
     }
 
     function finishEdit() {
-        const { initial, optional } = root.editing.input;
-        const typed = root.draft.trim();
-        if (typed === "" ? optional : typed !== initial)
-            root.runAction(root.editing, typed === "" ? [] : [typed]);
+        rextile.run(root.editing, root.draft);
         root.editing = null;
     }
 
@@ -153,7 +111,7 @@ PluginComponent {
 
         function onShouldBeVisibleChanged() {
             if (root.popout.shouldBeVisible)
-                return root.refresh();
+                return;
             root.editing = null;
             root.addingHost = false;
         }
@@ -175,53 +133,10 @@ PluginComponent {
     layerNamespacePlugin: "rextile"
     popoutWidth: 460
 
-    // The daemon's state, a line at each change. It ends with the daemon.
-    Process {
-        id: watch
+    Rextile {
+        id: rextile
 
-        command: [root.bin, "watch"]
-        running: true
-        stdout: SplitParser {
-            onRead: line => {
-                const listing = JSON.parse(line);
-                root.overview = listing.overview;
-                root.hosts = listing.hosts ?? [];
-                root.forwards = listing.forwards ?? [];
-                const actedOn = root.actsOn(listing);
-                const changed = actedOn !== root.actedOn;
-                root.actedOn = actedOn;
-                if (changed && root.popout?.shouldBeVisible)
-                    root.refresh();
-            }
-        }
-        onRunningChanged: {
-            if (running)
-                return;
-            root.overview = null;
-            restart.start();
-        }
-    }
-
-    Process {
-        id: actionsQuery
-
-        property bool again: false
-
-        command: [root.bin, "actions", "--json"]
-        stdout: StdioCollector {
-            onStreamFinished: root.actions = JSON.parse(text || "[]")
-        }
-        onRunningChanged: {
-            if (!running && again)
-                root.refresh();
-        }
-    }
-
-    Timer {
-        id: restart
-
-        interval: root.restartDelay
-        onTriggered: watch.running = true
+        acting: root.popout?.shouldBeVisible ?? false
     }
 
     component Badges: Repeater {
@@ -291,7 +206,7 @@ PluginComponent {
                 id: menu
 
                 transientSurfaceTracker: root.popout?.transientSurfaceTracker ?? null
-                actions: root.actions
+                actions: rextile.actions
                 onPicked: action => root.pick(action)
             }
 
@@ -346,13 +261,13 @@ PluginComponent {
 
                 width: parent.width
                 visible: root.online
-                forwards: root.forwards
-                hosts: root.hosts
+                forwards: rextile.listing?.forwards ?? []
+                hosts: rextile.listing?.hosts ?? []
                 onAddingChanged: root.addingHost = adding
-                onStopRequested: local => root.runAction(root.find("stop-forward", String(local)))
+                onStopRequested: local => rextile.run(rextile.find("stop-forward", String(local)))
                 onBrowseRequested: local => Quickshell.execDetached(["xdg-open", `http://localhost:${local}/`])
-                onHostAdded: (label, endpoints) => root.runAction(root.find("add-host", null), [label, ...endpoints])
-                onHostRemoved: label => root.runAction(root.find("remove-host", label))
+                onHostAdded: (label, endpoints) => rextile.exec(["add-host", "--", label, ...endpoints])
+                onHostRemoved: label => rextile.run(rextile.find("remove-host", label))
 
                 // Each time collapsed, so that the list comes first.
                 Connections {

@@ -49,7 +49,8 @@ another at each change.
 
 ## Actions
 
-`rextile actions --json` lists everything that can be done, and to what:
+`rextile actions --json` lists everything that can be done, and to what. For a Quickshell shell,
+[`Rextile.qml`](../share/dms/Rextile.qml) does what follows.
 
 ```json
 {

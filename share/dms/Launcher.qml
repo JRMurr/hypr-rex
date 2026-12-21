@@ -2,7 +2,6 @@
 // first ":" ending a word is the action's input; the words before it filter.
 import QtQuick
 import Quickshell
-import Quickshell.Io
 import qs.Services
 
 // Not an Item: nothing here is drawn.
@@ -14,8 +13,6 @@ Scope {
     property string trigger: "rx"
     signal itemsChanged
 
-    // The package puts its own rextile here.
-    readonly property string bin: "rextile"
     readonly property string pluginId: "rextile"
     readonly property string category: "Rex"
     readonly property string inputMark: ":"
@@ -24,9 +21,8 @@ Scope {
     // Above DMS's own scores, so that the order here stands.
     readonly property int topScore: 1000
 
-    // `rextile actions --json`'s that lists offer, and the text it came as.
-    property var actions: []
-    property string fetched: ""
+    // Those that lists offer.
+    readonly property var actions: rextile.actions.filter(a => a.listed)
 
     // After a first Enter, the one action to show while the filter is still `filter`: one asking
     // first, or one asking for input.
@@ -35,20 +31,10 @@ Scope {
     // Typed while the launcher closes and reopens; it is the same launcher.
     property bool reopening: false
 
-    Component.onCompleted: refresh()
-
-    function refresh() {
-        if (!fetch.running)
-            fetch.running = true;
-    }
-
-    function load(text) {
-        if (text === root.fetched)
-            return;
-        root.fetched = text;
-        root.actions = JSON.parse(text || "[]").filter(a => a.listed);
-        root.itemsChanged();
-        root.pluginService?.requestLauncherUpdate(root.pluginId);
+    Component.onCompleted: rextile.refresh()
+    onActionsChanged: {
+        itemsChanged();
+        pluginService?.requestLauncherUpdate(pluginId);
     }
 
     function key(action) {
@@ -73,13 +59,6 @@ Scope {
     // Whether it has the input it needs.
     function ready(action, input) {
         return input !== null || action.input.kind === "none" || !!action.input.optional;
-    }
-
-    function argv(action, input) {
-        if (input === null)
-            return action.command;
-        const typed = action.input.kind === "words" ? input.split(/\s+/) : [input];
-        return [...action.command, ...typed];
     }
 
     function item(action, parsed, score) {
@@ -109,7 +88,7 @@ Scope {
         const text = query ?? "";
         const parsed = root.parse(text);
         if (parsed.filter === "" && parsed.input === null && !root.armed)
-            root.refresh();
+            rextile.refresh();
         if (root.armed && root.armed.filter !== parsed.filter)
             root.armed = null;
 
@@ -144,17 +123,12 @@ Scope {
         if (!root.ready(action, input))
             return root.arm(action, filter, `${filter} ${root.inputMark} ${action.input.initial ?? ""}`);
 
-        if (input !== null && input === action.input.initial) {
-            root.armed = null;
-            return;
-        }
-
         const asked = root.armed?.key === root.key(action);
         if (action.confirm && !asked)
             return root.arm(action, filter, input === null ? filter : `${filter} ${root.inputMark} ${input}`);
 
         root.armed = null;
-        Quickshell.execDetached([root.bin, ...root.argv(action, input)]);
+        rextile.run(action, input ?? "");
     }
 
     // Escape, or a click elsewhere, forgets what was asked.
@@ -167,12 +141,9 @@ Scope {
         }
     }
 
-    Process {
-        id: fetch
+    Rextile {
+        id: rextile
 
-        command: [root.bin, "actions", "--json"]
-        stdout: StdioCollector {
-            onStreamFinished: root.load(text)
-        }
+        watching: false
     }
 }

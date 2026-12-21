@@ -10,9 +10,7 @@ pkgs.symlinkJoin {
   postBuild = ''
     install -Dm644 ${../share/binds.lua} $out/share/rextile/binds.lua
     cp -r --no-preserve=mode ${../share/dms} $out/share/rextile/dms
-    for qml in Widget Launcher; do
-      substituteInPlace $out/share/rextile/dms/$qml.qml \
-        --replace-fail 'string bin: "rextile"' "string bin: \"$out/bin/rextile\""
-    done
+    substituteInPlace $out/share/rextile/dms/Rextile.qml \
+      --replace-fail 'string bin: "rextile"' "string bin: \"$out/bin/rextile\""
   '';
 }

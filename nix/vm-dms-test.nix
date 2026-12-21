@@ -637,7 +637,7 @@ pkgs.testers.runNixOSTest {
           wait_for(lambda: overview()["current"]["session"] == "quiet", "the clicked session")
 
       journal = machine.succeed("as-user journalctl --user -u shell -o cat")
-      ours = [line for line in journal.splitlines() if any(name in line for name in ["plugins/rextile", "SessionRow", "RowMenu", "Launcher.qml"])]
+      ours = [line for line in journal.splitlines() if any(name in line for name in ["plugins/rextile", "SessionRow", "RowMenu", "Launcher.qml", "Rextile.qml"])]
       assert not ours, ours
     '';
 }
