@@ -30,7 +30,7 @@ Rex terminal blocks as Ghostty windows tiled by Hyprland, one special workspace 
 
 ```toml
 server = "unix:///run/user/1000/rex/server.sock"  # or --server, or REX_SERVER
-terminal = "ghostty"
+terminal = "ghostty"  # or a path to it; other terminals don't work
 # dmenu-style picker run through sh -c; the prompt is in $REXTILE_PROMPT.
 menu = 'rofi -dmenu -i -p "$REXTILE_PROMPT"'
 rex = "rex"  # forwards ports and copies files for `rex open`

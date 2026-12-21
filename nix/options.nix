@@ -20,7 +20,7 @@ in
     };
 
     terminal = lib.mkPackageOption pkgs "ghostty" {
-      extraDescription = "Each Rex block opens in it, so it must take Ghostty's `--class` and `-e`.";
+      extraDescription = "Each Rex block opens in it with options only Ghostty takes, so it must be a Ghostty.";
     };
 
     settings = lib.mkOption {

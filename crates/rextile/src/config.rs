@@ -16,7 +16,7 @@ const DEFAULT_MENU: &str = r#"rofi -dmenu -i -p "$REXTILE_PROMPT""#;
 pub struct Config {
     /// The Rex server's endpoint; `--server` and `REX_SERVER` override it.
     pub server: Option<String>,
-    /// The terminal command, given Ghostty's `--class` and `-e` after it.
+    /// The Ghostty command: panes open with options only Ghostty takes.
     pub terminal: String,
     /// The `rex` command, which forwards ports and copies files from other machines.
     pub rex: String,
