@@ -477,7 +477,7 @@ fn placed(client: &Client) -> Placed {
 
 #[cfg(test)]
 mod tests {
-    use super::ipc::{NewSession, Rename, open};
+    use super::ipc::{MoveTab, NewSession, Rename, open};
     use super::ipc::{Request, send};
     use super::rig::{BLOCK, Rig, SESSION, TAB, one_session};
     use crate::model::TERMINAL_CREATOR;
@@ -614,6 +614,47 @@ mod tests {
         };
         send(&Request::New(new)).await.unwrap();
         assert!(own(send(&Request::Ls).await.unwrap()), "after a change");
+    }
+
+    /// A change made here is read back at once, with whatever else changed: Rex's own event for
+    /// it is then skipped.
+    #[tokio::test]
+    async fn a_block_that_comes_with_a_change_gets_its_window() {
+        const ADDED: &str = "block:00000000-0000-0000-0000-00000000dddd";
+        let changes = [
+            Request::Rename(Rename {
+                target: SESSION.into(),
+                label: "work".into(),
+            }),
+            Request::MoveTab(MoveTab {
+                tab: TAB.into(),
+                before: None,
+                to: None,
+            }),
+        ];
+        for (nth, change) in changes.iter().enumerate() {
+            let changed = AtomicBool::new(false);
+            let rig = Rig::start(&format!("added-{nth}"), move |method, payload| {
+                if matches!(method, "session.set_label" | "session.move_window") {
+                    changed.store(true, Ordering::SeqCst);
+                }
+                if method != "session.view" || !changed.load(Ordering::SeqCst) {
+                    return one_session(method, payload);
+                }
+                let mut view = view(SESSION, TAB, &[BLOCK, ADDED]);
+                view["revision"] = json!(2);
+                Answer::Ok(view)
+            })
+            .await;
+            rig.until(|listing| listing.contains(SESSION)).await;
+            send(&Request::Show(TAB.into())).await.unwrap();
+
+            send(change).await.unwrap();
+            let asked = rig.asked.lock().unwrap().join("\n");
+            assert!(asked.contains(BLOCK), "{asked}");
+            assert!(asked.contains(ADDED), "after {change:?}: {asked}");
+            rig.daemon.abort();
+        }
     }
 
     /// Listing ports asks every pane, and one that never answers takes up the whole timeout.

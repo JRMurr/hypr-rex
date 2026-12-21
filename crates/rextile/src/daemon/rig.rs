@@ -8,7 +8,7 @@ use tokio::task::JoinHandle;
 
 use super::ipc::{Request, send};
 use super::{Launcher, last::Last, run_in};
-use crate::testing::{Answer, PATIENCE, fake_hypr, fake_rex, scratch, view};
+use crate::testing::{Answer, Commands, PATIENCE, fake_hypr, fake_rex, scratch, view};
 
 pub const SESSION: &str = "session:00000000-0000-0000-0000-00000000aaaa";
 pub const TAB: &str = "window:00000000-0000-0000-0000-00000000bbbb";
@@ -16,6 +16,8 @@ pub const BLOCK: &str = "block:00000000-0000-0000-0000-00000000cccc";
 
 pub struct Rig {
     pub daemon: JoinHandle<anyhow::Result<()>>,
+    /// What the daemon asked of Hyprland.
+    pub asked: Commands,
 }
 
 impl Rig {
@@ -31,7 +33,7 @@ impl Rig {
         unsafe { std::env::set_var("XDG_RUNTIME_DIR", &dir) };
 
         let endpoint = fake_rex(&dir, handler);
-        let hypr = fake_hypr(&dir);
+        let (hypr, asked) = fake_hypr(&dir);
         let listener = UnixListener::bind(super::ipc::socket().unwrap()).unwrap();
         let launcher = Launcher {
             terminal: "ghostty".into(),
@@ -41,7 +43,7 @@ impl Rig {
         };
         let last = Last::read(dir.join("last-tab"));
         let daemon = tokio::spawn(run_in(hypr, endpoint, launcher, None, last, listener));
-        Self { daemon }
+        Self { daemon, asked }
     }
 
     /// Wait until `ls --json` gives what `check` accepts, or fail if the daemon stops first.

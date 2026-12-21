@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::net::UnixStream;
@@ -218,6 +219,34 @@ impl Daemon {
         Ok(json!({"workspace": target, "shown": show}))
     }
 
+    /// Change a session on Rex, and take in the outcome.
+    async fn change<T: DeserializeOwned>(
+        &mut self,
+        session: &str,
+        method: &str,
+        args: Value,
+    ) -> Result<T> {
+        let host = self.host_of(session);
+        let changed = self.rex(&host)?.call(method, args).await?;
+        self.take_in(&host, session).await?;
+        Ok(changed)
+    }
+
+    /// Read a changed session and bring the windows in line, now: Rex's event for the change
+    /// names the revision read here, so it's skipped.
+    async fn take_in(&mut self, host: &str, session: &str) -> Result<()> {
+        self.refresh(host, session).await?;
+        self.sync().await
+    }
+
+    /// Take in changed sessions, and show a tab of one before its windows open.
+    async fn reveal(&mut self, host: &str, changed: &[&str], tab: String) -> Result<Value> {
+        for session in changed {
+            self.refresh(host, session).await?;
+        }
+        self.apply(tab, Visibility::Shown).await
+    }
+
     /// Create a session with one shell on its host, and show it.
     async fn create(&mut self, new: NewSession) -> Result<Value> {
         #[derive(serde::Deserialize)]
@@ -248,9 +277,8 @@ impl Daemon {
             .and_then(|w| w.window_id.clone())
             .context("session.create returned no window")?;
 
-        self.refresh(&host, &created.session_id).await?;
-        self.apply(workspace(&created.session_id, &window), Visibility::Shown)
-            .await
+        let tab = workspace(&created.session_id, &window);
+        self.reveal(&host, &[&created.session_id], tab).await
     }
 
     /// Open a tab with one shell in a session, on the host its blocks run on, and show it.
@@ -269,9 +297,9 @@ impl Daemon {
             .window_id
             .context("session.new_window returned no window")?;
 
-        self.refresh(&self.host_of(&session), &session).await?;
-        self.apply(workspace(&session, &window), Visibility::Shown)
-            .await
+        let host = self.host_of(&session);
+        let tab = workspace(&session, &window);
+        self.reveal(&host, &[&session], tab).await
     }
 
     /// Destroy a session; its windows close when Rex reports it gone.
@@ -286,36 +314,19 @@ impl Daemon {
     /// Close a tab and its blocks, ending their programs.
     async fn close_tab(&mut self, tab: &str) -> Result<Value> {
         let session = self.session_with(tab)?;
-        let closed: Value = self
-            .rex_for(&session)?
-            .call(
-                "session.close_window",
-                json!({"session_id": session, "window_id": tab}),
-            )
-            .await?;
-        // As for a split: Rex's event for this revision would be skipped.
-        self.refresh(&self.host_of(&session), &session).await?;
-        self.sync().await?;
-        Ok(closed)
+        let args = json!({"session_id": session, "window_id": tab});
+        self.change(&session, "session.close_window", args).await
     }
 
     /// Move a tab within its session, or to another on the same server, showing it there.
     async fn move_tab(&mut self, MoveTab { tab, before, to }: MoveTab) -> Result<Value> {
         let session = self.session_with(&tab)?;
-        let host = self.host_of(&session);
-
         let Some(to) = to else {
-            let moved: Value = self
-                .rex(&host)?
-                .call(
-                    "session.move_window",
-                    json!({"session_id": session, "window_id": tab, "before_window_id": before}),
-                )
-                .await?;
-            self.refresh(&host, &session).await?;
-            return Ok(moved);
+            let args = json!({"session_id": session, "window_id": tab, "before_window_id": before});
+            return self.change(&session, "session.move_window", args).await;
         };
 
+        let host = self.host_of(&session);
         let to = self.session_of(&to)?;
         anyhow::ensure!(
             self.host_of(&to) == host,
@@ -334,10 +345,8 @@ impl Daemon {
                 }),
             )
             .await?;
-        // As for a split: Rex's events for these revisions would be skipped.
-        self.refresh(&host, &session).await?;
-        self.refresh(&host, &to).await?;
-        self.apply(workspace(&to, &tab), Visibility::Shown).await?;
+        self.reveal(&host, &[&session, &to], workspace(&to, &tab))
+            .await?;
         Ok(moved)
     }
 
@@ -356,9 +365,7 @@ impl Daemon {
             )
         };
 
-        let renamed: Value = self.rex_for(&session)?.call(method, args).await?;
-        self.refresh(&self.host_of(&session), &session).await?;
-        Ok(renamed)
+        self.change(&session, method, args).await
     }
 
     /// Open a shell beside the focused window's block, on the host it runs on.
@@ -369,14 +376,7 @@ impl Daemon {
             .get(&block)
             .map(String::as_str);
         let args = split_args(&session, &block, host, side);
-        let split: Value = self
-            .rex_for(&session)?
-            .call("session.new_split", args)
-            .await?;
-        // Now, not on Rex's event: that names the revision refresh just took, so it's skipped.
-        self.refresh(&self.host_of(&session), &session).await?;
-        self.sync().await?;
-        Ok(split)
+        self.change(&session, "session.new_split", args).await
     }
 
     /// Move the focused window to its block's tab, and show the tab.
@@ -405,25 +405,19 @@ impl Daemon {
     async fn close(&mut self) -> Result<Value> {
         let (session, block) = self.focused_block().await?;
         let host = self.host_of(&session);
-        let rex = self.rex(&host)?;
         // Rex holds a closed block only for a client in its session, and until that leaves.
-        rex.call::<Value>("session.attach", json!({"session_id": session}))
+        self.rex(&host)?
+            .call::<Value>("session.attach", json!({"session_id": session}))
             .await?;
-        let closed: Value = rex
-            .call(
-                "block.close",
-                json!({
-                    "session_id": session,
-                    "block_id": block,
-                    "undoable_for_secs": UNDOABLE.as_secs(),
-                }),
-            )
-            .await?;
+        let args = json!({
+            "session_id": session,
+            "block_id": block,
+            "undoable_for_secs": UNDOABLE.as_secs(),
+        });
+        let closed: Value = self.rex(&host)?.call("block.close", args).await?;
         self.closed.push(host.clone());
 
-        // As for a split: Rex's event for this revision would be skipped.
-        self.refresh(&host, &session).await?;
-        self.sync().await?;
+        self.take_in(&host, &session).await?;
         Ok(closed)
     }
 
@@ -442,9 +436,8 @@ impl Daemon {
             .await
             .context("the closed pane is gone")?;
 
-        self.refresh(&host, &reopened.session_id).await?;
         let home = workspace(&reopened.session_id, &reopened.window_id);
-        self.apply(home, Visibility::Shown).await
+        self.reveal(&host, &[&reopened.session_id], home).await
     }
 
     /// The focused window's block, and the session holding it.

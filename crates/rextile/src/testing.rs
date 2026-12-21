@@ -3,6 +3,7 @@
 mod rex;
 
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -43,12 +44,17 @@ pub fn view(session: &str, window: &str, blocks: &[&str]) -> Value {
     })
 }
 
+/// What a Hyprland stand-in was sent, oldest first.
+pub type Commands = Arc<Mutex<Vec<String>>>;
+
 /// Start a Hyprland stand-in in `dir`: it has no windows or monitors, answers every other
-/// command `ok`, and sends no events.
-pub fn fake_hypr(dir: &Path) -> Hypr {
+/// command `ok`, and sends no events. Also gives the commands it was sent.
+pub fn fake_hypr(dir: &Path) -> (Hypr, Commands) {
     let dir = dir.join("hypr");
     std::fs::create_dir_all(&dir).unwrap();
 
+    let sent = Commands::default();
+    let log = sent.clone();
     let commands = UnixListener::bind(dir.join(".socket.sock")).unwrap();
     tokio::spawn(async move {
         while let Ok((mut stream, _)) = commands.accept().await {
@@ -56,7 +62,11 @@ pub fn fake_hypr(dir: &Path) -> Hypr {
             let Ok(read) = stream.read(&mut request).await else {
                 continue;
             };
-            let answer = match &request[..read] {
+            let request = &request[..read];
+            log.lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(request).into_owned());
+            let answer = match request {
                 b"j/clients" | b"j/monitors" => "[]",
                 b"j/activewindow" => "{}",
                 _ => "ok",
@@ -72,7 +82,7 @@ pub fn fake_hypr(dir: &Path) -> Hypr {
             held.push(stream);
         }
     });
-    Hypr::at(dir)
+    (Hypr::at(dir), sent)
 }
 
 /// Wait until `check` holds, or fail after [`PATIENCE`].
