@@ -1,5 +1,5 @@
-# Home-manager module: the rextile daemon as a systemd user service in Hyprland's
-# session, and the config file the daemon and the CLI share.
+# Home-manager module: the rextile daemon as a systemd user service in the
+# compositor's session, and the config file the daemon and the CLI share.
 { self }:
 {
   config,
@@ -23,7 +23,7 @@ in
     target = lib.mkOption {
       type = lib.types.str;
       default = "hyprland-session.target";
-      description = "The systemd user target that starts the daemon.";
+      description = "The systemd user target that starts the daemon; `sway-session.target` for sway.";
     };
   };
 
@@ -34,7 +34,7 @@ in
 
     systemd.user.services.rextile = {
       Unit = {
-        Description = "Rex blocks as Hyprland windows";
+        Description = "Rex blocks as Hyprland or sway windows";
         PartOf = [ cfg.target ];
         After = [ cfg.target ];
         X-Restart-Triggers = [ config.xdg.configFile."rextile/config.toml".source ];

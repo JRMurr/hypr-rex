@@ -24,7 +24,7 @@ in
     environment.systemPackages = [ cfg.package ];
 
     systemd.user.services.rextile = {
-      description = "Rex blocks as Hyprland windows";
+      description = "Rex blocks as Hyprland or sway windows";
       partOf = [ "graphical-session.target" ];
       after = [ "graphical-session.target" ];
       wantedBy = [ "graphical-session.target" ];

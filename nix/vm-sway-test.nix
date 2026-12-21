@@ -303,6 +303,40 @@ pkgs.testers.runNixOSTest {
             wait_for(lambda: not alike(rex_tree("mirrored"), was), f"{key} in Rex")
             quiet(key)
 
+    with subtest("rex-or acts on Rex in a pane, and on sway elsewhere"):
+        def others():
+            return [w for w in windows() if w == "plain"]
+
+        def press(key, check, what):
+            machine.send_key(key)
+            wait_for(check, what)
+
+        rextile("show mirrored")
+        held = len(panes())
+        press("f5", lambda: len(panes()) == held + 1, "a split in Rex")
+        assert others() == [], windows()
+        wait_for(lambda: any(focused for _, focused in panes().values()), "the new pane's focus")
+        press("f6", lambda: len(panes()) == held, "the pane to close")
+
+        # On an empty workspace, and then in a window of the user's own.
+        sway("workspace spare")
+        press("f5", lambda: windows().get("plain") == ("spare", True), "a window of the user's own")
+        assert len(panes()) == held, panes()
+        press("f6", lambda: others() == [], "that window to close")
+        assert len(panes()) == held, panes()
+        sway(f"workspace {MAIN}")
+        rextile("show mirrored")
+
+    with subtest("back returns a pane moved to another workspace"):
+        stray = window_of(blocks("mirrored")[0])
+        sway(f'[app_id="{stray}"] focus')
+        sway(f"move container to workspace {MAIN}; workspace {MAIN}; [app_id=\"{stray}\"] focus")
+        wait_for(lambda: windows()[stray] == (MAIN, True), "the stray pane")
+        rextile("back")
+        home = tab("mirrored")["workspace"]
+        wait_for(lambda: panes()[stray] == (home, True), "the pane to be back")
+        laid_out("mirrored")
+
     # QEMU's pointer is a tablet, which has positions only, each from 0 to this.
     TABLET_MAX = 0x7FFF
 

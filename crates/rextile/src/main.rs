@@ -34,7 +34,7 @@ use rex::{Server, control::Block};
 const NAMING: &str =
     "A session is named by ID, label or `label @ host`; a label several share is refused.";
 
-/// Rex blocks as Hyprland windows.
+/// Rex blocks as Hyprland or sway windows.
 #[derive(Parser)]
 #[command(version, after_help = NAMING)]
 struct Cli {

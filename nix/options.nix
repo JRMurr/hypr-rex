@@ -16,7 +16,7 @@ in
     package = lib.mkOption {
       type = lib.types.package;
       default = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
-      description = "rextile. Its `share/rextile/binds.lua` holds Rex-aware Hyprland binds.";
+      description = "rextile. Its `share/rextile/binds.lua` holds Rex-aware Hyprland binds; its `rex-or` makes them for sway.";
     };
 
     terminal = lib.mkPackageOption pkgs "ghostty" {

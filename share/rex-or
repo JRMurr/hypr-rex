@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# rex-or <rextile arguments> -- <sway command>
+#
+# Run `rextile` when a Rex pane has focus, and the sway command otherwise. For keys in sway's
+# config, which can't tell what has focus:
+#
+#   bindsym $mod+Return exec rex-or split right -- exec foot
+set -u
+
+# On an empty workspace, con_id alone would match every pane.
+pane='[con_id=__focused__ workspace=__focused__ app_id="^dev\.rextile\.b"]'
+
+rextile=()
+while (($#)) && [[ $1 != -- ]]; do
+    rextile+=("$1")
+    shift
+done
+if (($# < 2 || ${#rextile[@]} == 0)); then
+    echo 'usage: rex-or <rextile arguments> -- <sway command>' >&2
+    exit 2
+fi
+shift
+
+# Fails when it matches no window.
+if swaymsg -q "$pane nop" 2>/dev/null; then
+    exec rextile "${rextile[@]}"
+fi
+exec swaymsg -q -- "$*"

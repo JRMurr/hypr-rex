@@ -1,6 +1,7 @@
 # rextile
 
-Rex terminal blocks as Ghostty windows tiled by Hyprland, one special workspace per Rex tab.
+Rex terminal blocks as Ghostty windows tiled by Hyprland or sway, one workspace per Rex tab: a
+special one on Hyprland, one of its own on sway. The daemon uses whichever runs.
 
 ## Commands
 
@@ -63,14 +64,15 @@ has no pane, so `rex open` there still needs the Rex app.
 
 ## Home-manager
 
-`homeManagerModules.default` runs the daemon from `hyprland-session.target` and writes the config
-file:
+`homeManagerModules.default` runs the daemon from `hyprland-session.target`, or the `target` you
+set, and writes the config file:
 
 ```nix
 services.rextile = {
   enable = true;
   terminal = pkgs.ghostty; # the default; any Ghostty build
   settings.server = "unix:///run/rex/server.sock";
+  # target = "sway-session.target"; # on sway
 };
 ```
 
@@ -119,7 +121,7 @@ A `notice` has a `text` and a `level` to colour it by: one of the above, or `qui
 runs `rextile show <target>`; headers have none. `away` rows are on a disconnected server. `app` is
 the program reporting, such as `claude-code`, and `message` what it says it is doing.
 
-## Layout
+## Layout on Hyprland
 
 The daemon loads a Lua layout into Hyprland (0.57, Lua config) and gives it each tab's split
 tree; windows go where Rex puts their blocks. Changes made in Hyprland go to Rex, which sends the
@@ -161,6 +163,31 @@ In a Rex tab, `SUPER + RETURN` opens a shell beside the focused pane, `SUPER + S
 block, and `SUPER + SHIFT + arrows` and the right-button drag rearrange Rex's splits. The close
 works on a pane moved to another workspace too: use `SUPER + SHIFT + B` to return it to its tab, or
 `SUPER + SHIFT + Z` to bring back a closed one.
+
+## Layout on sway
+
+Tried with sway 1.12. The daemon nests and sizes a tab's containers as Rex splits it. Your own
+`resize`, `move`, `swap` and `layout toggle split` binds, and dragging a border, change Rex's
+splits too. A few limits:
+
+- Sway makes no pane smaller than 100x60 px by command, so narrower Rex splits show wider.
+- Tabbed and stacked containers stay in sway: Rex has none. The next change in Rex undoes them.
+- `swaymsg swap` from a script, not a bind, goes unseen if both panes have the same size.
+
+## Sway bindings
+
+Sway's config can't tell what has focus. `rex-or <rextile arguments> -- <sway command>` runs the
+first when a Rex pane has focus, and the second elsewhere:
+
+```
+bindsym $mod+Return exec rex-or split right -- exec foot
+bindsym $mod+Shift+Return exec rex-or split down -- exec foot
+bindsym $mod+Shift+q exec rex-or close -- kill
+bindsym $mod+Shift+b exec rextile back
+bindsym $mod+Shift+z exec rextile undo-close
+bindsym $mod+r exec rextile menu
+bindsym $mod+grave exec rextile toggle
+```
 
 ## Development
 

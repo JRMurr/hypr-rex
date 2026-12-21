@@ -42,5 +42,6 @@ pkgs.runCommand "rextile-hm-module" { } ''
   grep -qx 'server = "${server}"' $config
 
   test -x ${home.config.home.path}/bin/rextile
+  test -x ${home.config.home.path}/bin/rex-or
   touch $out
 ''
