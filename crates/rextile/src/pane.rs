@@ -25,7 +25,7 @@ use crate::{
         control::{Block, Control, Lost, Refusal, lost, unless_lost},
         data::{Next, Resume, Stream},
         event::Event as RexEvent,
-        link::{Signal, link},
+        link::{Signal, Signals, link},
     },
     screen, title, tty,
 };
@@ -52,10 +52,10 @@ pub enum End {
 /// Show `block` here until it closes or the pane is told to stop.
 pub async fn run(server: Server, block: Block) -> Result<End> {
     let _raw = tty::RawMode::enable()?;
-    let mut signals = link(server.clone());
+    let signals = link(server.clone());
     let (control, typed_to) = watch::channel(None);
     let (moved, typed_in) = watch::channel(block.clone());
-    let mut pane = Pane {
+    let pane = Pane {
         server,
         block: block.clone(),
         moved,
@@ -69,15 +69,30 @@ pub async fn run(server: Server, block: Block) -> Result<End> {
         retry_at: Instant::now(),
         delay: FIRST_RETRY,
     };
+    let mut hangup = signal(SignalKind::hangup())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    // Beside the whole pane: whatever it is waiting for, its window is gone.
+    tokio::select! {
+        end = bridge(pane, signals, typed_to, typed_in) => end,
+        _ = hangup.recv() => Ok(End::Hangup),
+        _ = terminate.recv() => Ok(End::Hangup),
+    }
+}
+
+/// Show the block until it closes or stdin does.
+async fn bridge(
+    mut pane: Pane,
+    mut signals: Signals,
+    typed_to: watch::Receiver<Option<Control>>,
+    typed_in: watch::Receiver<Block>,
+) -> Result<End> {
     pane.show_state().await?;
 
     // Outside Hyprland there is no focus to follow.
-    let mut focus = Focus::follow(&block).await;
+    let mut focus = Focus::follow(&pane.block).await;
 
     let mut input = spawn_input(tokio::io::stdin(), typed_to, typed_in);
     let mut winch = signal(SignalKind::window_change())?;
-    let mut hangup = signal(SignalKind::hangup())?;
-    let mut terminate = signal(SignalKind::terminate())?;
 
     loop {
         tokio::select! {
@@ -96,8 +111,6 @@ pub async fn run(server: Server, block: Block) -> Result<End> {
             }
             _ = winch.recv() => pane.claim().await?,
             _ = focus.gained() => pane.claim().await?,
-            _ = hangup.recv() => return Ok(End::Hangup),
-            _ = terminate.recv() => return Ok(End::Hangup),
         }
     }
 }

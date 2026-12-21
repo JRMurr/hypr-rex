@@ -1,0 +1,163 @@
+//! A stand-in for a Rex server. Shared with tests/, so it uses nothing else of the crate.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio::net::{UnixListener, UnixStream};
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::{
+    Message,
+    handshake::server::{Request, Response},
+    http::header::SEC_WEBSOCKET_PROTOCOL,
+};
+
+const DATA_PATH: &str = "/api/data";
+/// A stream's welcome: this tag, then token, keep time and nonce, all zero here.
+const STREAM_WELCOME: u8 = 0x81;
+const STREAM_WELCOME_REST: usize = 31;
+/// How long a test waits for something it expects.
+pub const PATIENCE: Duration = Duration::from_secs(10);
+
+/// A fresh, empty directory for one test.
+pub fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("rextile-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// What the fake Rex answers a request with.
+pub enum Answer {
+    Ok(Value),
+    /// An error response with this code.
+    Refuse(&'static str),
+}
+
+type Handler = dyn Fn(&str, &Value) -> Answer + Send + Sync;
+
+/// What the fake Rex does with one connection for a block's stream.
+#[allow(dead_code, reason = "played by tests/pane.rs")]
+pub enum Play {
+    /// Accept the stream, send these bytes, and hold it open.
+    Hold(Vec<u8>),
+    /// Accept the stream, send these bytes, and drop the connection.
+    Cut(Vec<u8>),
+    /// Drop the connection instead of answering.
+    HangUp,
+}
+
+/// By how many stream connections came before.
+type Script = dyn Fn(usize) -> Play + Send + Sync;
+
+/// Start a Rex server on a Unix socket in `dir` that answers requests with `handler`. Gives its
+/// endpoint.
+pub fn fake_rex(
+    dir: &Path,
+    handler: impl Fn(&str, &Value) -> Answer + Send + Sync + 'static,
+) -> String {
+    fake_rex_streaming(dir, handler, |_| Play::HangUp)
+}
+
+/// As [`fake_rex`], with `script` for the blocks' streams.
+pub fn fake_rex_streaming(
+    dir: &Path,
+    handler: impl Fn(&str, &Value) -> Answer + Send + Sync + 'static,
+    script: impl Fn(usize) -> Play + Send + Sync + 'static,
+) -> String {
+    let path = dir.join("rex.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    let handler: Arc<Handler> = Arc::new(handler);
+    let script: Arc<Script> = Arc::new(script);
+    let streams = Arc::new(AtomicUsize::new(0));
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(connection(
+                stream,
+                handler.clone(),
+                script.clone(),
+                streams.clone(),
+            ));
+        }
+    });
+    format!("unix://{}", path.display())
+}
+
+async fn connection(
+    stream: UnixStream,
+    handler: Arc<Handler>,
+    script: Arc<Script>,
+    streams: Arc<AtomicUsize>,
+) {
+    let mut path = String::new();
+    let echo_protocol = |request: &Request, mut response: Response| {
+        path = request.uri().path().to_string();
+        if let Some(protocol) = request.headers().get(SEC_WEBSOCKET_PROTOCOL) {
+            response
+                .headers_mut()
+                .insert(SEC_WEBSOCKET_PROTOCOL, protocol.clone());
+        }
+        Ok(response)
+    };
+    let Ok(mut websocket) = tokio_tungstenite::accept_hdr_async(stream, echo_protocol).await else {
+        return;
+    };
+    if websocket.next().await.is_none() {
+        return;
+    }
+    if path == DATA_PATH {
+        let nth = streams.fetch_add(1, Ordering::SeqCst);
+        return play(websocket, script(nth)).await;
+    }
+
+    let welcome = json!({"type": "welcome"}).to_string();
+    if websocket.send(Message::text(welcome)).await.is_err() {
+        return;
+    }
+
+    while let Some(Ok(message)) = websocket.next().await {
+        let Message::Text(text) = message else {
+            continue;
+        };
+        let Ok(request) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        let id = &request["id"];
+        let response = match handler(
+            request["method"].as_str().unwrap_or(""),
+            &request["payload"],
+        ) {
+            Answer::Ok(payload) => json!({"type": "response", "id": id, "payload": payload}),
+            Answer::Refuse(code) => {
+                let error = json!({"code": code, "message": "refused by the test"});
+                json!({"type": "response", "id": id, "error": error})
+            }
+        };
+        if websocket
+            .send(Message::text(response.to_string()))
+            .await
+            .is_err()
+        {
+            return;
+        }
+    }
+}
+
+async fn play(mut websocket: WebSocketStream<UnixStream>, play: Play) {
+    let (bytes, held) = match play {
+        Play::Hold(bytes) => (bytes, true),
+        Play::Cut(bytes) => (bytes, false),
+        Play::HangUp => return,
+    };
+    let welcome = [&[STREAM_WELCOME][..], &[0; STREAM_WELCOME_REST]].concat();
+    for message in [welcome, bytes] {
+        if !message.is_empty() && websocket.send(Message::binary(message)).await.is_err() {
+            return;
+        }
+    }
+    // Reading also answers pings.
+    while held && matches!(websocket.next().await, Some(Ok(_))) {}
+}

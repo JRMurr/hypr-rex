@@ -1,108 +1,19 @@
-//! Stand-ins for a Rex server and for Hyprland, so tests can drive the daemon.
+//! Stand-ins for a Rex server and for Hyprland, so tests can drive the daemon and panes.
 
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Duration;
+mod rex;
 
-use futures_util::{SinkExt, StreamExt};
+use std::path::Path;
+
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{UnixListener, UnixStream};
-use tokio_tungstenite::tungstenite::{
-    Message,
-    handshake::server::{Request, Response},
-    http::header::SEC_WEBSOCKET_PROTOCOL,
-};
+use tokio::net::UnixListener;
 
 use crate::hypr::Hypr;
 use crate::model::TERMINAL_CREATOR;
+pub use rex::{Answer, PATIENCE, fake_rex, scratch};
 
-/// How long a test waits for something it expects.
-pub const PATIENCE: Duration = Duration::from_secs(10);
 /// Longer than any request Hyprland's command socket is sent.
 const COMMAND_MAX: usize = 1 << 16;
-
-/// A fresh, empty directory for one test.
-pub fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("rextile-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
-/// What the fake Rex answers a request with.
-pub enum Answer {
-    Ok(Value),
-    /// An error response with this code.
-    Refuse(&'static str),
-}
-
-type Handler = dyn Fn(&str, &Value) -> Answer + Send + Sync;
-
-/// Start a Rex server on a Unix socket in `dir` that answers requests with `handler`. Gives its
-/// endpoint.
-pub fn fake_rex(
-    dir: &Path,
-    handler: impl Fn(&str, &Value) -> Answer + Send + Sync + 'static,
-) -> String {
-    let path = dir.join("rex.sock");
-    let listener = UnixListener::bind(&path).unwrap();
-    let handler: Arc<Handler> = Arc::new(handler);
-    tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            tokio::spawn(connection(stream, handler.clone()));
-        }
-    });
-    format!("unix://{}", path.display())
-}
-
-async fn connection(stream: UnixStream, handler: Arc<Handler>) {
-    let echo_protocol = |request: &Request, mut response: Response| {
-        if let Some(protocol) = request.headers().get(SEC_WEBSOCKET_PROTOCOL) {
-            response
-                .headers_mut()
-                .insert(SEC_WEBSOCKET_PROTOCOL, protocol.clone());
-        }
-        Ok(response)
-    };
-    let Ok(mut websocket) = tokio_tungstenite::accept_hdr_async(stream, echo_protocol).await else {
-        return;
-    };
-    if websocket.next().await.is_none() {
-        return;
-    }
-    let welcome = json!({"type": "welcome"}).to_string();
-    if websocket.send(Message::text(welcome)).await.is_err() {
-        return;
-    }
-
-    while let Some(Ok(message)) = websocket.next().await {
-        let Message::Text(text) = message else {
-            continue;
-        };
-        let Ok(request) = serde_json::from_str::<Value>(&text) else {
-            continue;
-        };
-        let id = &request["id"];
-        let response = match handler(
-            request["method"].as_str().unwrap_or(""),
-            &request["payload"],
-        ) {
-            Answer::Ok(payload) => json!({"type": "response", "id": id, "payload": payload}),
-            Answer::Refuse(code) => {
-                let error = json!({"code": code, "message": "refused by the test"});
-                json!({"type": "response", "id": id, "error": error})
-            }
-        };
-        if websocket
-            .send(Message::text(response.to_string()))
-            .await
-            .is_err()
-        {
-            return;
-        }
-    }
-}
 
 /// A `session.view` result: one tab holding `blocks`, side by side.
 pub fn view(session: &str, window: &str, blocks: &[&str]) -> Value {
