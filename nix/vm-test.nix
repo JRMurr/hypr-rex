@@ -150,7 +150,8 @@ pkgs.testers.runNixOSTest {
           return next(s["session_id"] for s in listed["sessions"] if s["label"] == label)
 
       def rex_call(method, args):
-          return json.loads(rex(f"api call {method} '{json.dumps(args)}'"))
+          # Forgetting a host whose network dropped takes Rex longer than its CLI waits.
+          return json.loads(rex(f"--timeout {30 * SLOW}s api call {method} '{json.dumps(args)}'"))
 
       def rex_layout(label):
           """The tab's tiled layout, as session.view gives it."""
