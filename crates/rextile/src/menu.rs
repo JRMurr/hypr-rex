@@ -151,6 +151,9 @@ pub fn choose(
         return None;
     };
 
+    let listed: Vec<Action> = actions.iter().filter(|a| a.listed).cloned().collect();
+    let actions = listed.as_slice();
+
     let sessions = session_lines(listing);
     let general: Vec<(String, &Action)> = actions
         .iter()
@@ -470,7 +473,9 @@ mod tests {
                 "Rename…",
                 "Kill session…",
                 "Close tab…",
+                "Move right…",
                 "Open port…",
+                "Move left…",
                 "Stop forward…",
                 "Remove host…",
             ]
@@ -538,10 +543,25 @@ mod tests {
 
     #[test]
     fn a_verb_lists_its_targets() {
-        let (args, script) = walk(vec![containing("New tab"), containing("play")]);
-        assert_eq!(args, argv(&["new-tab", "session:play"]));
-        assert_eq!(script.prompts[1].0, "New tab");
+        let (args, script) = walk(vec![
+            containing("Kill"),
+            containing("play"),
+            containing(YES),
+        ]);
+        assert_eq!(args, argv(&["kill", "session:play"]));
+        assert_eq!(script.prompts[1].0, "Kill session");
         assert_eq!(script.prompts[1].1, ["work", "play @ attic"]);
+    }
+
+    #[test]
+    fn tab_verbs_list_the_focused_session_only() {
+        let targets = |verb| {
+            walk(vec![containing(verb), dismissed()]).1.prompts[1]
+                .1
+                .clone()
+        };
+        assert_eq!(targets("New tab"), ["work"]);
+        assert_eq!(targets("Close tab"), ["editor · work", "logs · work"]);
     }
 
     #[test]
@@ -688,9 +708,10 @@ mod tests {
     fn each_target_line_picks_its_own_action(tc: hegel::TestCase) {
         let (state, ports) = draw_state(&tc);
         let (listing, actions) = served(&state, &ports);
+        let listed: Vec<Action> = actions.iter().filter(|a| a.listed).cloned().collect();
 
-        for (verb, first) in verb_lines(&actions) {
-            let lines = target_lines(&actions, &first.id);
+        for (verb, first) in verb_lines(&listed) {
+            let lines = target_lines(&listed, &first.id);
             let mut read: Vec<&String> = lines.iter().map(|(line, _)| line).collect();
             read.sort();
             read.dedup();

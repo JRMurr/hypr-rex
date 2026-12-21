@@ -16,6 +16,7 @@ another at each change.
   "forwards": [{ "local": 5173, "host": "attic", "port": 5173 }],
   "overview": {
     "current": { "session": "work", "tab": "nvim", "target": "window:…" },
+    "focused": "session:…",
     "counts": { "needs_user": 1, "error": 0, "working": 2, "done": 0 },
     "rows": [
       {
@@ -41,6 +42,7 @@ another at each change.
     hosts, `kind: "host"` header rows group them.
   - `notice.level` is one of `needs_user`, `error`, `working`, `done` or `quiet`.
   - `app` and `message` are what the tab's most urgent program reports.
+  - `focused` is the session of the current tab, else of the last shown one, else the first.
 - `target` is what `rextile show`, `hide` and `toggle` take.
 - `sessions` holds every session's tabs and blocks in detail. Its fields can change between
   releases; prefer `overview`.
@@ -59,7 +61,8 @@ another at each change.
   "icon": "close",
   "input": { "kind": "none" },
   "confirm": "Close “nvim” and end its programs?",
-  "command": ["close-tab", "window:…"]
+  "command": ["close-tab", "window:…"],
+  "listed": true
 }
 ```
 
@@ -74,6 +77,8 @@ another at each change.
 - `target` matches a row's `target`. An action with no target acts on nothing in particular,
   such as `new-session`.
 - `icon` is a Material Symbols name.
+- A list of every action, such as a launcher, shows only those with `listed`: a new tab, and
+  what changes a tab, only in the `focused` session. A menu on one row shows all of its own.
 - Listing actions asks every pane which ports it listens on, so the answer can take up to
   2 seconds. Fetch it when a menu opens, not on every state change.
 

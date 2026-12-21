@@ -101,6 +101,9 @@ pub struct Notice {
 pub struct Overview {
     /// The shown tab; of several, the last one shown.
     pub current: Option<Current>,
+    /// The session a list offers tab actions for, by ID: the current tab's, else the last shown
+    /// tab's, else the first.
+    pub focused: Option<String>,
     pub counts: Counts,
     pub rows: Vec<Row>,
 }
@@ -182,6 +185,7 @@ impl Listing {
         rows.extend(self.grouped());
         Overview {
             current: self.current(last),
+            focused: self.focused(last),
             counts,
             rows,
         }
@@ -203,6 +207,25 @@ impl Listing {
             tab: tab.own_name(),
             target: tab.window_id.clone(),
         })
+    }
+
+    fn focused(&self, last: Option<&str>) -> Option<String> {
+        let current = self.current(last).map(|c| c.target);
+        let shows = |s: &&SessionEntry| {
+            s.windows
+                .iter()
+                .any(|w| Some(&w.window_id) == current.as_ref())
+        };
+        let showed =
+            |s: &&SessionEntry| s.windows.iter().any(|w| Some(w.workspace.as_str()) == last);
+
+        let mut sessions = self.sessions.iter();
+        let session = sessions
+            .clone()
+            .find(shows)
+            .or_else(|| sessions.clone().find(showed))
+            .or_else(|| sessions.next())?;
+        Some(session.session_id.clone())
     }
 
     /// The rows of every session not put first. With other hosts they go under a header per server, the configured
@@ -801,6 +824,35 @@ pub(crate) mod tests {
             current(two(), Some("rex-window:3")),
             Some(("window:3".into(), None))
         );
+    }
+
+    #[test]
+    fn the_focused_session_is_the_shown_tabs_else_the_last_shown_else_the_first() {
+        let shown = |id| TabEntry {
+            shown: true,
+            ..tab(id, "Shell", vec![])
+        };
+        let focused = |work: TabEntry, last| {
+            let ops = session("ops", None, vec![tab("window:1", "Shell", vec![])]);
+            let sessions = vec![ops, session("work", None, vec![work])];
+            Listing::new(true, vec![], sessions, vec![], last)
+                .overview
+                .focused
+        };
+        let work = || Some("session:work".to_string());
+
+        assert_eq!(focused(shown("window:2"), Some("rex-window:1")), work());
+        assert_eq!(
+            focused(tab("window:2", "Shell", vec![]), Some("rex-window:2")),
+            work()
+        );
+        assert_eq!(
+            focused(tab("window:2", "Shell", vec![]), None),
+            Some("session:ops".into())
+        );
+
+        let none = Listing::new(true, vec![], vec![], vec![], Some("rex-window:2"));
+        assert_eq!(none.overview.focused, None);
     }
 
     /// Sessions on either server, with any number of tabs in any state.

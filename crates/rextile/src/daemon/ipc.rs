@@ -33,6 +33,7 @@ pub enum Request {
     Kill(String),
     /// Close a tab and every block in it.
     CloseTab(String),
+    MoveTab(MoveTab),
     Rename(Rename),
     /// Open what a program in a pane asked to, with `rex open`.
     Open(Open),
@@ -60,6 +61,16 @@ pub struct NewSession {
     pub label: Option<String>,
     /// The host to create it on, by label; `None` for the configured server.
     pub host: Option<String>,
+}
+
+/// Where to move a tab.
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
+pub struct MoveTab {
+    pub tab: String,
+    /// The tab to put it before; `None` for the end.
+    pub before: Option<String>,
+    /// The session to move it to; `None` for its own.
+    pub to: Option<String>,
 }
 
 /// A new label for a session or a tab.

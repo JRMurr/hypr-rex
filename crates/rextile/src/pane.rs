@@ -54,9 +54,11 @@ pub async fn run(server: Server, block: Block) -> Result<End> {
     let _raw = tty::RawMode::enable()?;
     let mut signals = link(server.clone());
     let (control, typed_to) = watch::channel(None);
+    let (moved, typed_in) = watch::channel(block.clone());
     let mut pane = Pane {
         server,
         block: block.clone(),
+        moved,
         out: tokio::io::stdout(),
         control,
         stream: None,
@@ -72,7 +74,7 @@ pub async fn run(server: Server, block: Block) -> Result<End> {
     // Outside Hyprland there is no focus to follow.
     let mut focus = Focus::follow(&block).await;
 
-    let mut input = spawn_input(typed_to, block);
+    let mut input = spawn_input(typed_to, typed_in);
     let mut winch = signal(SignalKind::window_change())?;
     let mut hangup = signal(SignalKind::hangup())?;
     let mut terminate = signal(SignalKind::terminate())?;
@@ -103,6 +105,8 @@ pub async fn run(server: Server, block: Block) -> Result<End> {
 struct Pane {
     server: Server,
     block: Block,
+    /// The block, for the input task: its session changes when its tab moves to another.
+    moved: watch::Sender<Block>,
     out: Stdout,
     /// The connection to Rex; `None` while it is away. Shared with the input task.
     control: watch::Sender<Option<Control>>,
@@ -196,7 +200,8 @@ impl Pane {
                 relay(&mut self.splitter, &mut self.filter, &bytes, &mut self.out).await?;
                 return Ok(None);
             }
-            Next::BlockClosed => return Ok(Some(End::BlockClosed)),
+            Next::BlockClosed if !self.follow().await => return Ok(Some(End::BlockClosed)),
+            Next::BlockClosed => self.resume = None,
             Next::Ended => self.resume = None,
             Next::Lost => self.resume = self.stream.as_ref().map(Stream::resume_point),
         }
@@ -212,7 +217,10 @@ impl Pane {
         match self.open().await {
             Ok(()) => self.delay = FIRST_RETRY,
             Err(err) if err.downcast_ref::<Refusal>().is_some() => {
-                return Err(err.context("opening the stream"));
+                if !self.follow().await {
+                    return Err(err.context("opening the stream"));
+                }
+                self.retry_at = Instant::now();
             }
             Err(err) => {
                 if !lost(&err) {
@@ -248,6 +256,25 @@ impl Pane {
         self.title.rewrite(&mut self.out).await
     }
 
+    /// Follow the block to the session its tab moved to. `false` when no other session holds
+    /// it, or Rex can't say.
+    async fn follow(&mut self) -> bool {
+        let Ok(control) = self.rex() else {
+            return false;
+        };
+        let Ok(Some(session)) = holder(&control, &self.block).await else {
+            return false;
+        };
+
+        self.block.session = session;
+        self.moved.send_replace(self.block.clone());
+        self.resume = None;
+        if let Err(err) = self.attach(&control).await {
+            eprintln!("rextile: following the block: {err:#}");
+        }
+        true
+    }
+
     /// Show in the title whether the pane is live.
     async fn show_state(&mut self) -> Result<()> {
         self.title.connected = self.stream.is_some() && self.control.borrow().is_some();
@@ -261,6 +288,38 @@ async fn read(stream: &mut Option<Stream>) -> Next {
         Some(stream) => stream.next().await,
         None => std::future::pending().await,
     }
+}
+
+/// Another session holding the block, as once its tab moved there.
+async fn holder(control: &Control, block: &Block) -> Result<Option<String>> {
+    #[derive(serde::Deserialize)]
+    struct Sessions {
+        sessions: Vec<Listed>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Listed {
+        session_id: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct Attached {
+        view: View,
+    }
+
+    let listed: Sessions = control.call("session.list", json!({})).await?;
+    let others = listed
+        .sessions
+        .into_iter()
+        .filter(|s| s.session_id != block.session);
+    // Rex shows a session's view only once attached; the one holding the block stays so.
+    for session in others {
+        let id = json!({"session_id": session.session_id});
+        let attached: Attached = control.call("session.attach", id.clone()).await?;
+        if Labels::of(&attached.view, &block.id).is_some() {
+            return Ok(Some(session.session_id));
+        }
+        control.call::<Value>("session.detach", id).await?;
+    }
+    Ok(None)
 }
 
 /// Own the block, taking it from any other client, and size it to the local terminal. Another
@@ -437,7 +496,10 @@ async fn program_title(control: &Control, block: &Block) -> Result<String> {
 
 /// Type stdin into the block, in order, until stdin closes. What is typed while Rex is away is
 /// dropped: held, it would land in whatever runs once Rex is back.
-fn spawn_input(control: watch::Receiver<Option<Control>>, block: Block) -> JoinHandle<Result<()>> {
+fn spawn_input(
+    control: watch::Receiver<Option<Control>>,
+    block: watch::Receiver<Block>,
+) -> JoinHandle<Result<()>> {
     tokio::spawn(async move {
         let mut stdin = tokio::io::stdin();
         let mut buffer = vec![0; STDIN_BUFFER];
@@ -455,6 +517,7 @@ fn spawn_input(control: watch::Receiver<Option<Control>>, block: Block) -> JoinH
             let Some(control) = control.borrow().clone() else {
                 continue;
             };
+            let block = block.borrow().clone();
             let written = control
                 .terminal::<Value>(&block, "write", json!({"data": text}))
                 .await;

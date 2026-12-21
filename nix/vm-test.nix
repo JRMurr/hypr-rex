@@ -592,6 +592,43 @@ pkgs.testers.runNixOSTest {
           rextile("kill menu-renamed")
           wait_panes(0)
 
+      with subtest("move-tab reorders tabs, and moves one to another session, shown there"):
+          def tabs(label):
+              listed = json.loads(rextile("ls --json"))
+              return next(s for s in listed["sessions"] if s["label"] == label)["windows"]
+
+          def ids(label):
+              return [w["window_id"] for w in tabs(label)]
+
+          rextile("new mover")
+          rextile("new-tab mover")
+          rextile("new keeper")
+          wait_panes(3)
+          first, second = ids("mover")
+          rextile(f"move-tab {second} --before {first}")
+          assert ids("mover") == [second, first], ids("mover")
+          rextile(f"move-tab {second}")
+          assert ids("mover") == [first, second], ids("mover")
+
+          block = tabs("mover")[1]["blocks"][0]["block_id"]
+          rextile(f"move-tab {second} --to keeper")
+          assert ids("mover") == [first], ids("mover")
+          moved = tabs("keeper")[-1]
+          assert moved["window_id"] == second, tabs("keeper")
+          special = "special:" + moved["workspace"]
+          clients = machine.succeed("as-user hyprctl clients -j | jq -c '[.[] | {class, ws: .workspace.name}]'")
+          assert shown_special() == special, (shown_special(), special, clients)
+          # Its pane went with it, still running.
+          machine.wait_until_succeeds(
+              f"as-user hyprctl clients -j | jq -e '.[] | select(.class == \"{block_class(block)}\") | .workspace.name == \"{special}\"'",
+              timeout=10 * SLOW,
+          )
+          wait_panes(3)
+
+          rextile("kill mover")
+          rextile("kill keeper")
+          wait_panes(0)
+
       machine.succeed("as-user systemctl --user is-active rextile")
 
       DISCONNECTED = "[disconnected] "

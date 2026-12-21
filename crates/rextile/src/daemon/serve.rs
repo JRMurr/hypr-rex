@@ -11,7 +11,7 @@ use tokio::sync::{broadcast, watch};
 
 use super::Daemon;
 use super::arrange::{AFTER, BEFORE, direction_name};
-use super::ipc::{NewSession, Rename, Reply, Request, Side};
+use super::ipc::{MoveTab, NewSession, Rename, Reply, Request, Side};
 use crate::actions;
 use crate::hypr;
 use crate::model::{Direction, LOCAL, Session, Window, class_block, workspace};
@@ -143,6 +143,7 @@ impl Daemon {
             Request::NewTab(target) => self.new_tab(&target).await,
             Request::Kill(target) => self.kill(&target).await,
             Request::CloseTab(tab) => self.close_tab(&tab).await,
+            Request::MoveTab(moving) => self.move_tab(moving).await,
             Request::Rename(rename) => self.rename(rename).await,
             Request::Split(side) => self.split(side).await,
             Request::Close => self.close().await,
@@ -283,6 +284,52 @@ impl Daemon {
         self.refresh(&self.host_of(&session), &session).await?;
         self.sync().await?;
         Ok(closed)
+    }
+
+    /// Move a tab within its session, or to another on the same server, showing it there.
+    async fn move_tab(&mut self, MoveTab { tab, before, to }: MoveTab) -> Result<Value> {
+        let sessions: Vec<&Session> = self.sessions.values().collect();
+        let session = tab_session(&sessions, &tab)
+            .with_context(|| format!("no tab {tab}"))?
+            .id
+            .clone();
+        let host = self.host_of(&session);
+
+        let Some(to) = to else {
+            let moved: Value = self
+                .rex(&host)?
+                .call(
+                    "session.move_window",
+                    json!({"session_id": session, "window_id": tab, "before_window_id": before}),
+                )
+                .await?;
+            self.refresh(&host, &session).await?;
+            return Ok(moved);
+        };
+
+        let to = self.session_of(&to)?;
+        anyhow::ensure!(
+            self.host_of(&to) == host,
+            "{to} is on another server than {tab}"
+        );
+        let moved: Value = self
+            .rex(&host)?
+            .call(
+                "session.transfer_window",
+                json!({
+                    "session_id": session,
+                    "window_id": tab,
+                    "to_session_id": to,
+                    "before_window_id": before,
+                    "focus": true,
+                }),
+            )
+            .await?;
+        // As for a split: Rex's events for these revisions would be skipped.
+        self.refresh(&host, &session).await?;
+        self.refresh(&host, &to).await?;
+        self.apply(workspace(&to, &tab), Visibility::Shown).await?;
+        Ok(moved)
     }
 
     /// Label a tab, if the target is one's ID, or else a session.

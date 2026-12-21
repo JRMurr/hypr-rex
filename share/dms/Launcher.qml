@@ -24,7 +24,7 @@ Scope {
     // Above DMS's own scores, so that the order here stands.
     readonly property int topScore: 1000
 
-    // `rextile actions --json`'s, and the text it came as.
+    // `rextile actions --json`'s that lists offer, and the text it came as.
     property var actions: []
     property string fetched: ""
 
@@ -46,7 +46,7 @@ Scope {
         if (text === root.fetched)
             return;
         root.fetched = text;
-        root.actions = JSON.parse(text || "[]");
+        root.actions = JSON.parse(text || "[]").filter(a => a.listed);
         root.itemsChanged();
         root.pluginService?.requestLauncherUpdate(root.pluginId);
     }

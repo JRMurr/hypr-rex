@@ -21,7 +21,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
 use config::Config;
-use daemon::ipc::{self, NewHost, NewSession, Open, Rename, Request, Side};
+use daemon::ipc::{self, MoveTab, NewHost, NewSession, Open, Rename, Request, Side};
 use listing::ForwardEntry;
 use rex::{Server, control::Block};
 
@@ -73,6 +73,16 @@ enum Command {
     Kill { session: String },
     /// Close a tab by ID and every block in it, ending their programs.
     CloseTab { tab: String },
+    /// Move a tab by ID before another, by default to the end, or to another session.
+    MoveTab {
+        tab: String,
+        /// The tab to put it before.
+        #[arg(long)]
+        before: Option<String>,
+        /// The session to move it to, on the same server; it keeps running and shows there.
+        #[arg(long)]
+        to: Option<String>,
+    },
     /// Rename a session, or a tab by ID; without a label, back to Rex's own.
     Rename {
         target: String,
@@ -158,6 +168,7 @@ async fn run(cli: Cli) -> Result<()> {
         Command::NewTab { session } => Request::NewTab(session),
         Command::Kill { session } => Request::Kill(session),
         Command::CloseTab { tab } => Request::CloseTab(tab),
+        Command::MoveTab { tab, before, to } => Request::MoveTab(MoveTab { tab, before, to }),
         Command::Rename { target, label } => Request::Rename(Rename { target, label }),
         Command::Split { side } => Request::Split(side),
         Command::Close => Request::Close,

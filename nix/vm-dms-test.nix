@@ -141,6 +141,13 @@ pkgs.testers.runNixOSTest {
           click()
           time.sleep(1)
 
+      def item_of(target, id):
+          """Where RowMenu.qml puts the action: what asks first goes last."""
+          actions = json.loads(rextile("actions --json"))
+          own = [a for a in actions if a["target"] == target and a["id"] != "show"]
+          ordered = [a for a in own if not a["confirm"]] + [a for a in own if a["confirm"]]
+          return next(i for i, a in enumerate(ordered) if a["id"] == id)
+
       def open_menu(name):
           corner = click_row(name, QEMU_RIGHT_BUTTON)
           wait_for(lambda: layer_of("rextile:menu"), "the menu")
@@ -351,10 +358,12 @@ pkgs.testers.runNixOSTest {
           wait_for(lambda: popout() is None, "the popout to close")
           point(*AWAY)
 
-          rextile("rename " + sessions()["quiet"][2]["window_id"] + " extra")
+          extra = sessions()["quiet"][2]["window_id"]
+          rextile(f"rename {extra} extra")
+          close = item_of(extra, "close-tab")
           open_popout()
           corner = open_menu("extra")
-          click_item(corner, 1)
+          click_item(corner, close)
           machine.screenshot("confirm")
           assert len(sessions()["quiet"]) == 3, "closed without asking"
           # Cancel.
@@ -363,7 +372,7 @@ pkgs.testers.runNixOSTest {
           assert len(sessions()["quiet"]) == 3, "closed though cancelled"
           reopen_popout()
           corner = open_menu("extra")
-          click_item(corner, 1)
+          click_item(corner, close)
           click_item(corner, 0)
           wait_for(lambda: len(sessions()["quiet"]) == 2, "the tab to close")
 

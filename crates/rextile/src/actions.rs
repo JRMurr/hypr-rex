@@ -29,6 +29,16 @@ pub struct Action {
     pub confirm: Option<String>,
     /// The `rextile` arguments. Typed input, when not empty, goes after them.
     pub command: Vec<String>,
+    /// Whether a list of every action, such as a launcher, offers it. Such a list offers a new
+    /// tab, and what changes a tab, only in the focused session.
+    pub listed: bool,
+}
+
+/// Whether a session is the listing's focused one.
+#[derive(Clone, Copy, PartialEq)]
+enum Focus {
+    In,
+    Out,
 }
 
 /// What to ask for before running it.
@@ -60,9 +70,15 @@ pub fn of(listing: &Listing, ports: &[ListedPort]) -> Vec<Action> {
     });
 
     for session in &listing.sessions {
-        actions.extend(on_session(session));
-        for tab in &session.windows {
-            actions.extend(on_tab(session, tab));
+        let focus = if listing.overview.focused.as_ref() == Some(&session.session_id) {
+            Focus::In
+        } else {
+            Focus::Out
+        };
+        actions.extend(on_session(session, focus));
+        for (index, tab) in session.windows.iter().enumerate() {
+            actions.extend(on_tab(session, tab, focus));
+            actions.extend(moves(listing, session, index, focus));
             // A program on several addresses, such as IPv4's and IPv6's, opens the same.
             let mut own: Vec<&ListedPort> =
                 ports.iter().filter(|p| p.tab_id == tab.window_id).collect();
@@ -124,7 +140,14 @@ impl Action {
             input: Input::None,
             confirm: None,
             command,
+            listed: true,
         }
+    }
+
+    /// Listed only in the focused session.
+    fn scoped(mut self, focus: Focus) -> Self {
+        self.listed = focus == Focus::In;
+        self
     }
 
     /// On `target`, which reads as `subject`.
@@ -176,11 +199,11 @@ fn tab_name(session: &SessionEntry, tab: &TabEntry) -> String {
     format!("{} · {}", tab.name, session_name(session))
 }
 
-fn on_session(session: &SessionEntry) -> [Action; 3] {
+fn on_session(session: &SessionEntry, focus: Focus) -> [Action; 3] {
     let id = &session.session_id;
     let name = session_name(session);
     [
-        Action::new("new-tab", "New tab", "add", args(["new-tab", id])),
+        Action::new("new-tab", "New tab", "add", args(["new-tab", id])).scoped(focus),
         rename(id, &session.label),
         Action {
             confirm: Some(format!("Kill “{}” and end its programs?", session.label)),
@@ -190,18 +213,73 @@ fn on_session(session: &SessionEntry) -> [Action; 3] {
     .map(|action| action.on(id, name.clone()))
 }
 
-fn on_tab(session: &SessionEntry, tab: &TabEntry) -> [Action; 3] {
+fn on_tab(session: &SessionEntry, tab: &TabEntry, focus: Focus) -> [Action; 3] {
     let id = &tab.window_id;
     let name = tab_name(session, tab);
     [
         Action::new("show", "Show", "visibility", args(["show", id])),
-        rename(id, &tab.name),
+        rename(id, &tab.name).scoped(focus),
         Action {
             confirm: Some(format!("Close “{}” and end its programs?", tab.name)),
             ..Action::new("close-tab", "Close tab", "close", args(["close-tab", id]))
-        },
+        }
+        .scoped(focus),
     ]
     .map(|action| action.on(id, name.clone()))
+}
+
+/// Moving the session's tab at `index` beside its neighbours, or to another session on its server.
+fn moves(listing: &Listing, session: &SessionEntry, index: usize, focus: Focus) -> Vec<Action> {
+    let tabs = &session.windows;
+    let tab = &tabs[index];
+    let id = &tab.window_id;
+    let before = |tab: &TabEntry| args(["move-tab", id, "--before", &tab.window_id]);
+    let mut moves = Vec::new();
+
+    if let Some(previous) = index.checked_sub(1).map(|i| &tabs[i]) {
+        moves.push(Action::new(
+            "move-left",
+            "Move left",
+            "arrow_back",
+            before(previous),
+        ));
+    }
+    if index + 1 < tabs.len() {
+        // Before the one after the next; past the last, to the end.
+        let command = tabs.get(index + 2).map_or(args(["move-tab", id]), before);
+        moves.push(Action::new(
+            "move-right",
+            "Move right",
+            "arrow_forward",
+            command,
+        ));
+    }
+
+    let others = listing
+        .sessions
+        .iter()
+        .filter(|other| other.session_id != session.session_id && server(other) == server(session));
+    moves.extend(others.map(|other| Action {
+        detail: Some(format!("to {}", session_name(other))),
+        ..Action::new(
+            "move-to",
+            "Move to session",
+            "drive_file_move",
+            args(["move-tab", id, "--to", &other.session_id]),
+        )
+    }));
+
+    let name = tab_name(session, tab);
+    let on = |action: Action| action.on(id, name.clone()).scoped(focus);
+    moves.into_iter().map(on).collect()
+}
+
+/// The server holding a session, by host label; `None` for the configured one.
+fn server(session: &SessionEntry) -> Option<&str> {
+    match session.relayed {
+        true => None,
+        false => session.host.as_deref(),
+    }
 }
 
 /// Here: the daemon forwards it first when the pane is on another machine.
@@ -273,7 +351,15 @@ mod tests {
             let remote = tc.draw(integers::<u8>().max_value(1)) == 1;
             session(&format!("s{n}"), remote.then_some(ATTIC), tabs.collect())
         });
-        listing(sessions.collect())
+        let mut sessions: Vec<SessionEntry> = sessions.collect();
+
+        // Any tab, or none, shown.
+        let tabs = sessions.iter_mut().flat_map(|s| &mut s.windows);
+        let shown = tc.draw(integers::<usize>().max_value(ids.start));
+        if let Some(tab) = tabs.into_iter().nth(shown) {
+            tab.shown = true;
+        }
+        listing(sessions)
     }
 
     /// The arguments it runs with, given typed input.
@@ -351,6 +437,89 @@ mod tests {
         read.sort();
         read.dedup();
         assert_eq!(read.len(), all);
+    }
+
+    #[hegel::test]
+    fn lists_offer_tab_actions_for_the_focused_session_only(tc: hegel::TestCase) {
+        let listing = draw_listing(&tc);
+        let focused = listing.overview.focused.clone();
+        let tabs: Vec<(&String, &String)> = listing
+            .sessions
+            .iter()
+            .flat_map(|s| s.windows.iter().map(move |t| (&t.window_id, &s.session_id)))
+            .collect();
+
+        for action in of(&listing, &[]) {
+            let target = action.target.as_ref();
+            let on_tab = tabs.iter().find(|(tab, _)| Some(*tab) == target);
+            let session = match on_tab {
+                Some((_, session)) => Some(*session),
+                None => target,
+            };
+            let in_focus = session.is_some() && session == focused.as_ref();
+            let scoped = match action.id.as_str() {
+                "new-tab" | "close-tab" | "move-left" | "move-right" | "move-to" => true,
+                "rename" => on_tab.is_some(),
+                _ => false,
+            };
+            assert_eq!(action.listed, !scoped || in_focus, "{action:?}");
+        }
+    }
+
+    #[test]
+    fn a_tab_moves_beside_its_neighbours() {
+        let tabs = ["window:1", "window:2", "window:3"].map(|id| tab(id, "Shell", vec![]));
+        let actions = of(&listing(vec![session("work", None, tabs.to_vec())]), &[]);
+        let command = |id: &str, tab: &str| {
+            let found = actions
+                .iter()
+                .find(|a| a.id == id && a.target.as_deref() == Some(tab));
+            found.map(|a| a.command.clone())
+        };
+
+        assert_eq!(command("move-left", "window:1"), None);
+        assert_eq!(
+            command("move-right", "window:1"),
+            Some(args(["move-tab", "window:1", "--before", "window:3"]))
+        );
+        assert_eq!(
+            command("move-left", "window:2"),
+            Some(args(["move-tab", "window:2", "--before", "window:1"]))
+        );
+        assert_eq!(
+            command("move-right", "window:2"),
+            Some(args(["move-tab", "window:2"]))
+        );
+        assert_eq!(command("move-right", "window:3"), None);
+    }
+
+    #[test]
+    fn a_tab_moves_to_sessions_on_its_server() {
+        let one = |label, host| {
+            session(
+                label,
+                host,
+                vec![tab(&format!("window:{label}"), "Shell", vec![])],
+            )
+        };
+        let relayed = SessionEntry {
+            relayed: true,
+            ..one("build", Some(ATTIC))
+        };
+        let sessions = vec![one("work", None), relayed, one("ops", Some(ATTIC))];
+        let actions = of(&listing(sessions), &[]);
+
+        let moves: Vec<_> = actions.iter().filter(|a| a.id == "move-to").collect();
+        let to = |tab: &str| {
+            let to = moves.iter().filter(|a| a.target.as_deref() == Some(tab));
+            to.map(|a| a.command.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            to("window:work"),
+            [args(["move-tab", "window:work", "--to", "session:build"])]
+        );
+        assert_eq!(to("window:ops"), Vec::<Vec<String>>::new());
+        assert_eq!(moves[0].detail.as_deref(), Some("to build @ attic"));
     }
 
     #[test]
