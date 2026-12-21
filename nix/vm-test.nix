@@ -712,7 +712,8 @@ pkgs.testers.runNixOSTest {
           block = tabs("mover")[1]["blocks"][0]["block_id"]
           # A pane of its own, typed into while the tab moves: every key arrives.
           KEYS = 150
-          keys = f"printf 'echo moved-'; for i in $(seq {KEYS}); do printf x; sleep 0.01; done; echo; sleep 3"
+          # Then held open: the end of its input would end the shell, and with it the tab.
+          keys = f"printf 'echo moved-'; for i in $(seq {KEYS}); do printf x; sleep 0.01; done; echo; sleep {60 * SLOW}"
           pane = f"stty cols 100 rows 30; exec rextile pane --endpoint ${rexSocket} {session_id('mover')} {block}"
           typing = f"(sleep 2; {keys}) | script -qec {shlex.quote(pane)} /tmp/typed > /dev/null 2>&1 &"
           machine.succeed(f"as-user sh -c {shlex.quote(typing)}")
