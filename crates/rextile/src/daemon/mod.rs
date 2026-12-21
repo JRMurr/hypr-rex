@@ -12,7 +12,7 @@ mod open;
 mod plan;
 mod reader;
 #[cfg(test)]
-mod rig;
+pub mod rig;
 mod serve;
 mod sessions;
 mod state;
@@ -69,6 +69,8 @@ struct Daemon {
     /// Each event as a JSON line, for the clients that follow them.
     events: broadcast::Sender<String>,
     hook: Option<String>,
+    /// The command `rextile menu` picks with.
+    picker: String,
     /// The tab last shown, which a toggle without a target acts on.
     last: Last,
     /// The host of each block closed and not brought back, the newest last.
@@ -78,10 +80,24 @@ struct Daemon {
 }
 
 /// Run against the Rex server at `endpoint`, and the hosts in its `hosts.list`.
-pub async fn run(endpoint: String, launcher: Launcher, hook: Option<String>) -> Result<()> {
+pub async fn run(
+    endpoint: String,
+    launcher: Launcher,
+    hook: Option<String>,
+    picker: String,
+) -> Result<()> {
     let hypr = Hypr::from_env()?;
     let listener = ipc::listen(&ipc::socket()?)?;
-    run_in(hypr, endpoint, launcher, hook, Last::load()?, listener).await
+    run_in(
+        hypr,
+        endpoint,
+        launcher,
+        hook,
+        picker,
+        Last::load()?,
+        listener,
+    )
+    .await
 }
 
 /// Run with what [`run`] finds in the environment.
@@ -90,6 +106,7 @@ async fn run_in(
     endpoint: String,
     launcher: Launcher,
     hook: Option<String>,
+    picker: String,
     last: Last,
     listener: UnixListener,
 ) -> Result<()> {
@@ -111,6 +128,7 @@ async fn run_in(
         told: None,
         events: broadcast::Sender::new(EVENT_BACKLOG),
         hook,
+        picker,
         last,
         closed: Vec::new(),
         pushed: BTreeMap::new(),

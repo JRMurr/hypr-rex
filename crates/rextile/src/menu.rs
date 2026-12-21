@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::io::Write;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -11,6 +12,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::actions::{Action, Input};
+use crate::config::Config;
 use crate::daemon::ipc::{self, Request};
 
 /// The picker reads the prompt from this variable.
@@ -69,6 +71,20 @@ pub trait Pick {
 /// Runs a shell command, such as `rofi -dmenu`, once per pick.
 pub struct Picker {
     pub command: String,
+}
+
+impl Picker {
+    /// The one in `config` when given; otherwise the running daemon's, whose settings may be
+    /// elsewhere, or without a daemon the default settings file's.
+    pub async fn find(config: Option<&Path>) -> Result<Self> {
+        if config.is_none()
+            && let Ok(command) = fetch(&Request::Picker, LIST_TIMEOUT).await
+        {
+            return Ok(Self { command });
+        }
+        let command = Config::load(config)?.menu;
+        Ok(Self { command })
+    }
 }
 
 impl Pick for Picker {
@@ -330,8 +346,10 @@ mod tests {
     use super::*;
     use crate::actions;
     use crate::daemon::ipc::{ListedPort, Listener};
+    use crate::daemon::rig::{PICKER, Rig, one_session};
     use crate::listing::tests::{session, tab};
     use crate::listing::{self, ForwardEntry, HostEntry, SessionEntry};
+    use crate::testing::scratch;
 
     const ATTIC: &str = "attic";
 
@@ -734,5 +752,30 @@ mod tests {
                 assert!(args.starts_with(&action.command), "{args:?} {action:?}");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn picks_with_the_daemons_picker_unless_told_otherwise() {
+        let dir = scratch("menu-picker");
+        let own = dir.join("rextile/config.toml");
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        std::fs::write(&own, "menu = 'fuzzel --dmenu'").unwrap();
+        // SAFETY: nextest runs each test in its own process, and nothing else reads the
+        // environment yet.
+        unsafe { std::env::set_var("XDG_CONFIG_HOME", &dir) };
+        unsafe { std::env::set_var("XDG_RUNTIME_DIR", &dir) };
+        assert_eq!(
+            Picker::find(None).await.unwrap().command,
+            "fuzzel --dmenu",
+            "no daemon"
+        );
+
+        let _rig = Rig::start("menu-daemon", one_session).await;
+        assert_eq!(Picker::find(None).await.unwrap().command, PICKER);
+
+        let given = dir.join("given.toml");
+        std::fs::write(&given, "menu = 'bemenu'").unwrap();
+        let picker = Picker::find(Some(&given)).await.unwrap();
+        assert_eq!(picker.command, "bemenu");
     }
 }

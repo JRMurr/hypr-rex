@@ -38,6 +38,8 @@ rex = "rex"  # forwards ports and copies files for `rex open`
 hook = '~/.local/bin/rextile-hook'
 ```
 
+The daemon reads it when it starts, and `rextile menu` uses the running daemon's `menu`.
+
 ## Other hosts
 
 The daemon also shows the sessions of every host in the server's `hosts.list` (`rex hosts add`),

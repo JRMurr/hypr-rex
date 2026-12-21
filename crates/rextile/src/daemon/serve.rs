@@ -170,6 +170,7 @@ impl Daemon {
             Request::Open(_) | Request::Ports | Request::Actions => {
                 unreachable!("serve does these apart")
             }
+            Request::Picker => Ok(json!(self.picker)),
             Request::Forwards => Ok(json!(self.listed_forwards())),
             Request::AddHost(host) => {
                 let host = json!({"host": {"label": host.label, "endpoints": host.endpoints}});

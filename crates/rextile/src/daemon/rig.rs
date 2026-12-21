@@ -14,6 +14,9 @@ pub const SESSION: &str = "session:00000000-0000-0000-0000-00000000aaaa";
 pub const TAB: &str = "window:00000000-0000-0000-0000-00000000bbbb";
 pub const BLOCK: &str = "block:00000000-0000-0000-0000-00000000cccc";
 
+/// The picker the daemon was started with.
+pub const PICKER: &str = "wofi --dmenu";
+
 pub struct Rig {
     pub daemon: JoinHandle<anyhow::Result<()>>,
     pub hypr: FakeHypr,
@@ -41,7 +44,15 @@ impl Rig {
             spawn_timeout: Duration::from_secs(60),
         };
         let last = Last::read(dir.join("last-tab"));
-        let daemon = tokio::spawn(run_in(hypr, endpoint, launcher, None, last, listener));
+        let daemon = tokio::spawn(run_in(
+            hypr,
+            endpoint,
+            launcher,
+            None,
+            PICKER.into(),
+            last,
+            listener,
+        ));
         Self { daemon, hypr: fake }
     }
 

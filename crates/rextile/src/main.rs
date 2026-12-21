@@ -194,10 +194,7 @@ async fn run(cli: Cli) -> Result<()> {
         Command::AddHost { label, endpoints } => Request::AddHost(NewHost { label, endpoints }),
         Command::RemoveHost { label } => Request::RemoveHost(label),
         Command::Menu => {
-            let config = Config::load(cli.config.as_deref())?;
-            let mut picker = menu::Picker {
-                command: config.menu,
-            };
+            let mut picker = menu::Picker::find(cli.config.as_deref()).await?;
             return menu::run(&mut picker).await;
         }
         Command::Pane {
@@ -222,7 +219,7 @@ async fn run(cli: Cli) -> Result<()> {
                 exe: std::env::current_exe()?,
                 spawn_timeout: Duration::from_secs(config.spawn_timeout_secs),
             };
-            return daemon::run(endpoint, launcher, config.hook).await;
+            return daemon::run(endpoint, launcher, config.hook, config.menu).await;
         }
     };
     ipc::send(&request).await.map(drop)

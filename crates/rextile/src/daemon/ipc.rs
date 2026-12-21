@@ -41,6 +41,8 @@ pub enum Request {
     Ports,
     /// What can be done, and to what.
     Actions,
+    /// The command `rextile menu` picks with.
+    Picker,
     /// The forwards the daemon keeps.
     Forwards,
     /// Stop the forward to this machine's port.

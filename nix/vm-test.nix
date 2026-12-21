@@ -8,7 +8,12 @@
 }:
 let
   base = import ./vm/base.nix { inherit pkgs rex module; };
-  inherit (base) runtimeDir rexSocket;
+  inherit (base)
+    runtimeDir
+    rexSocket
+    menuConfig
+    stubPicker
+    ;
 
   # A second server, as another machine's would be; reached over its socket.
   atticSocket = "unix://${runtimeDir}/attic.sock";
@@ -89,6 +94,7 @@ pkgs.testers.runNixOSTest {
         enable = true;
         settings = {
           server = rexSocket;
+          menu = "${stubPicker}";
           # Room for Ghostty under QEMU without KVM; see SLOW.
           spawn_timeout_secs = 300;
           hook = "line=$(cat); echo \"$REXTILE_EVENT $line\" >> /tmp/hook.log";
@@ -977,7 +983,8 @@ pkgs.testers.runNixOSTest {
       with subtest("without the daemon the menu says offline at once"):
           machine.succeed("as-user systemctl --user stop rextile")
           started = time.monotonic()
-          menu("Rex offline")
+          # The daemon's settings went with it.
+          menu("Rex offline", flags="--config ${menuConfig}")
           elapsed = time.monotonic() - started
           assert elapsed < 5 * SLOW, elapsed
           assert "Rex offline" in machine.succeed("cat /tmp/menu-entries")

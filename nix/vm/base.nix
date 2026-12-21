@@ -63,6 +63,7 @@ in
     runtimeDir
     rexSocket
     menuConfig
+    stubPicker
     atticSocket
     ;
 
@@ -123,11 +124,11 @@ in
     def rextile(args):
         return machine.succeed(f"as-user rextile {args}")
 
-    def menu(*picks):
-        """Runs the menu with a picker that picks each line of `picks` in turn."""
+    def menu(*picks, flags=""):
+        """Runs the menu, whose picker picks each line of `picks` in turn."""
         lines = " ".join(f"'{p}'" for p in picks)
         machine.succeed(f"as-user sh -c \"printf '%s\\n' {lines} > /tmp/picks; : > /tmp/menu-entries\"")
-        rextile("--config ${menuConfig} menu")
+        rextile(f"{flags} menu")
 
     def wait_for(check, what, timeout=10):
         deadline = time.monotonic() + timeout * SLOW

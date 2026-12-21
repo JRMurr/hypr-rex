@@ -19,6 +19,7 @@ pkgs.testers.runNixOSTest {
       enable = true;
       settings = {
         server = base.rexSocket;
+        menu = "${base.stubPicker}";
         spawn_timeout_secs = 300;
       };
     };
