@@ -20,6 +20,8 @@ Rex terminal blocks as Ghostty windows tiled by Hyprland, one special workspace 
 | `rextile move-tab <tab> [--before <tab>] [--to <session>]` | Moves a tab by ID before another, by default to the end, or to another session on its server |
 | `rextile rename <target> [label]` | Renames a session, or a tab by ID; without a label, back to Rex's own |
 | `rextile split [left\|right\|up\|down]` | Opens a shell beside the focused pane, right by default |
+| `rextile back` | Returns the focused pane to its tab, if its window was moved elsewhere, and shows the tab |
+| `rextile undo-close` | Brings back the pane `rextile close` closed last, up to 5 minutes later |
 | `rextile menu` | Picks a session or tab in rofi, or one of `rextile actions` |
 
 ## Config
@@ -139,6 +141,8 @@ local rex = dofile("${rextile}/share/rextile/binds.lua")
 hl.bind("SUPER + RETURN", rex.either(rex.split("right"), hl.dsp.exec_cmd("kitty")))
 hl.bind("SUPER + SHIFT + RETURN", rex.either(rex.split("down"), hl.dsp.exec_cmd("kitty")))
 hl.bind("SUPER + SHIFT + Q", rex.either(rex.close(), hl.dsp.window.close()))
+hl.bind("SUPER + SHIFT + B", rex.back())
+hl.bind("SUPER + SHIFT + Z", rex.undo_close())
 hl.bind("SUPER + R", hl.dsp.exec_cmd("rextile menu"))
 hl.bind("SUPER + grave", hl.dsp.exec_cmd("rextile toggle"))
 
@@ -150,7 +154,9 @@ hl.bind("SUPER + mouse:273", rex.drag_end, { release = true })
 ```
 
 In a Rex tab, `SUPER + RETURN` opens a shell beside the focused pane, `SUPER + SHIFT + Q` closes its
-block, and `SUPER + SHIFT + arrows` and the right-button drag rearrange Rex's splits.
+block, and `SUPER + SHIFT + arrows` and the right-button drag rearrange Rex's splits. The close
+works on a pane moved to another workspace too: use `SUPER + SHIFT + B` to return it to its tab, or
+`SUPER + SHIFT + Z` to bring back a closed one.
 
 ## Development
 

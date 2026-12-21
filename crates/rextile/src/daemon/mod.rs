@@ -69,6 +69,8 @@ struct Daemon {
     hook: Option<String>,
     /// The tab last shown, which a toggle without a target acts on.
     last: Last,
+    /// The host of each block closed and not brought back, the newest last.
+    closed: Vec<String>,
     /// What the Lua layout was last told for each workspace, by Hyprland name.
     pushed: BTreeMap<String, String>,
 }
@@ -100,6 +102,7 @@ pub async fn run(endpoint: String, launcher: Launcher, hook: Option<String>) -> 
         events: broadcast::Sender::new(EVENT_BACKLOG),
         hook,
         last: Last::load()?,
+        closed: Vec::new(),
         pushed: BTreeMap::new(),
     };
     daemon.install().await?;

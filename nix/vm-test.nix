@@ -334,6 +334,48 @@ pkgs.testers.runNixOSTest {
           machine.succeed("pgrep -f '^sleep 4242'")
           assert first in tab("work")["blocks"], tab("work")
 
+      def workspace_of(block):
+          clients = json.loads(machine.succeed("as-user hyprctl clients -j"))
+          return next((c["workspace"]["name"] for c in clients if c["class"] == block_class(block)), None)
+
+      with subtest("back returns a pane moved to a plain workspace to its tab, shown"):
+          rextile("show work")
+          home = "special:" + tab("work")["workspace"]
+          wait_for(lambda: workspace_of(first) == home, "the pane at home")
+          dispatch(f'hl.dsp.window.move({{ workspace = "3", window = "class:{block_class(first)}" }})')
+          wait_for(lambda: workspace_of(first) == "3", "the pane to stray")
+          focus(first)
+          rextile("back")
+          wait_for(lambda: workspace_of(first) == home, "the pane to come back")
+          assert shown_special() == home, shown_special()
+          machine.succeed("pgrep -f '^sleep 4242'")
+
+      with subtest("undo-close brings back a closed pane, its program still running"):
+          before = tab("work")["blocks"]
+          focus(first)
+          rextile("close")
+          wait_for(lambda: workspace_of(first) is None, "the window to close")
+          assert first not in tab("work")["blocks"], tab("work")
+          machine.succeed("pgrep -f '^sleep 4242'")
+
+          rextile("undo-close")
+          wait_for(lambda: workspace_of(first) == home, "the window to come back")
+          assert tab("work")["blocks"] == before, tab("work")
+          assert shown_special() == home, shown_special()
+          machine.succeed("pgrep -f '^sleep 4242'")
+
+      with subtest("undo-close brings back a tab closed with its only pane"):
+          rextile("new lone")
+          lone = tab("lone")
+          wait_for(lambda: workspace_of(lone["blocks"][0]) is not None, "the lone pane")
+          focus(lone["blocks"][0])
+          rextile("close")
+          wait_for(lambda: workspace_of(lone["blocks"][0]) is None, "the lone window to close")
+          rextile("undo-close")
+          wait_for(lambda: workspace_of(lone["blocks"][0]) == "special:" + lone["workspace"], "the lone tab")
+          rextile("kill lone")
+          wait_for(lambda: workspace_of(lone["blocks"][0]) is None, "the lone session to go")
+
       with subtest("killing the session leaves no windows"):
           rex("kill work")
           wait_panes(0)

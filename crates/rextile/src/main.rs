@@ -94,8 +94,13 @@ enum Command {
         #[arg(value_enum, default_value_t)]
         side: Side,
     },
-    /// Close the focused pane's block, ending its program.
+    /// Return the focused pane to its tab, from wherever its window was moved, and show the tab.
+    Back,
+    /// Close the focused pane's block. Its program ends 5 minutes later, unless `undo-close`
+    /// brings it back.
     Close,
+    /// Bring back the pane that `close` closed last.
+    UndoClose,
     /// List the ports panes' programs listen on.
     Ports {
         #[arg(long)]
@@ -171,7 +176,9 @@ async fn run(cli: Cli) -> Result<()> {
         Command::MoveTab { tab, before, to } => Request::MoveTab(MoveTab { tab, before, to }),
         Command::Rename { target, label } => Request::Rename(Rename { target, label }),
         Command::Split { side } => Request::Split(side),
+        Command::Back => Request::Back,
         Command::Close => Request::Close,
+        Command::UndoClose => Request::UndoClose,
         Command::Ports { json } => return print_ports(ipc::send(&Request::Ports).await?, json),
         Command::Open { block, url } => Request::Open(Open {
             block,

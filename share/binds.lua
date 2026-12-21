@@ -29,7 +29,17 @@ function M.split(side)
     return hl.dsp.exec_cmd(M.bin .. " split " .. side)
 end
 
--- Close the focused pane's block, ending its program.
+-- Return the focused pane to its tab, and show the tab.
+function M.back()
+    return hl.dsp.exec_cmd(M.bin .. " back")
+end
+
+-- Bring back the pane closed last.
+function M.undo_close()
+    return hl.dsp.exec_cmd(M.bin .. " undo-close")
+end
+
+-- Close the focused pane's block. Its program ends 5 minutes later, unless brought back.
 function M.close()
     return hl.dsp.exec_cmd(M.bin .. " close")
 end

@@ -19,6 +19,9 @@ use crate::model::{Direction, LOCAL, Session, Window, class_block, workspace};
 const SHELL_FLAVOR: &str = "com.superlogical.terminal.shell";
 /// How long a CLI client may take to send its request.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long a closed block can be brought back; its program runs on meanwhile. Rex allows 10
+/// minutes at most.
+const UNDOABLE: Duration = Duration::from_secs(5 * 60);
 
 /// What a show request does to a tab.
 #[derive(Clone, Copy)]
@@ -146,7 +149,9 @@ impl Daemon {
             Request::MoveTab(moving) => self.move_tab(moving).await,
             Request::Rename(rename) => self.rename(rename).await,
             Request::Split(side) => self.split(side).await,
+            Request::Back => self.back().await,
             Request::Close => self.close().await,
+            Request::UndoClose => self.undo_close().await,
             Request::Open(_) => unreachable!("serve opens it apart"),
             Request::Ports => Ok(json!(self.ports().await)),
             Request::Actions => {
@@ -371,20 +376,73 @@ impl Daemon {
         Ok(split)
     }
 
-    /// Close the focused window's block, ending its program.
+    /// Move the focused window to its block's tab, and show the tab.
+    async fn back(&mut self) -> Result<Value> {
+        let (session, block) = self.focused_block().await?;
+        let tab = self.sessions[&session]
+            .windows
+            .iter()
+            .find(|w| w.blocks.contains(&block))
+            .with_context(|| format!("no tab holds {block}"))?;
+        let home = workspace(&session, &tab.id);
+        let address = self
+            .windows
+            .iter()
+            .find(|w| class_block(&w.class).as_ref() == Some(&block))
+            .with_context(|| format!("no window shows {block}"))?
+            .address
+            .clone();
+
+        self.hypr
+            .dispatch(&hypr::move_silent(&address, &home))
+            .await?;
+        self.apply(home, Visibility::Shown).await
+    }
+
+    /// Close the focused window's block. Rex holds it a while, for `undo_close`.
     async fn close(&mut self) -> Result<Value> {
         let (session, block) = self.focused_block().await?;
-        let closed: Value = self
-            .rex_for(&session)?
+        let host = self.host_of(&session);
+        let rex = self.rex(&host)?;
+        // Rex holds a closed block only for a client in its session, and until that leaves.
+        rex.call::<Value>("session.attach", json!({"session_id": session}))
+            .await?;
+        let closed: Value = rex
             .call(
                 "block.close",
-                json!({"session_id": session, "block_id": block}),
+                json!({
+                    "session_id": session,
+                    "block_id": block,
+                    "undoable_for_secs": UNDOABLE.as_secs(),
+                }),
             )
             .await?;
+        self.closed.push(host.clone());
+
         // As for a split: Rex's event for this revision would be skipped.
-        self.refresh(&self.host_of(&session), &session).await?;
+        self.refresh(&host, &session).await?;
         self.sync().await?;
         Ok(closed)
+    }
+
+    /// Bring back the block closed last, and show its tab.
+    async fn undo_close(&mut self) -> Result<Value> {
+        #[derive(serde::Deserialize)]
+        struct Reopened {
+            session_id: String,
+            window_id: String,
+        }
+
+        let host = self.closed.pop().context("nothing closed to bring back")?;
+        let reopened: Reopened = self
+            .rex(&host)?
+            .call("client.undo_close", json!({}))
+            .await
+            .context("the closed pane is gone")?;
+
+        self.refresh(&host, &reopened.session_id).await?;
+        let home = workspace(&reopened.session_id, &reopened.window_id);
+        self.apply(home, Visibility::Shown).await
     }
 
     /// The focused window's block, and the session holding it.

@@ -51,8 +51,12 @@ pub enum Request {
     RemoveHost(String),
     /// A new shell beside the focused window's block, focused.
     Split(Side),
+    /// The focused window to its block's tab, shown.
+    Back,
     /// Close the focused window's block.
     Close,
+    /// Bring back the block closed last.
+    UndoClose,
 }
 
 /// A session to create.
