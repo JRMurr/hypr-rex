@@ -78,6 +78,7 @@ mod tests {
 
     use futures_util::{SinkExt, StreamExt};
     use serde_json::json;
+    use tokio::io::{AsyncRead, AsyncWrite};
     use tokio::net::{UnixListener, UnixStream};
     use tokio::time::timeout;
     use tokio_tungstenite::WebSocketStream;
@@ -98,8 +99,9 @@ mod tests {
         dir.join("rex.sock")
     }
 
-    async fn upgrade(listener: &UnixListener) -> WebSocketStream<UnixStream> {
-        let (stream, _) = listener.accept().await.unwrap();
+    async fn accept<S: AsyncRead + AsyncWrite + Unpin>(
+        stream: S,
+    ) -> Result<WebSocketStream<S>, tokio_tungstenite::tungstenite::Error> {
         let echo_protocol = |request: &Request, mut response: Response| {
             let protocol = request.headers()[SEC_WEBSOCKET_PROTOCOL].clone();
             response
@@ -107,9 +109,12 @@ mod tests {
                 .insert(SEC_WEBSOCKET_PROTOCOL, protocol);
             Ok(response)
         };
-        tokio_tungstenite::accept_hdr_async(stream, echo_protocol)
-            .await
-            .unwrap()
+        tokio_tungstenite::accept_hdr_async(stream, echo_protocol).await
+    }
+
+    async fn upgrade(listener: &UnixListener) -> WebSocketStream<UnixStream> {
+        let (stream, _) = listener.accept().await.unwrap();
+        accept(stream).await.unwrap()
     }
 
     /// A Rex server that welcomes one client, sends it `event`, then hangs up.
@@ -238,6 +243,32 @@ mod tests {
     #[tokio::test]
     async fn passes_over_an_endpoint_that_refuses_the_upgrade() {
         passes_over(Dead::RefusesUpgrade).await;
+    }
+
+    /// A bare address of a server without TLS, over IPv4 and IPv6.
+    #[tokio::test]
+    async fn reaches_a_plain_server_at_a_bare_address() {
+        for address in ["127.0.0.1:0", "[::1]:0"] {
+            let listener = tokio::net::TcpListener::bind(address).await.unwrap();
+            let bare = listener.local_addr().unwrap().to_string();
+            tokio::spawn(async move {
+                // What isn't a WebSocket request, as TLS's hello isn't, is hung up on.
+                loop {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let Ok(mut websocket) = accept(stream).await else {
+                        continue;
+                    };
+                    websocket.next().await.unwrap().unwrap();
+                    let welcome = json!({"type": "welcome"}).to_string();
+                    websocket.send(Message::text(welcome)).await.unwrap();
+                    tokio::spawn(async move { while websocket.next().await.is_some() {} });
+                }
+            });
+
+            let mut signals = link(Server::parse(&bare));
+            let up = next_change(&mut signals).await;
+            assert!(matches!(up, Signal::Up(_)), "{bare}");
+        }
     }
 
     #[tokio::test]

@@ -2,12 +2,13 @@
 //! tailnet one, or plain TCP for an address that asks for it.
 
 use std::io;
+use std::net::Ipv6Addr;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context as _, Result, ensure};
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpStream, UnixStream};
@@ -28,6 +29,15 @@ pub enum Tls {
     Off,
 }
 
+impl Tls {
+    fn usual_port(self) -> u16 {
+        match self {
+            Tls::On => HTTPS_PORT,
+            Tls::Off => HTTP_PORT,
+        }
+    }
+}
+
 /// One address of a Rex server, in a form `rex -S` takes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Endpoint {
@@ -36,49 +46,40 @@ pub enum Endpoint {
 }
 
 impl Endpoint {
-    /// `unix:///path` or a path for a socket; `https://`, `wss://` or a bare `host[:port]` for
-    /// TLS, as a tailnet address is served; `http://` or `ws://` for plain TCP.
-    pub fn parse(text: &str) -> Result<Self> {
+    /// `unix:///path` or a path for a socket; `https://` or `wss://` for TLS; `http://` or
+    /// `ws://` for plain TCP. A bare `host[:port]` gives two to try in order, as `rex` does: TLS,
+    /// as a tailnet address is served, then plain.
+    pub fn parse(text: &str) -> Result<Vec<Self>> {
         if let Some(path) = text.strip_prefix(UNIX_SCHEME) {
-            return Ok(Self::Unix(path.into()));
+            return Ok(vec![Self::Unix(path.into())]);
         }
         if text.starts_with('/') || text.starts_with('.') {
-            return Ok(Self::Unix(text.into()));
+            return Ok(vec![Self::Unix(text.into())]);
         }
 
-        let (rest, tls, default_port) = if let Some(rest) = strip_any(text, &TLS_SCHEMES) {
-            (rest, Tls::On, HTTPS_PORT)
+        let (rest, tried): (_, &[Tls]) = if let Some(rest) = strip_any(text, &TLS_SCHEMES) {
+            (rest, &[Tls::On])
         } else if let Some(rest) = strip_any(text, &PLAIN_SCHEMES) {
-            (rest, Tls::Off, HTTP_PORT)
+            (rest, &[Tls::Off])
         } else {
-            (text, Tls::On, HTTPS_PORT)
+            (text, &[Tls::On, Tls::Off])
         };
-
-        let authority = rest.trim_end_matches('/');
-        let (host, port) = match authority.rsplit_once(':') {
-            Some((host, port)) => {
-                let port = port
-                    .parse()
-                    .map_err(|_| anyhow!("bad port in endpoint {text}"))?;
-                (host, port)
-            }
-            None => (authority, default_port),
-        };
-        if host.is_empty() || host.contains('/') {
-            return Err(anyhow!("bad endpoint {text}"));
-        }
-        Ok(Self::Tcp {
+        let (host, port) = authority(rest.trim_end_matches('/'))
+            .with_context(|| format!("bad endpoint {text}"))?;
+        let endpoint = |tls: &Tls| Self::Tcp {
             host: host.to_string(),
-            port,
-            tls,
-        })
+            port: port.unwrap_or(tls.usual_port()),
+            tls: *tls,
+        };
+        Ok(tried.iter().map(endpoint).collect())
     }
 
-    /// The host name requests name.
-    pub fn host(&self) -> &str {
+    /// The host requests name, with its port when that isn't the scheme's own.
+    pub fn authority(&self) -> String {
         match self {
-            Self::Unix(_) => SOCKET_HOST,
-            Self::Tcp { host, .. } => host,
+            Self::Unix(_) => SOCKET_HOST.into(),
+            Self::Tcp { host, port, tls } if *port == tls.usual_port() => bracketed(host),
+            Self::Tcp { host, port, .. } => format!("{}:{port}", bracketed(host)),
         }
     }
 
@@ -111,17 +112,43 @@ impl std::fmt::Display for Endpoint {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
             Self::Unix(path) => write!(f, "{UNIX_SCHEME}{}", path.display()),
-            Self::Tcp {
-                host,
-                port,
-                tls: Tls::On,
-            } => write!(f, "https://{host}:{port}"),
-            Self::Tcp {
-                host,
-                port,
-                tls: Tls::Off,
-            } => write!(f, "http://{host}:{port}"),
+            Self::Tcp { host, port, tls } => {
+                let scheme = match tls {
+                    Tls::On => "https",
+                    Tls::Off => "http",
+                };
+                write!(f, "{scheme}://{}:{port}", bracketed(host))
+            }
         }
+    }
+}
+
+/// Splits `host[:port]`, where an IPv6 address stands in brackets; gives it without them.
+fn authority(text: &str) -> Result<(&str, Option<u16>)> {
+    let (host, rest) = match text.strip_prefix('[') {
+        Some(inner) => {
+            let (host, rest) = inner.split_once(']').context("no closing bracket")?;
+            host.parse::<Ipv6Addr>()?;
+            (host, rest)
+        }
+        None => text.split_at(text.find(':').unwrap_or(text.len())),
+    };
+    ensure!(!host.is_empty() && !host.contains('/'), "no host");
+
+    if rest.is_empty() {
+        return Ok((host, None));
+    }
+    let port = rest.strip_prefix(':').context("no port after the host")?;
+    let port = port.parse().with_context(|| format!("bad port {port}"))?;
+    Ok((host, Some(port)))
+}
+
+/// A host as URLs write it: an IPv6 address in brackets.
+fn bracketed(host: &str) -> String {
+    if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host.into()
     }
 }
 
@@ -231,26 +258,61 @@ mod tests {
                 Endpoint::Unix("/run/rex/server.sock".into()),
             ),
             (
-                "studio.tail1234.ts.net",
-                tcp("studio.tail1234.ts.net", 443, Tls::On),
-            ),
-            (
                 "https://rex.tail1234.ts.net/",
                 tcp("rex.tail1234.ts.net", 443, Tls::On),
             ),
             ("wss://studio.lan:8443", tcp("studio.lan", 8443, Tls::On)),
-            ("studio.lan:8443", tcp("studio.lan", 8443, Tls::On)),
             ("http://127.0.0.1:8080", tcp("127.0.0.1", 8080, Tls::Off)),
             ("ws://studio.lan", tcp("studio.lan", 80, Tls::Off)),
+            ("http://[::1]:8080", tcp("::1", 8080, Tls::Off)),
+            ("https://[fd7a::1]", tcp("fd7a::1", 443, Tls::On)),
         ];
         for (text, endpoint) in cases {
-            assert_eq!(Endpoint::parse(text).unwrap(), endpoint, "{text}");
+            assert_eq!(Endpoint::parse(text).unwrap(), [endpoint], "{text}");
+        }
+    }
+
+    /// As `rex -S` tries one: TLS, then plain.
+    #[test]
+    fn a_bare_address_is_tried_both_ways() {
+        for (text, host, tls_port, plain_port) in [
+            ("studio.tail1234.ts.net", "studio.tail1234.ts.net", 443, 80),
+            ("studio.lan:8443", "studio.lan", 8443, 8443),
+            ("[::1]:8080", "::1", 8080, 8080),
+            ("[::1]", "::1", 443, 80),
+        ] {
+            let both = [
+                tcp(host, tls_port, Tls::On),
+                tcp(host, plain_port, Tls::Off),
+            ];
+            assert_eq!(Endpoint::parse(text).unwrap(), both, "{text}");
+        }
+    }
+
+    #[test]
+    fn requests_name_the_host_and_any_unusual_port() {
+        for (endpoint, authority) in [
+            (tcp("studio.lan", 443, Tls::On), "studio.lan"),
+            (tcp("studio.lan", 443, Tls::Off), "studio.lan:443"),
+            (tcp("::1", 80, Tls::Off), "[::1]"),
+            (tcp("::1", 8080, Tls::Off), "[::1]:8080"),
+        ] {
+            assert_eq!(endpoint.authority(), authority);
         }
     }
 
     #[test]
     fn refuses_what_is_no_address() {
-        for text in ["", "https://", "studio:port", "https://studio/api"] {
+        for text in [
+            "",
+            "https://",
+            "studio:port",
+            "https://studio/api",
+            "::1",
+            "[::1",
+            "[]:80",
+            "[::1]80",
+        ] {
             assert!(Endpoint::parse(text).is_err(), "{text}");
         }
     }
@@ -263,7 +325,12 @@ mod tests {
             .min_size(1)
             .max_size(12);
         let labels: Vec<String> = tc.draw(gs::vecs(label).min_size(1).max_size(4));
-        let host = labels.join(".");
+        let address = std::net::Ipv6Addr::from(tc.draw(gs::integers::<u128>()));
+        let host = if tc.draw(gs::booleans()) {
+            labels.join(".")
+        } else {
+            address.to_string()
+        };
         let port = tc.draw(gs::integers::<u16>());
         let tls = if tc.draw(gs::booleans()) {
             Tls::On
@@ -272,6 +339,6 @@ mod tests {
         };
         let endpoint = tcp(&host, port, tls);
 
-        assert_eq!(Endpoint::parse(&endpoint.to_string()).unwrap(), endpoint);
+        assert_eq!(Endpoint::parse(&endpoint.to_string()).unwrap(), [endpoint]);
     }
 }

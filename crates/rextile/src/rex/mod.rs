@@ -8,7 +8,7 @@ pub mod link;
 pub mod transport;
 pub mod wire;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail, ensure};
 use tokio_tungstenite::{
     WebSocketStream,
     tungstenite::{
@@ -72,12 +72,14 @@ impl Server {
 
     /// Reached at any of `endpoints`, as `hosts.list` gives them, in the order to try them.
     pub fn any<'a>(endpoints: impl IntoIterator<Item = &'a str>) -> Self {
-        Self(
-            endpoints
-                .into_iter()
-                .map(|e| Endpoint::parse(e).map_err(|err| format!("{err:#}")))
-                .collect(),
-        )
+        let mut parsed = Vec::new();
+        for endpoint in endpoints {
+            match Endpoint::parse(endpoint) {
+                Ok(tried) => parsed.extend(tried.into_iter().map(Ok)),
+                Err(err) => parsed.push(Err(format!("{err:#}"))),
+            }
+        }
+        Self(parsed)
     }
 
     /// Open a WebSocket at `path` speaking `protocol` and `greet` over it, at the first endpoint
@@ -91,23 +93,27 @@ impl Server {
     where
         F: Future<Output = Result<T>>,
     {
-        let mut failed = anyhow::anyhow!("no endpoints");
+        let mut failures = Vec::new();
         for endpoint in &self.0 {
             let endpoint = match endpoint {
                 Ok(endpoint) => endpoint,
                 Err(err) => {
-                    failed = anyhow::anyhow!("{err}");
+                    failures.push(err.clone());
                     continue;
                 }
             };
             let attempt = async { greet(open(endpoint, path, protocol).await?).await };
-            failed = match tokio::time::timeout(ATTEMPT, attempt).await {
+            match tokio::time::timeout(ATTEMPT, attempt).await {
                 Ok(Ok(reached)) => return Ok(reached),
-                Ok(Err(err)) => err,
-                Err(_) => anyhow::anyhow!("{endpoint} didn't answer in {}s", ATTEMPT.as_secs()),
-            };
+                Ok(Err(err)) => failures.push(format!("{err:#}")),
+                Err(_) => failures.push(format!(
+                    "{endpoint} didn't answer in {}s",
+                    ATTEMPT.as_secs()
+                )),
+            }
         }
-        Err(failed)
+        ensure!(!failures.is_empty(), "no endpoints");
+        bail!("{}", failures.join("; "))
     }
 }
 
@@ -116,7 +122,7 @@ async fn open(endpoint: &Endpoint, path: &str, protocol: &'static str) -> Result
         .connect()
         .await
         .with_context(|| format!("connecting to {endpoint}"))?;
-    let mut request = format!("ws://{}{path}", endpoint.host()).into_client_request()?;
+    let mut request = format!("ws://{}{path}", endpoint.authority()).into_client_request()?;
     request
         .headers_mut()
         .insert(SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(protocol));
