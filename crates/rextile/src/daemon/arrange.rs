@@ -1,9 +1,10 @@
 //! Moves made in the window manager, applied to Rex: it then sends the new tree.
 
+use anyhow::Result;
 use serde_json::{Value, json};
 
 use super::Daemon;
-use crate::model::{Direction, Half, Intent};
+use crate::model::{Direction, Half, Intent, workspace};
 
 pub(super) const BEFORE: &str = "before";
 pub(super) const AFTER: &str = "after";
@@ -47,19 +48,24 @@ fn request(intent: &Intent, session: &str) -> (&'static str, Value) {
 }
 
 impl Daemon {
-    /// Make a change from the window manager in Rex, which then sends the new tree.
+    /// Make a change from the window manager in Rex, which then sends the new tree. If Rex
+    /// doesn't take it, undo it: the windows were moved at once.
     pub(super) async fn relay(&mut self, intent: Intent) {
         let block = intent.blocks()[0];
-        let Some((session, _)) = self.sessions.holding(block) else {
+        let Some((session, tab)) = self.sessions.holding(block) else {
             return;
         };
         let (method, args) = request(&intent, &session.id);
-        let Ok(control) = self.rex(&session.host) else {
+        let tab = workspace(&session.id, &tab.id);
+
+        let relayed: Result<Value> =
+            async { self.rex(&session.host)?.call(method, args).await }.await;
+        let Err(err) = relayed else {
             return;
         };
-        if let Err(err) = control.call::<Value>(method, args).await {
-            eprintln!("rextile: {method}: {err:#}");
-        }
+        eprintln!("rextile: {method}: {err:#}");
+        self.pushed.remove(&tab);
+        self.push().await;
     }
 }
 

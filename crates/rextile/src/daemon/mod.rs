@@ -496,7 +496,7 @@ mod tests {
     use super::ipc::{MoveTab, NewSession, Rename, open};
     use super::ipc::{Request, send};
     use super::rig::{BLOCK, Rig, SESSION, TAB, one_session};
-    use crate::model::TERMINAL_CREATOR;
+    use crate::model::{TERMINAL_CREATOR, block_class};
     use crate::testing::{Answer, PATIENCE, eventually, fake_rex, scratch, view};
     use serde_json::{Value, json};
     use std::sync::Arc;
@@ -666,9 +666,39 @@ mod tests {
             send(&Request::Show(TAB.into())).await.unwrap();
 
             send(change).await.unwrap();
-            let asked = rig.asked.lock().unwrap().join("\n");
+            let asked = rig.hypr.asked.lock().unwrap().join("\n");
             assert!(asked.contains(BLOCK), "{asked}");
             assert!(asked.contains(ADDED), "after {change:?}: {asked}");
+            rig.daemon.abort();
+        }
+    }
+
+    /// The layout takes up a drag at once. If Rex never hears of it, Rex's tree goes back in.
+    #[tokio::test]
+    async fn a_resize_rex_misses_is_undone() {
+        const OTHER: &str = "block:00000000-0000-0000-0000-00000000dddd";
+        for name in ["refused", "away"] {
+            let rig = Rig::start(
+                &format!("missed-{name}"),
+                move |method, payload| match method {
+                    "session.view" => Answer::Ok(view(SESSION, TAB, &[BLOCK, OTHER])),
+                    "session.resize_pane" if name == "refused" => Answer::Refuse("internal"),
+                    "session.resize_pane" => Answer::HangUp,
+                    _ => one_session(method, payload),
+                },
+            )
+            .await;
+            rig.until(|listing| listing.contains(OTHER)).await;
+
+            let given = || {
+                let asked = rig.hypr.asked.lock().unwrap();
+                asked.iter().filter(|a| a.contains("ratio = 0.5")).count()
+            };
+            assert_eq!(given(), 1, "{name}");
+            let (before, after) = (block_class(BLOCK), block_class(OTHER));
+            let resize = format!("custom>>rextile>>resize horizontal {before} {after} 0.7");
+            rig.hypr.events.send(resize).unwrap();
+            eventually("Rex's tree to go back in", || given() == 2).await;
             rig.daemon.abort();
         }
     }

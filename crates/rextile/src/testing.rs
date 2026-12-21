@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixListener;
+use tokio::sync::broadcast;
 
 use crate::hypr::Hypr;
 use crate::model::TERMINAL_CREATOR;
@@ -15,6 +16,7 @@ pub use rex::{Answer, PATIENCE, fake_rex, scratch};
 
 /// Longer than any request Hyprland's command socket is sent.
 const COMMAND_MAX: usize = 1 << 16;
+const EVENTS_MAX: usize = 16;
 
 /// A `session.view` result: one tab holding `blocks`, side by side.
 pub fn view(session: &str, window: &str, blocks: &[&str]) -> Value {
@@ -44,17 +46,22 @@ pub fn view(session: &str, window: &str, blocks: &[&str]) -> Value {
     })
 }
 
-/// What a Hyprland stand-in was sent, oldest first.
-pub type Commands = Arc<Mutex<Vec<String>>>;
+/// A Hyprland stand-in's test side.
+pub struct FakeHypr {
+    /// The commands it was sent, oldest first.
+    pub asked: Arc<Mutex<Vec<String>>>,
+    /// Sends an event's line to who listens.
+    pub events: broadcast::Sender<String>,
+}
 
 /// Start a Hyprland stand-in in `dir`: it has no windows or monitors, answers every other
-/// command `ok`, and sends no events. Also gives the commands it was sent.
-pub fn fake_hypr(dir: &Path) -> (Hypr, Commands) {
+/// command `ok`, and sends the events the test tells it to.
+pub fn fake_hypr(dir: &Path) -> (Hypr, FakeHypr) {
     let dir = dir.join("hypr");
     std::fs::create_dir_all(&dir).unwrap();
 
-    let sent = Commands::default();
-    let log = sent.clone();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = asked.clone();
     let commands = UnixListener::bind(dir.join(".socket.sock")).unwrap();
     tokio::spawn(async move {
         while let Ok((mut stream, _)) = commands.accept().await {
@@ -75,14 +82,23 @@ pub fn fake_hypr(dir: &Path) -> (Hypr, Commands) {
         }
     });
 
-    let events = UnixListener::bind(dir.join(".socket2.sock")).unwrap();
+    let listeners = UnixListener::bind(dir.join(".socket2.sock")).unwrap();
+    let (events, _) = broadcast::channel::<String>(EVENTS_MAX);
+    let sender = events.clone();
     tokio::spawn(async move {
-        let mut held = Vec::new();
-        while let Ok((stream, _)) = events.accept().await {
-            held.push(stream);
+        while let Ok((mut stream, _)) = listeners.accept().await {
+            let mut events = sender.subscribe();
+            tokio::spawn(async move {
+                while let Ok(line) = events.recv().await {
+                    let line = line + "\n";
+                    if stream.write_all(line.as_bytes()).await.is_err() {
+                        return;
+                    }
+                }
+            });
         }
     });
-    (Hypr::at(dir), sent)
+    (Hypr::at(dir), FakeHypr { asked, events })
 }
 
 /// Wait until `check` holds, or fail after [`PATIENCE`].
