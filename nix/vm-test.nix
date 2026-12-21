@@ -476,6 +476,19 @@ pkgs.testers.runNixOSTest {
           rextile("toggle mirrored")
           assert monitors() == {first_monitor: ("", False), "side": (mirrored, True)}, monitors()
 
+      with subtest("windows follow a change in Rex on an unfocused monitor"):
+          focus_monitor(first_monitor)
+          rextile("hide mirrored")
+          rextile("show mirrored")
+          focus_monitor("side")
+          placed = geometry()
+          rex_call("session.swap_blocks", {
+              "session_id": session_id("mirrored"), "block_id": left, "other_block_id": top_right,
+          })
+          wait_for(lambda: geometry()[left] == placed[top_right], "the swapped window")
+          assert geometry()[top_right] == placed[left], (placed, geometry())
+          assert monitors()["side"] == ("", True), monitors()
+
           rextile("hide mirrored")
           machine.succeed("as-user hyprctl output remove side")
           wait_for(lambda: len(monitors()) == 1, "the second monitor to go")

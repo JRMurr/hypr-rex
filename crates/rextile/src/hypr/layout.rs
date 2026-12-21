@@ -124,6 +124,12 @@ mod tests {
             end,
             get_active_window = function() return fake.active end,
             get_active_special_workspace = function() return fake.shown end,
+            get_monitors = function()
+                return {
+                    { name = "main", active_special_workspace = fake.shown },
+                    { name = "side", active_special_workspace = fake.beside },
+                }
+            end,
             get_cursor_pos = function() return fake.cursor end,
             timer = function(callback, opts)
                 assert(opts.type == "repeat", "a drag follows the cursor until released")
@@ -436,6 +442,22 @@ mod tests {
 
     /// Hyprland switches a workspace's layout after the call that sets its rule, so a refresh in
     /// that call would reach the old layout, which refuses it.
+    /// A refresh message reaches the focused monitor only; a rule lays out all of them.
+    #[test]
+    fn a_tab_shown_on_another_monitor_is_laid_out_again() {
+        let hypr = Hyprland::new();
+        hypr.set(&mirrored());
+        hypr.run(&format!(
+            "fake.beside = {{ name = {} }}",
+            lua_string(WORKSPACE)
+        ));
+
+        hypr.set(&mirrored());
+
+        assert_eq!(hypr.rules(), 2);
+        assert!(hypr.messages().is_empty(), "{:?}", hypr.messages());
+    }
+
     #[test]
     fn a_newly_ruled_tab_is_not_refreshed() {
         let hypr = Hyprland::new();

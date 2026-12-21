@@ -323,18 +323,36 @@ function rextile.drag_end()
     if drag.split.ratio ~= drag.from then report_ratio(drag.split) end
 end
 
+-- Use this layout on `workspace`. Also lays out every monitor, after this call.
+local function rule(workspace)
+    hl.workspace_rule({ workspace = workspace, layout = "lua:" .. LAYOUT })
+end
+
+local function on_a_monitor(workspace)
+    for _, monitor in ipairs(hl.get_monitors()) do
+        local shown = monitor.active_special_workspace
+        if shown and shown.name == workspace then return true end
+    end
+    return false
+end
+
 -- Give `workspace` its tree, or forget it with nil.
 function rextile.set(workspace, tree)
     rextile.trees[workspace] = tree
     if tree and not rextile.ruled[workspace] then
-        -- Switching to this layout lays the workspace out; it happens after this call, so a
-        -- refresh now would reach the old layout.
-        hl.workspace_rule({ workspace = workspace, layout = "lua:" .. LAYOUT })
+        -- A refresh now would reach the old layout.
+        rule(workspace)
         rextile.ruled[workspace] = true
         return
     end
+
     local shown = hl.get_active_special_workspace()
-    if shown and shown.name == workspace then hl.dispatch(hl.dsp.layout(REFRESH)) end
+    if shown and shown.name == workspace then
+        hl.dispatch(hl.dsp.layout(REFRESH))
+    elseif tree and on_a_monitor(workspace) then
+        -- Layout messages reach the focused monitor only.
+        rule(workspace)
+    end
 end
 
 -- Registered once per Lua state; loading again replaces the functions it calls.
