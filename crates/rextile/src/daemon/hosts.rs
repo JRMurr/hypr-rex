@@ -1,12 +1,14 @@
 //! The Rex servers the daemon follows: the configured one, and each host in its `hosts.list`.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use serde::Deserialize;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use super::reader::{self, News, Told};
+use crate::config::Programs;
 use crate::model::LOCAL;
 use crate::rex::Server;
 use crate::rex::control::Control;
@@ -41,6 +43,8 @@ impl Drop for Host {
 /// Starts each host's link and reader, and merges their news.
 pub struct Hosts {
     pub hosts: BTreeMap<String, Host>,
+    /// The user's programs, which decide what blocks can be shown.
+    pub programs: Arc<Programs>,
     told: Told,
 }
 
@@ -64,10 +68,11 @@ pub struct Changes {
 
 impl Hosts {
     /// Following the configured server at `endpoint`.
-    pub fn new(endpoint: String) -> (Self, HostNews) {
+    pub fn new(endpoint: String, programs: Arc<Programs>) -> (Self, HostNews) {
         let (told, receiver) = mpsc::unbounded_channel();
         let mut hosts = Self {
             hosts: BTreeMap::new(),
+            programs,
             told,
         };
         hosts.follow(LOCAL.into(), None, vec![endpoint]);
@@ -77,7 +82,12 @@ impl Hosts {
     /// Follow a host, in place of any earlier one with this key.
     pub fn follow(&mut self, key: String, label: Option<String>, endpoints: Vec<String>) {
         let signals = link(Server::any(endpoints.iter().map(String::as_str)));
-        let reader = tokio::spawn(reader::follow(key.clone(), signals, self.told.clone()));
+        let reader = tokio::spawn(reader::follow(
+            key.clone(),
+            self.programs.clone(),
+            signals,
+            self.told.clone(),
+        ));
         let host = Host {
             label,
             endpoints,
@@ -186,7 +196,7 @@ mod tests {
 
     #[tokio::test]
     async fn finds_a_host_by_label_or_key() {
-        let (mut hosts, _signals) = Hosts::new("unix:///nowhere/rex.sock".into());
+        let (mut hosts, _signals) = Hosts::new("unix:///nowhere/rex.sock".into(), Arc::default());
         hosts.follow(
             "host:attic".into(),
             Some("attic".into()),

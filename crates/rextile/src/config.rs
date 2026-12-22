@@ -1,5 +1,6 @@
 //! `~/.config/rextile/config.toml`.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -10,6 +11,9 @@ const DEFAULT_REX: &str = "rex";
 const DEFAULT_SPAWN_TIMEOUT_SECS: u64 = 10;
 /// dmenu-style: entries on stdin, the pick on stdout. The prompt is in `$REXTILE_PROMPT`.
 const DEFAULT_MENU: &str = r#"rofi -dmenu -i -p "$REXTILE_PROMPT""#;
+
+/// The command that shows each type of pane, by its Rex flavor.
+pub type Programs = BTreeMap<String, String>;
 
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -27,6 +31,8 @@ pub struct Config {
     /// Run through `sh -c` at each event, given it as JSON on stdin and its name in
     /// `$REXTILE_EVENT`.
     pub hook: Option<String>,
+    /// Run through `sh -c` in place of the terminal, for these types of pane.
+    pub programs: Programs,
 }
 
 impl Default for Config {
@@ -38,6 +44,7 @@ impl Default for Config {
             menu: DEFAULT_MENU.into(),
             spawn_timeout_secs: DEFAULT_SPAWN_TIMEOUT_SECS,
             hook: None,
+            programs: Programs::new(),
         }
     }
 }
@@ -86,8 +93,21 @@ mod tests {
                 menu: DEFAULT_MENU.into(),
                 spawn_timeout_secs: DEFAULT_SPAWN_TIMEOUT_SECS,
                 hook: None,
+                programs: Programs::new(),
             }
         );
+    }
+
+    #[test]
+    fn reads_the_program_of_a_pane_type() {
+        let config: Config = toml::from_str(
+            r#"
+            [programs]
+            "com.superlogical.fs.browser" = "my-files"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(config.programs["com.superlogical.fs.browser"], "my-files");
     }
 
     #[test]

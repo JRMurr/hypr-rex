@@ -62,6 +62,9 @@ struct Daemon {
     windows: Vec<Placed>,
     opened: BTreeSet<String>,
     spawning: BTreeMap<String, Spawn>,
+    /// Blocks whose program ran since their tab was last shown. A program that quit, or whose
+    /// window can't be told for its block's, isn't run again until then.
+    ran: BTreeSet<String>,
     /// Tabs on screen now, by workspace.
     shown: BTreeSet<String>,
     /// The state as a JSON line, for the clients that follow it.
@@ -113,7 +116,7 @@ async fn run_in(
     listener: UnixListener,
 ) -> Result<()> {
     let mut wm_events = wm.events().await?;
-    let (hosts, mut news) = Hosts::new(endpoint);
+    let (hosts, mut news) = Hosts::new(endpoint, launcher.programs.clone());
 
     let mut daemon = Daemon {
         hosts,
@@ -125,6 +128,7 @@ async fn run_in(
         windows: Vec::new(),
         opened: BTreeSet::new(),
         spawning: BTreeMap::new(),
+        ran: BTreeSet::new(),
         shown: BTreeSet::new(),
         state: watch::Sender::default(),
         told: None,
@@ -312,7 +316,7 @@ impl Daemon {
             host
         };
         let known = self.reports.keys().collect();
-        match reader::read(self.rex(host)?, host, session, &known).await? {
+        match reader::read(self.rex(host)?, host, &self.hosts.programs, session, &known).await? {
             Some(read) => self.hold(read),
             None => {
                 self.sessions.remove(session);
@@ -374,6 +378,7 @@ impl Daemon {
                 // A tab shown some other way, such as by hand, gets its windows too.
                 if let Some(name) = name.filter(|n| self.sessions.at(n).is_some()) {
                     self.last.set(&name);
+                    self.rerun(&name);
                     self.opened.insert(name);
                 }
             }
@@ -396,7 +401,15 @@ impl Daemon {
         self.spawning.retain(|block, _| !open.contains(block));
 
         let sessions: Vec<Session> = self.sessions.values().cloned().collect();
-        let spawning: BTreeSet<String> = self.spawning.keys().cloned().collect();
+        // An earlier daemon may have run these.
+        self.ran.extend(
+            sessions
+                .iter()
+                .flat_map(|s| s.programs.keys())
+                .filter(|block| open.contains(*block))
+                .cloned(),
+        );
+        let spawning: BTreeSet<String> = self.spawning.keys().chain(&self.ran).cloned().collect();
         let known = if self.hosts.hosts.values().all(|h| h.loaded) {
             Known::All
         } else {
@@ -418,6 +431,23 @@ impl Daemon {
             }
         }
         Ok(())
+    }
+
+    /// Let the programs of a tab's blocks that have no window run again.
+    fn rerun(&mut self, tab: &str) {
+        let Some((_, window)) = self.sessions.at(tab) else {
+            return;
+        };
+        let open: BTreeSet<_> = self
+            .windows
+            .iter()
+            .filter_map(|w| class_block(&w.class))
+            .collect();
+        self.ran.retain(|block| {
+            !window.blocks.contains(block)
+                || open.contains(block)
+                || self.spawning.contains_key(block)
+        });
     }
 
     async fn install(&mut self) -> Result<()> {
@@ -500,6 +530,9 @@ impl Daemon {
         self.wm
             .spawn(&command, &block_class(&pane.block), &pane.workspace)
             .await?;
+        if pane.program.is_some() {
+            self.ran.insert(pane.block.clone());
+        }
         let spawn = Spawn {
             at: Instant::now(),
             command,
@@ -541,9 +574,10 @@ mod tests {
     use super::ipc::{MoveTab, NewSession, Rename, open};
     use super::ipc::{Request, send};
     use super::rig::{BLOCK, Rig, SESSION, TAB, one_session};
+    use crate::config::Programs;
     use crate::model::{Direction, Intent, Split, TERMINAL_CREATOR, Tree, block_class, workspace};
     use crate::testing::{Answer, PATIENCE, eventually, fake_rex, scratch, view};
-    use crate::wm::{Event, Rearranged};
+    use crate::wm::{Event, Rearranged, Wm};
     use serde_json::{Value, json};
     use std::collections::BTreeSet;
     use std::sync::Arc;
@@ -912,5 +946,42 @@ mod tests {
             let done = send(&request).await;
             assert!(done.is_ok(), "{request:?}: {done:?}");
         }
+    }
+
+    /// A shell's window closed by hand comes back at once; a user's program that quit runs again
+    /// only when its tab is next shown.
+    #[tokio::test]
+    async fn a_program_that_quit_runs_again_when_its_tab_is_shown() {
+        const CANVAS: &str = "com.example.canvas.page";
+        const PAGE: &str = "block:00000000-0000-0000-0000-00000000dddd";
+        let programs = Programs::from([(CANVAS.into(), "my-canvas".into())]);
+        let rig = Rig::with("program-quits", programs, |method, payload| match method {
+            "session.view" => {
+                let mut view = view(SESSION, TAB, &[BLOCK, PAGE]);
+                let page = &mut view["windows"][0]["layers"][0]["blocks"][1];
+                page["flavor"] = json!(CANVAS);
+                page["ui"] = json!(["web"]);
+                Answer::Ok(view)
+            }
+            _ => one_session(method, payload),
+        })
+        .await;
+        rig.until(|listing| listing.contains(PAGE)).await;
+
+        let tab = workspace(SESSION, TAB);
+        let (shell, page) = (block_class(BLOCK), block_class(PAGE));
+        let both = BTreeSet::from([shell.clone(), page.clone()]);
+        rig.wm.show(&tab).await.unwrap();
+        eventually("both windows", || rig.wm.classes(&tab) == both).await;
+
+        rig.wm.quit(&page).await;
+        rig.wm.quit(&shell).await;
+        eventually("the shell's window again", || rig.wm.spawns(&shell) == 2).await;
+        assert_eq!(rig.wm.spawns(&page), 1);
+
+        rig.wm.hide(&tab).await.unwrap();
+        rig.wm.show(&tab).await.unwrap();
+        eventually("the program again", || rig.wm.classes(&tab) == both).await;
+        assert_eq!(rig.wm.spawns(&page), 2);
     }
 }

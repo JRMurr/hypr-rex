@@ -24,6 +24,28 @@ let
     stty sane
     touch /tmp/asked
   '';
+
+  # Shows a file viewer's pane in another terminal, once it asked Rex which pane it has.
+  ownViewer = pkgs.writeShellScript "own-viewer" ''
+    rex whoami --json | ${pkgs.jq}/bin/jq -r .block_id >> /tmp/own-panes
+    exec ${pkgs.foot}/bin/foot --app-id "$REXTILE_CLASS" \
+      rextile pane "$REX_SESSION" "$REX_BLOCK"
+  '';
+  # Its window can't be told for its pane's.
+  strayBrowser = pkgs.writeShellScript "stray-browser" ''
+    echo run >> /tmp/stray-runs
+    exec ${pkgs.foot}/bin/foot --app-id stray sleep infinity
+  '';
+  strayTimeout = 5;
+  programsConfig = pkgs.writeText "programs.toml" ''
+    server = "${base.rexSocket}"
+    terminal = "${pkgs.lib.getExe pkgs.ghostty}"
+    spawn_timeout_secs = ${toString strayTimeout}
+
+    [programs]
+    "com.superlogical.viewer.file" = "${ownViewer}"
+    "com.superlogical.fs.browser" = "${strayBrowser}"
+  '';
 in
 pkgs.testers.runNixOSTest {
   name = "rextile-vm-viewer";
@@ -145,5 +167,33 @@ pkgs.testers.runNixOSTest {
         rextile("show files")
         shown_titled(picture, "picture.png")
         wait_for(lambda: picture_pixels() > PICTURE_PIXELS, "the picture", 30)
+
+    with subtest("the user's programs show the types of pane they are set for"):
+        machine.succeed("as-user systemctl --user stop rextile")
+        for block in titles():
+            window = "dev.rextile.b" + block.removeprefix("block:")
+            dispatch(f'hl.dsp.window.close({{ window = "class:{window}" }})')
+        wait_for(lambda: not titles(), "the windows to close")
+        rex(f"block close {shell}")
+        table = new_block(VIEWER, path="${files}/sales.csv")
+
+        machine.succeed(
+            "as-user systemd-run --user --unit=rextile-programs"
+            " rextile --config ${programsConfig} daemon"
+        )
+        machine.wait_until_succeeds("as-user rextile ls | grep -q files", timeout=30 * SLOW)
+        rextile("show files")
+        shown_titled(table, "sales.csv")
+        wait_for(lambda: "1200" in screen(table), "the table")
+        assert machine.succeed("cat /tmp/own-panes").split().count(table) == 1
+        machine.succeed("pgrep -x foot")
+
+    with subtest("a program whose window isn't its pane's runs once"):
+        machine.wait_until_succeeds(
+            "as-user journalctl --user -u rextile-programs | grep -q \"didn't open in\"",
+            timeout=60 * SLOW,
+        )
+        time.sleep(2 * ${toString strayTimeout})
+        assert machine.succeed("cat /tmp/stray-runs").split() == ["run"]
   '';
 }

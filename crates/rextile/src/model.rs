@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
+use crate::config::Programs;
+
 pub const TERMINAL_CREATOR: &str = "com.superlogical.terminal";
 /// The kind of interface that rextile can draw.
 const TERMINAL_UI: &str = "terminal";
@@ -31,6 +33,8 @@ pub struct Session {
     pub windows: Vec<Window>,
     /// Its terminal blocks that run on another of its server's hosts, with that host's ID.
     pub relayed: BTreeMap<String, String>,
+    /// The user's command for each block that has one, in place of the terminal.
+    pub programs: BTreeMap<String, String>,
 }
 
 /// One Rex window, a tab: one hidden workspace.
@@ -192,12 +196,13 @@ impl Session {
         self.windows.iter().flat_map(|w| &w.blocks)
     }
 
-    pub fn from_view(view: &View) -> Self {
+    /// Its blocks that are drawn as terminals, or that `programs` can show.
+    pub fn from_view(view: &View, programs: &Programs) -> Self {
         let windows = view
             .windows
             .iter()
             .map(|window| {
-                let tree = terminal_tree(window);
+                let tree = shown_tree(window, programs);
                 let blocks = tree
                     .as_ref()
                     .map(|t| t.leaves().into_iter().map(str::to_string).collect())
@@ -211,14 +216,19 @@ impl Session {
             })
             .collect::<Vec<Window>>();
 
-        let terminals: Vec<&String> = windows.iter().flat_map(|w| &w.blocks).collect();
-        let relayed = view
-            .windows
-            .iter()
-            .flat_map(|w| &w.layers)
-            .flat_map(|l| &l.blocks)
-            .filter(|b| terminals.contains(&&b.block_id))
+        let shown: Vec<&String> = windows.iter().flat_map(|w| &w.blocks).collect();
+        let infos = || {
+            view.windows
+                .iter()
+                .flat_map(|w| &w.layers)
+                .flat_map(|l| &l.blocks)
+                .filter(|b| shown.contains(&&b.block_id))
+        };
+        let relayed = infos()
             .filter_map(|b| Some((b.block_id.clone(), b.host.clone()?)))
+            .collect();
+        let programs = infos()
+            .filter_map(|b| Some((b.block_id.clone(), b.program(programs)?.clone())))
             .collect();
 
         Session {
@@ -229,6 +239,7 @@ impl Session {
             active_window: view.active_window_id.clone(),
             windows,
             relayed,
+            programs,
         }
     }
 
@@ -249,20 +260,21 @@ impl Session {
     }
 }
 
-/// A window's tiled layout of terminal blocks, from its first tiled layer that has one.
-fn terminal_tree(window: &ViewWindow) -> Option<Tree> {
+/// A window's tiled layout of the blocks that can be shown, from its first tiled layer that has
+/// one.
+fn shown_tree(window: &ViewWindow, programs: &Programs) -> Option<Tree> {
     window
         .layers
         .iter()
         .filter(|layer| layer.kind == TILED)
         .find_map(|layer| {
-            let terminal = |id: &str| {
+            let shown = |id: &str| {
                 layer
                     .blocks
                     .iter()
-                    .any(|b| b.block_id == id && b.is_terminal())
+                    .any(|b| b.block_id == id && (b.is_terminal() || b.program(programs).is_some()))
             };
-            Tree::prune(layer.layout.as_ref()?, &terminal)
+            Tree::prune(layer.layout.as_ref()?, &shown)
         })
 }
 
@@ -377,6 +389,9 @@ pub struct BlockInfo {
     #[serde(default)]
     pub label: String,
     pub creator_name: String,
+    /// Its type, such as `com.superlogical.fs.browser`.
+    #[serde(default)]
+    pub flavor: String,
     /// The host it runs on, when not its server.
     #[serde(default)]
     pub host: Option<String>,
@@ -392,6 +407,10 @@ impl BlockInfo {
             Some(kinds) => kinds.iter().any(|kind| kind == TERMINAL_UI),
             None => self.creator_name == TERMINAL_CREATOR,
         }
+    }
+
+    fn program<'a>(&self, programs: &'a Programs) -> Option<&'a String> {
+        programs.get(&self.flavor)
     }
 }
 
@@ -409,7 +428,7 @@ mod tests {
 
     #[test]
     fn from_view_reads_each_tab_and_its_blocks() {
-        let session = Session::from_view(&fixture("view-tabs"));
+        let session = Session::from_view(&fixture("view-tabs"), &Programs::new());
 
         assert_eq!(session.label, "fix-tabs");
         assert_eq!(
@@ -423,7 +442,7 @@ mod tests {
     #[test]
     fn from_view_lists_blocks_in_layout_order() {
         // (h 0.3 A (v 0.5 (h 0.75 B C) D))
-        let session = Session::from_view(&fixture("view-deep"));
+        let session = Session::from_view(&fixture("view-deep"), &Programs::new());
         let view = fixture("view-deep");
         let layout = view.windows[0].layers[0].layout.as_ref().unwrap();
 
@@ -447,7 +466,7 @@ mod tests {
     #[test]
     fn from_view_keeps_the_split_tree() {
         // (h 0.3 A (v 0.5 (h 0.75 B C) D))
-        let session = Session::from_view(&fixture("view-deep"));
+        let session = Session::from_view(&fixture("view-deep"), &Programs::new());
         let window = &session.windows[0];
         let [a, b, c, d] = [0, 1, 2, 3].map(|i| Tree::Leaf(window.blocks[i].clone()));
         let split = |direction, ratio, before, after| {
@@ -476,7 +495,7 @@ mod tests {
     fn from_view_prunes_other_block_kinds_from_the_tree() {
         let mut view = fixture("view-right");
         view.windows[0].layers[0].blocks[0].ui = Some(vec!["web".into()]);
-        let session = Session::from_view(&view);
+        let session = Session::from_view(&view, &Programs::new());
         let kept = session.windows[0].blocks[0].clone();
         assert_eq!(session.windows[0].tree, Some(Tree::Leaf(kept)));
     }
@@ -507,9 +526,25 @@ mod tests {
         view.windows[0].layers[0].blocks[0].ui = Some(vec!["web".into()]);
         let skipped = view.windows[0].layers[0].blocks[0].block_id.clone();
 
-        let session = Session::from_view(&view);
+        let session = Session::from_view(&view, &Programs::new());
         assert!(!session.windows[0].blocks.contains(&skipped));
         assert_eq!(session.windows[0].blocks.len(), 1);
+    }
+
+    /// A program shows its type of block, whatever the kind of interface.
+    #[test]
+    fn from_view_keeps_a_block_a_program_shows() {
+        const CANVAS: &str = "com.example.canvas.page";
+        let mut view = fixture("view-right");
+        let block = &mut view.windows[0].layers[0].blocks[0];
+        block.ui = Some(vec!["web".into()]);
+        block.flavor = CANVAS.into();
+        let id = block.block_id.clone();
+
+        let programs = Programs::from([(CANVAS.into(), "my-canvas".into())]);
+        let session = Session::from_view(&view, &programs);
+        assert_eq!(session.windows[0].blocks.len(), 2);
+        assert_eq!(session.programs, BTreeMap::from([(id, "my-canvas".into())]));
     }
 
     /// A session runs on a host when every terminal block of it does; each block on another
@@ -534,7 +569,7 @@ mod tests {
             hosts.push((block.block_id.clone(), block.host.clone()));
         }
 
-        let session = Session::from_view(&view);
+        let session = Session::from_view(&view, &Programs::new());
         let first = hosts[0].1.clone();
         let one = hosts.iter().all(|(_, host)| *host == first);
         let expected = if one { first.as_deref() } else { None };

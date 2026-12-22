@@ -29,7 +29,7 @@ in
       example = {
         server = "unix:///run/rex/server.sock";
       };
-      description = "config.toml settings besides `terminal`: `server` (Rex endpoint), `menu` and `hook`.";
+      description = "config.toml settings besides `terminal`: `server` (Rex endpoint), `menu`, `hook` and `programs`.";
     };
   };
 

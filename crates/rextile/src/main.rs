@@ -21,6 +21,7 @@ mod tty;
 mod wm;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -226,6 +227,7 @@ async fn run(cli: Cli) -> Result<()> {
                 rex: config.rex,
                 exe: std::env::current_exe()?,
                 spawn_timeout: Duration::from_secs(config.spawn_timeout_secs),
+                programs: Arc::new(config.programs),
             };
             return daemon::run(endpoint, launcher, config.hook, config.menu).await;
         }

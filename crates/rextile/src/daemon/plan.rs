@@ -21,7 +21,7 @@ pub struct World<'a> {
     pub windows: &'a [Placed],
     /// Workspaces shown at least once, which therefore hold their blocks' windows.
     pub opened: &'a BTreeSet<String>,
-    /// Blocks whose window was asked for and has not opened yet.
+    /// Blocks whose window was asked for, and is not to be asked for again.
     pub spawning: &'a BTreeSet<String>,
 }
 
@@ -40,6 +40,8 @@ pub struct Pane {
     pub session: String,
     pub block: String,
     pub workspace: String,
+    /// The user's command that shows it, in place of the terminal.
+    pub program: Option<String>,
 }
 
 pub fn plan(world: &World) -> Vec<Action> {
@@ -98,6 +100,7 @@ pub fn plan(world: &World) -> Vec<Action> {
         actions.push(Action::Spawn(Pane {
             host: session.host.clone(),
             session: session.id.clone(),
+            program: session.programs.get(&block).cloned(),
             block,
             workspace: home,
         }));
@@ -149,6 +152,7 @@ mod tests {
             active_window: None,
             windows,
             relayed: Default::default(),
+            programs: Default::default(),
         }
     }
 
@@ -204,6 +208,7 @@ mod tests {
             session: SESSION.into(),
             block: block(n),
             workspace: ws(tab),
+            program: None,
         })
     }
 

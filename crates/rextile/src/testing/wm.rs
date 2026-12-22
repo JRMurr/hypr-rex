@@ -20,6 +20,8 @@ struct State {
     windows: Vec<Placed>,
     /// Windows opened so far, which numbers the next.
     opened: usize,
+    /// The class of each window opened, oldest first.
+    spawned: Vec<String>,
     shown: Option<String>,
     /// Each tab laid out and the tree given, oldest first.
     arranged: Vec<(String, Tree)>,
@@ -65,6 +67,19 @@ impl FakeWm {
             .collect()
     }
 
+    /// How many windows of `class` were opened so far.
+    pub fn spawns(&self, class: &str) -> usize {
+        self.state().spawned.iter().filter(|c| *c == class).count()
+    }
+
+    /// The user closes the windows of `class`.
+    pub async fn quit(&self, class: &str) {
+        let windows = self.windows().await.expect("the fake lists its windows");
+        for window in windows.iter().filter(|w| w.class == class) {
+            self.close(&window.address).await.expect("it is open");
+        }
+    }
+
     /// The classes of the windows in a tab.
     pub fn classes(&self, tab: &str) -> BTreeSet<String> {
         let state = self.state();
@@ -98,6 +113,7 @@ impl Wm for FakeWm {
     async fn spawn(&self, _command: &str, class: &str, tab: &str) -> Result<()> {
         let mut state = self.state();
         state.opened += 1;
+        state.spawned.push(class.into());
         let address = state.opened.to_string();
         state.windows.push(Placed {
             address: address.clone(),
