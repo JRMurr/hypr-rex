@@ -13,7 +13,7 @@ use tokio::time::{sleep, timeout};
 
 use super::ipc::Listener;
 use super::open::Bind;
-use crate::rex::control::{Block, Control, lost};
+use rex_client::control::{Block, Control, lost};
 
 const START_TIMEOUT: Duration = Duration::from_secs(8);
 /// How often to look whether a sign-in is over.

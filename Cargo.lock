@@ -1171,6 +1171,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "rex-client"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "futures-util",
+ "hegeltest",
+ "rustls",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+]
+
+[[package]]
+name = "rex-fake"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
+]
+
+[[package]]
 name = "rextile"
 version = "0.1.0"
 dependencies = [
@@ -1185,13 +1212,12 @@ dependencies = [
  "hegeltest",
  "mlua",
  "percent-encoding",
+ "rex-client",
+ "rex-fake",
  "rustix",
- "rustls",
- "rustls-native-certs",
  "serde",
  "serde_json",
  "tokio",
- "tokio-rustls",
  "tokio-tungstenite",
  "toml 0.9.12+spec-1.1.0",
 ]

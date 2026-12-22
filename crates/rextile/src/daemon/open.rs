@@ -20,8 +20,8 @@ use super::kind;
 use super::launch::quote;
 use crate::listing::ForwardEntry;
 use crate::model::LOCAL;
-use crate::rex::control::{Block, Control};
 use crate::wm::Wm;
+use rex_client::control::{Block, Control};
 
 const FILE: &str = "file://";
 const HTTP_PORT: u16 = 80;

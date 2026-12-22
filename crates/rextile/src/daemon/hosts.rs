@@ -10,9 +10,9 @@ use tokio::task::JoinHandle;
 use super::reader::{self, News, Told};
 use crate::config::Programs;
 use crate::model::LOCAL;
-use crate::rex::Server;
-use crate::rex::control::Control;
-use crate::rex::link::link;
+use rex_client::Server;
+use rex_client::control::Control;
+use rex_client::link::link;
 
 /// What hosts' readers tell, by the key of the host.
 pub type HostNews = mpsc::UnboundedReceiver<(String, News)>;

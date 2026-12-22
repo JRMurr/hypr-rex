@@ -14,7 +14,7 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpStream, UnixStream};
 use tokio_rustls::{TlsConnector, client::TlsStream};
 
-use super::ssh::{self, Tunnel};
+use crate::ssh::{self, Tunnel};
 
 const UNIX_SCHEME: &str = "unix://";
 const TLS_SCHEMES: [&str; 2] = ["https://", "wss://"];

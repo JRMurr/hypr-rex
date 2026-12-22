@@ -27,8 +27,6 @@ use tokio::net::UnixListener;
 use tokio::sync::{broadcast, watch};
 
 use crate::model::{LOCAL, Session, Tree, block_class, class_block, workspace};
-use crate::rex::control::{Control, Lost, unless_lost};
-use crate::rex::event::Event as RexEvent;
 use crate::status::{Report, Reports, Sight};
 use crate::wm::{self, Event, Placed, Wm};
 use forwards::Forwards;
@@ -37,6 +35,8 @@ use last::Last;
 pub use launch::Launcher;
 use plan::{Action, Known, Pane, World, adopted, plan};
 use reader::{News, Read, Up};
+use rex_client::control::{Control, Lost, unless_lost};
+use rex_client::event::Event as RexEvent;
 use sessions::Sessions;
 
 const TICK: Duration = Duration::from_secs(1);

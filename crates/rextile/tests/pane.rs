@@ -1,9 +1,5 @@
 //! `rextile pane` as its window runs it: on a terminal, against a fake Rex.
 
-#[path = "../src/testing/rex.rs"]
-#[allow(dead_code, reason = "the unit tests use the rest")]
-mod rex;
-
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -15,7 +11,7 @@ use serde_json::{Value, json};
 use tokio::process::{Child, Command};
 use tokio::time::{sleep, timeout};
 
-use rex::{Answer, PATIENCE, Play, fake_rex_streaming, scratch};
+use rex_fake::{Answer, PATIENCE, Play, fake_rex_streaming, scratch};
 
 const SESSION: &str = "session:a";
 const BLOCK: &str = "block:1";
