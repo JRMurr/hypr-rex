@@ -1,0 +1,26 @@
+# Layout
+
+## Hyprland
+
+The daemon loads a Lua layout into Hyprland (0.57, Lua config) and gives it each tab's split
+tree; windows go where Rex puts their blocks. Changes made in Hyprland go to Rex, which sends the
+new tree back:
+
+| In Hyprland | In Rex |
+| --- | --- |
+| `hl.dsp.layout("resize <l\|r\|u\|d> [share]")` | grows the focused pane toward that side |
+| `hl.dsp.layout("swap <side>")`, or Hyprland's own swap | swaps it with the neighbour on that side |
+| `hl.dsp.layout("move <side>")` | moves it beside that neighbour |
+| `rextile.drag_start()` / `rextile.drag_end()` | drags the border nearest the cursor |
+
+Hyprland's own resize and move do nothing in a Rex tab: Lua layouts don't see them.
+
+## Sway
+
+Tried with sway 1.12. The daemon nests and sizes a tab's containers as Rex splits it. Your own
+`resize`, `move`, `swap` and `layout toggle split` binds, and dragging a border, change Rex's
+splits too. A few limits:
+
+- Sway makes no pane smaller than 100x60 px by command, so narrower Rex splits show wider.
+- Tabbed and stacked containers stay in sway: Rex has none. The next change in Rex undoes them.
+- `swaymsg swap` from a script, not a bind, goes unseen if both panes have the same size.
