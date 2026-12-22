@@ -3,6 +3,7 @@
 //! during a read are told after it.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use anyhow::Result;
 use futures_util::future::join_all;
@@ -11,6 +12,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::hosts::Listed;
+use crate::config::Programs;
 use crate::model::{LOCAL, Session, View};
 use crate::rex::control::{Block, Control, lost, refused};
 use crate::rex::event::Event;
@@ -67,6 +69,7 @@ pub type Told = mpsc::UnboundedSender<(String, News)>;
 struct Reader {
     /// The host's key.
     host: String,
+    programs: Arc<Programs>,
     control: Option<Control>,
     /// The sessions told, as they were then.
     held: BTreeMap<String, Session>,
@@ -77,9 +80,10 @@ struct Reader {
 struct Unfollowed;
 
 /// Tell what a link signals until either end closes.
-pub async fn follow(host: String, mut signals: Signals, told: Told) {
+pub async fn follow(host: String, programs: Arc<Programs>, mut signals: Signals, told: Told) {
     let mut reader = Reader {
         host,
+        programs,
         control: None,
         held: BTreeMap::new(),
         told,
@@ -137,7 +141,9 @@ impl Reader {
 
     async fn sessions(&mut self, control: &Control, ids: &[String]) -> Result<Sessions> {
         let known = BTreeSet::new();
-        let reading = ids.iter().map(|id| read(control, &self.host, id, &known));
+        let reading = ids
+            .iter()
+            .map(|id| read(control, &self.host, &self.programs, id, &known));
         let mut sessions = Sessions::default();
         for (id, result) in ids.iter().zip(join_all(reading).await) {
             match self.unless_failed(id, result)? {
@@ -178,7 +184,7 @@ impl Reader {
             return Ok(());
         };
         let known = self.held.values().flat_map(Session::blocks).collect();
-        let read = read(control, &self.host, id, &known).await;
+        let read = read(control, &self.host, &self.programs, id, &known).await;
         match self.unless_failed(id, read) {
             Ok(Some(Some(read))) => {
                 self.held.insert(id.into(), read.session.clone());
@@ -258,6 +264,7 @@ async fn attach(control: &Control) -> Result<Vec<String>> {
 pub async fn read(
     control: &Control,
     host: &str,
+    programs: &Programs,
     id: &str,
     known: &BTreeSet<&String>,
 ) -> Result<Option<Read>> {
@@ -269,7 +276,7 @@ pub async fn read(
     };
     let session = Session {
         host: host.to_string(),
-        ..Session::from_view(&view)
+        ..Session::from_view(&view, programs)
     };
 
     let asked = session.blocks().filter(|b| !known.contains(b));
@@ -337,7 +344,11 @@ mod tests {
         drop(link);
 
         let (told, mut news) = mpsc::unbounded_channel();
-        let reading = timeout(PATIENCE, follow(LOCAL.into(), signals, told)).await;
+        let reading = timeout(
+            PATIENCE,
+            follow(LOCAL.into(), Arc::default(), signals, told),
+        )
+        .await;
         reading.expect("the reader to finish");
         std::iter::from_fn(|| news.try_recv().ok().map(|(_, news)| news)).collect()
     }

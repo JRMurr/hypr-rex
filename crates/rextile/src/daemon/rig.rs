@@ -9,6 +9,7 @@ use tokio::task::JoinHandle;
 
 use super::ipc::{Request, send};
 use super::{Launcher, last::Last, run_in};
+use crate::config::Programs;
 use crate::testing::{Answer, FakeWm, PATIENCE, fake_rex, scratch, view};
 
 pub const SESSION: &str = "session:00000000-0000-0000-0000-00000000aaaa";
@@ -30,6 +31,15 @@ impl Rig {
         name: &str,
         handler: impl Fn(&str, &Value) -> Answer + Send + Sync + 'static,
     ) -> Self {
+        Self::with(name, Programs::new(), handler).await
+    }
+
+    /// The same, for a user with `programs`.
+    pub async fn with(
+        name: &str,
+        programs: Programs,
+        handler: impl Fn(&str, &Value) -> Answer + Send + Sync + 'static,
+    ) -> Self {
         let dir = scratch(name);
         // SAFETY: nextest runs each test in its own process, and nothing reads the environment
         // concurrently yet.
@@ -43,6 +53,7 @@ impl Rig {
             rex: "rex".into(),
             exe: "rextile".into(),
             spawn_timeout: Duration::from_secs(60),
+            programs: Arc::new(programs),
         };
         let last = Last::read(dir.join("last-tab"));
         let daemon = tokio::spawn(run_in(

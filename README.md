@@ -211,7 +211,20 @@ menu = 'rofi -dmenu -i -p "$REXTILE_PROMPT"'
 rex = "rex"  # forwards ports and copies files for `rex open`
 # Run through sh -c at each event: its JSON on stdin, its name in $REXTILE_EVENT.
 hook = '~/.local/bin/rextile-hook'
+
+# Your own program for a type of pane, by the flavor `rex block types` lists. Run through sh -c.
+[programs]
+"com.superlogical.fs.browser" = 'foot --app-id "$REXTILE_CLASS" my-file-browser'
 ```
+
+A program's window must take `$REXTILE_CLASS` as its Wayland app ID: that is how rextile places it.
+`$REX_SERVER`, `$REX_SESSION` and `$REX_BLOCK` name its pane, so `rex` commands act on it and
+`rextile pane "$REX_SESSION" "$REX_BLOCK"` draws it. On a host with several addresses,
+`$REX_SERVER` is the first.
+
+Quitting a program leaves its pane in Rex; it runs again when the tab is next shown. To close the
+pane as well, end with
+`rex block close "$REX_BLOCK"`.
 
 The daemon reads it when it starts, and `rextile menu` uses the running daemon's `menu`.
 

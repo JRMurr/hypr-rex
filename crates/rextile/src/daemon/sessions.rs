@@ -81,6 +81,7 @@ mod tests {
                 })
                 .collect(),
             relayed: Default::default(),
+            programs: Default::default(),
         }
     }
 
