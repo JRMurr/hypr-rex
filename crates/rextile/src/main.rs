@@ -9,6 +9,7 @@ mod listing;
 mod menu;
 mod model;
 mod pane;
+mod queries;
 mod rex;
 mod screen;
 mod status;

@@ -18,6 +18,7 @@ use crate::{
     daemon::ipc::{self, Open, Request},
     input::Utf8Chunks,
     model::{Labels, View, block_class},
+    queries,
     rex::{
         Server,
         apc::{Piece, Splitter},
@@ -91,7 +92,7 @@ pub async fn run(server: Server, block: Block) -> Result<End> {
         stream: None,
         resume: None,
         splitter: Splitter::new(0),
-        filter: title::Filter::default(),
+        filter: Filter::default(),
         title: Title::default(),
         retry_at: Instant::now(),
         delay: FIRST_RETRY,
@@ -164,7 +165,7 @@ struct Pane {
     /// Where the dropped stream picks up; `None` when a new one is needed.
     resume: Option<Resume>,
     splitter: Splitter,
-    filter: title::Filter,
+    filter: Filter,
     title: Title,
     /// When to try for a stream next.
     retry_at: Instant,
@@ -313,7 +314,7 @@ impl Pane {
 
         let mut stream = Stream::open(&self.server, &self.rex()?, &self.block).await?;
         self.splitter = paint(&mut stream, &mut self.out).await?;
-        self.filter = title::Filter::default();
+        self.filter = Filter::default();
         self.stream = Some(stream);
         self.title.rewrite(&mut self.out).await
     }
@@ -470,16 +471,29 @@ async fn paint(stream: &mut Stream, out: &mut Stdout) -> Result<Splitter> {
         out.write_all(&painted.vt).await?;
 
         let mut splitter = Splitter::new(stream.nonce);
-        let mut filter = title::Filter::default();
+        let mut filter = Filter::default();
         relay(&mut splitter, &mut filter, &received[painted.len..], out).await?;
         return Ok(splitter);
+    }
+}
+
+/// Keeps what only Rex may act on out of the local terminal: titles and queries.
+#[derive(Default)]
+struct Filter {
+    titles: title::Filter,
+    queries: queries::Filter,
+}
+
+impl Filter {
+    fn filter(&mut self, output: &[u8]) -> Vec<u8> {
+        self.queries.filter(&self.titles.filter(output))
     }
 }
 
 /// Write program output to the local terminal, keeping Rex's messages out of it.
 async fn relay(
     splitter: &mut Splitter,
-    filter: &mut title::Filter,
+    filter: &mut Filter,
     bytes: &[u8],
     out: &mut Stdout,
 ) -> Result<()> {
