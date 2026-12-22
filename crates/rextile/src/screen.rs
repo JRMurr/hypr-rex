@@ -531,6 +531,28 @@ mod tests {
         assert!(failures.is_empty(), "not restored: {failures:?}");
     }
 
+    /// An image's pixels come between the snapshot's history pages; text around it must survive.
+    #[test]
+    fn paint_restores_text_around_an_image() {
+        // A 1x1 RGB image, shown where the cursor is.
+        const IMAGE: &[u8] = b"\x1b_Ga=T,f=24,s=1,v=1,i=1,q=2;/wAA\x1b\\";
+
+        let mut source = Terminal::new(Options {
+            cols: 20,
+            rows: 6,
+            ..Options::default()
+        })
+        .unwrap();
+        source.vt_write(b"before\r\n");
+        source.vt_write(IMAGE);
+        source.vt_write(b"\r\nafter");
+        let image = source.kitty_graphics().unwrap().image(1);
+        assert!(image.is_some(), "the terminal keeps the image");
+
+        let stream = ghostty_vt::snapshot::encode(&source).unwrap();
+        assert_paint_restores(&stream, b"");
+    }
+
     /// Whether the cursor waits to wrap over a blank cell with a style, which paint can't carry.
     fn waits_over_styled_blank(terminal: &Terminal) -> bool {
         if !terminal.is_cursor_pending_wrap().unwrap() {

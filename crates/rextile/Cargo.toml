@@ -11,9 +11,9 @@ clap = { version = "4.6.10", features = ["derive", "env"] }
 crossterm = "0.29.0"
 futures-util = "0.3.34"
 # Pinned: nix/ghostty.nix fetches the libghostty source this version was built from.
-ghostty-vt = "=0.8.0"
+ghostty-vt = "=0.9.0"
 # Only to turn on `pkg-config`: link nix/ghostty.nix's prebuilt libghostty-vt instead of running Zig.
-ghostty-vt-sys = { version = "=0.8.0", features = ["pkg-config"] }
+ghostty-vt-sys = { version = "=0.9.0", features = ["pkg-config"] }
 percent-encoding = "2.3.2"
 rustix = { version = "1", features = ["process"] }
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
