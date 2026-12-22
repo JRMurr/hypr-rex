@@ -11,7 +11,9 @@ rextile doesn't stop them.
 It also has a bar widget that shows which tabs need you, and a launcher mode, both for
 DankMaterialShell. Other bars can read the same data as JSON.
 
-<!-- TODO: demo video. Drag rextile-demo-short.mp4 here in GitHub's web editor. -->
+
+https://github.com/user-attachments/assets/aee0ae9a-03fe-4fee-954e-8ed42abda5cf
+
 
 ## Install
 
