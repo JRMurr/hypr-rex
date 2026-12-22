@@ -1,5 +1,7 @@
 //! A pane's first paint: Rex's Ghostty snapshot turned into VT for the local terminal.
 
+mod images;
+
 use std::io::Read;
 
 use anyhow::{Context, Result};
@@ -95,7 +97,8 @@ pub struct Painted {
 /// - A program on the alternate screen hides the primary one, which returns when it exits.
 /// - Each screen's saved cursor (DECSC, and on entering the alternate screen), which DECRC and
 ///   leaving the alternate screen restore. Not the active screen's while its cursor waits to wrap
-///   at the last column: the formatter saves and restores the cursor to recreate that.
+///   at the last column: the formatter saves and restores the cursor to recreate that. Nor in
+///   origin mode with images on screen, which are placed the same way.
 /// - Each screen's Kitty keyboard flags stack, which pops bring back, including the hidden
 ///   alternate screen's, which returns when it is entered again.
 /// - The hidden alternate screen's background color, which entering it again erases with.
@@ -109,7 +112,8 @@ pub struct Painted {
 /// the local terminal to wrap again. A continuation that starts with erased cells loses them and
 /// what follows on its row, which lands on the row before: the formatter writes erased cells as
 /// cursor movement, which doesn't wrap. When that wrap scrolls, the new row's blank cells take the
-/// background of the character that wrapped, which differs if it was recolored later.
+/// background of the character that wrapped, which differs if it was recolored later. An image
+/// whose top has scrolled off the screen is left out, as is one that isn't placed.
 ///
 /// `None` while `stream` ends before the snapshot does.
 pub fn paint(stream: &[u8]) -> Result<Option<Painted>> {
@@ -149,10 +153,11 @@ struct Painter<'a> {
 }
 
 impl Painter<'_> {
-    /// Paint the screen the snapshot shows after `output`, with its saved cursor.
+    /// Paint the screen the snapshot shows after `output`, with its saved cursor and images.
     fn screen(&mut self, output: &[u8]) -> Result<()> {
         self.saved_cursor(output)?;
         self.state(self.after(output)?)?;
+        images::write(&self.after(output)?, &mut self.vt)?;
         self.kitty_stack(output)
     }
 
@@ -339,6 +344,9 @@ fn format_vt(terminal: &Terminal, out: &mut Vec<u8>) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use ghostty_vt::kitty::graphics::PlacementIterator;
+
     use super::*;
 
     /// Every mode, including the ones paint never writes directly.
@@ -551,6 +559,139 @@ mod tests {
 
         let stream = ghostty_vt::snapshot::encode(&source).unwrap();
         assert_paint_restores(&stream, b"");
+    }
+
+    /// An image placed on the active screen, and where.
+    #[derive(Debug, PartialEq)]
+    struct Placed {
+        image: u32,
+        placement: u32,
+        /// A hash: whole images make failures unreadable.
+        pixels: u64,
+        size: (u32, u32),
+        /// Column and row; none for one that placeholder cells show.
+        at: Option<(i32, i32)>,
+        cells: (u32, u32),
+        source: (u32, u32, u32, u32),
+        offset: (u32, u32),
+        z: i32,
+    }
+
+    fn hash(bytes: &[u8]) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hasher = DefaultHasher::new();
+        bytes.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    fn placed(terminal: &Terminal) -> Vec<Placed> {
+        let graphics = terminal.kitty_graphics().unwrap();
+        let mut placements = PlacementIterator::new().unwrap();
+        let mut placements = placements.update(&graphics).unwrap();
+        let mut placed = Vec::new();
+        while let Some(p) = placements.next() {
+            let image = graphics.image(p.image_id().unwrap()).unwrap();
+            let at = p.viewport_pos(&image, terminal).unwrap();
+            let source = p.source_rect(&image).unwrap();
+            placed.push(Placed {
+                image: p.image_id().unwrap(),
+                placement: p.placement_id().unwrap(),
+                pixels: hash(image.data().unwrap()),
+                size: (image.width().unwrap(), image.height().unwrap()),
+                at: at.map(|at| (at.col, at.row)),
+                cells: (p.columns().unwrap(), p.rows().unwrap()),
+                source: (source.x, source.y, source.width, source.height),
+                offset: (p.x_offset().unwrap(), p.y_offset().unwrap()),
+                z: p.z().unwrap(),
+            });
+        }
+        placed.sort_by_key(|p| (p.image, p.placement));
+        placed
+    }
+
+    /// A terminal whose cells have a size in pixels, as images need.
+    fn pictured(output: &[u8]) -> Terminal {
+        let mut terminal = Terminal::new(Options {
+            cols: 20,
+            rows: 6,
+            ..Options::default()
+        })
+        .unwrap();
+        terminal.resize(20, 6, 8, 16).unwrap();
+        terminal.vt_write(output);
+        terminal
+    }
+
+    /// `vt` that sends a 16x32 RGB image of one color, and does `action` with it.
+    fn picture(id: u32, color: u8, action: &str) -> Vec<u8> {
+        let pixels = STANDARD.encode(vec![color; 16 * 32 * 3]);
+        format!("\x1b_G{action},f=24,s=16,v=32,i={id},q=2;{pixels}\x1b\\").into_bytes()
+    }
+
+    #[test]
+    fn paint_restores_images() {
+        // As Rex's file viewer shows one: cells that name the image by their color.
+        let viewer = [
+            &picture(7, 9, "a=T,U=1,c=2,r=1,p=1")[..],
+            "\x1b[38;5;7m\u{10eeee}\u{305}\u{305}\u{10eeee}\x1b[m".as_bytes(),
+        ]
+        .concat();
+        let at_cursor = [b"a\r\nbc", &picture(1, 9, "a=T,C=1")[..]].concat();
+        let waiting_to_wrap = [&at_cursor[..], b"\x1b[4;1H01234567890123456789"].concat();
+        let origin_mode = [&at_cursor[..], b"\x1b[?6h\x1b[3;3H"].concat();
+        let scrolled = [b"\r\n\n\n\n\n\n\n\nend", &at_cursor[..]].concat();
+        let under_alternate = [&at_cursor[..], ENTER_ALT_SCREEN, &viewer[..]].concat();
+
+        for (name, output) in [
+            ("viewer", viewer),
+            ("at cursor", at_cursor),
+            ("waiting to wrap", waiting_to_wrap),
+            ("origin mode", origin_mode),
+            ("scrolled", scrolled),
+            ("under alternate", under_alternate),
+        ] {
+            let source = pictured(&output);
+            assert!(!placed(&source).is_empty(), "{name}");
+            let stream = ghostty_vt::snapshot::encode(&source).unwrap();
+            assert_paint_restores(&stream, b"X");
+
+            let mut source = source;
+            let mut target = pictured(&paint(&stream).unwrap().unwrap().vt);
+            assert_eq!(placed(&target), placed(&source), "{name}");
+            for terminal in [&mut source, &mut target] {
+                terminal.vt_write(LEAVE_ALT_SCREEN);
+            }
+            assert_eq!(placed(&target), placed(&source), "{name}, primary screen");
+        }
+    }
+
+    #[hegel::test]
+    fn paint_restores_each_placement(tc: hegel::TestCase) {
+        use hegel::generators::integers;
+
+        let mut output = b"top\r\n".to_vec();
+        for id in 1..=tc.draw(integers::<u32>().min_value(1).max_value(3)) {
+            let color = tc.draw(integers::<u8>());
+            let draw = |max| tc.draw(integers::<u32>().max_value(max));
+            let (row, column) = (draw(5) + 1, draw(19) + 1);
+            let (columns, rows) = (draw(4), draw(2));
+            let (x, y, width, height) = (draw(8), draw(16), draw(8), draw(16));
+            let (right, down, z) = (draw(7), draw(15), draw(10) as i32 - 5);
+            output.extend(format!("\x1b[{row};{column}H").bytes());
+            let action = format!(
+                "a=T,C=1,p={id},c={columns},r={rows},x={x},y={y},w={width},h={height},X={right},Y={down},z={z}"
+            );
+            output.extend(picture(id, color, &action));
+        }
+
+        let source = pictured(&output);
+        let stream = ghostty_vt::snapshot::encode(&source).unwrap();
+        assert_paint_restores(&stream, b"X");
+        let target = pictured(&paint(&stream).unwrap().unwrap().vt);
+        // One scaled down to less than a cell is nowhere on screen, and isn't carried.
+        let mut shown = placed(&source);
+        shown.retain(|placement| placement.at.is_some());
+        assert_eq!(placed(&target), shown);
     }
 
     /// Whether the cursor waits to wrap over a blank cell with a style, which paint can't carry.
