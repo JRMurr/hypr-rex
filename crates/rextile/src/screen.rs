@@ -688,7 +688,10 @@ mod tests {
         let stream = ghostty_vt::snapshot::encode(&source).unwrap();
         assert_paint_restores(&stream, b"X");
         let target = pictured(&paint(&stream).unwrap().unwrap().vt);
-        assert_eq!(placed(&target), placed(&source));
+        // One scaled down to less than a cell is nowhere on screen, and isn't carried.
+        let mut shown = placed(&source);
+        shown.retain(|placement| placement.at.is_some());
+        assert_eq!(placed(&target), shown);
     }
 
     /// Whether the cursor waits to wrap over a blank cell with a style, which paint can't carry.
