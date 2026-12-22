@@ -1,11 +1,18 @@
-# NixOS VM test: files dragged with the mouse between rextile's file browser and Thunar, on this
-# machine and with another. Run with `nix build .#checks.x86_64-linux.vm-files -L`.
+# NixOS VM tests: files dragged with the mouse between a file browser and Thunar, on this machine
+# and with another. Run with `nix build .#checks.x86_64-linux.vm-files -L` for rextile-files, or
+# `vm-drag` for Rex's own browser.
 {
   pkgs,
   rex,
   module,
+  # What shows folders: "rextile-files", or "kitty" with Rex's own browser in it.
+  browser ? "rextile-files",
 }:
 let
+  inKitty = browser == "kitty";
+  # Ghostty 1.4 takes no part in drags.
+  kitty = ''${pkgs.lib.getExe pkgs.kitty} --class "$REXTILE_CLASS" rextile pane "$REX_SESSION" "$REX_BLOCK"'';
+
   base = import ./vm/base.nix { inherit pkgs rex module; };
 
   # Not a socket, so rextile takes its files for another machine's.
@@ -18,14 +25,17 @@ let
   '';
 in
 pkgs.testers.runNixOSTest {
-  name = "rextile-vm-files";
+  name = if inKitty then "rextile-vm-drag" else "rextile-vm-files";
 
   nodes.machine = {
     imports = [ base.machine ];
     services.rextile = {
       enable = true;
-      files.enable = true;
-      settings.server = base.rexSocket;
+      files.enable = !inKitty;
+      settings = {
+        server = base.rexSocket;
+        programs = pkgs.lib.mkIf inKitty { "com.superlogical.fs.browser" = kitty; };
+      };
     };
     # Rex takes no uploads when the disk has little room left.
     virtualisation.diskSize = 4096;
@@ -41,7 +51,7 @@ pkgs.testers.runNixOSTest {
         terminal = "${pkgs.lib.getExe pkgs.ghostty}"
 
         [programs]
-        "com.superlogical.fs.browser" = "${files}/bin/rextile-files"
+        "com.superlogical.fs.browser" = '${if inKitty then kitty else "${files}/bin/rextile-files"}'
       '';
     in
     ''
@@ -52,7 +62,8 @@ pkgs.testers.runNixOSTest {
       BROWSER = "com.superlogical.fs.browser"
       OUTBOX = "/tmp/outbox"
       INBOX = "/tmp/inbox"
-      # The browser's, in pixels.
+      IN_KITTY = ${if inKitty then "True" else "False"}
+      # rextile-files', in pixels.
       HEADER_HEIGHT = 28
       ROW_HEIGHT = 24
       # As it lists them: folders first.
@@ -82,8 +93,12 @@ pkgs.testers.runNixOSTest {
               f"as-user sh -c 'head -c {DISK_BYTES} /dev/urandom > {OUTBOX}/disk.img'",
           )
 
+      # Runs `rex` for the server whose folder shows.
+      on_server = ""
+
       def show(server, unit):
           """Opens the outbox in the browser, with Thunar beside it."""
+          global on_server
           fill_outbox()
           on_server = f"as-user rex -S {server} --autostart=false"
           machine.succeed(f"{on_server} new files")
@@ -129,13 +144,22 @@ pkgs.testers.runNixOSTest {
           time.sleep(SLOW)
           left_button(down=False)
 
+      def row_of(name, source):
+          """Where the browser lists a file, in pixels from its top."""
+          if not IN_KITTY:
+              return HEADER_HEIGHT + ROW_HEIGHT * ROWS.index(name) + ROW_HEIGHT // 2
+
+          block = "block:" + source["class"].removeprefix("dev.rextile.b")
+          lines = machine.succeed(f"{on_server} capture -b {block}").rstrip("\n").split("\n")
+          line = next(i for i, line in enumerate(lines) if name in line)
+          return (2 * line + 1) * source["size"][1] // (2 * len(lines))
+
       def drag_out(name):
           """Drags a file from the browser into Thunar."""
           source, target = browser(), thunar()
           assert source and target
           x, y = source["at"]
-          row = y + HEADER_HEIGHT + ROW_HEIGHT * ROWS.index(name) + ROW_HEIGHT // 2
-          drag((x + 80, row), empty_part(target))
+          drag((x + 80, y + row_of(name, source)), empty_part(target))
 
       def drag_in():
           """Drags Thunar's first file into the browser."""
@@ -200,7 +224,7 @@ pkgs.testers.runNixOSTest {
           arrives("photos/beach.txt", beach)
           assert content("photos/beach.txt") == beach
 
-      with subtest("a big file is copied only when asked for, then dragged into Thunar"):
+      with subtest("a big file is copied only when asked for"):
           disk = content("disk.img")
           copies = "find /tmp/rextile-open-* -type f -size +1M"
           drag_out("disk.img")
@@ -209,16 +233,17 @@ pkgs.testers.runNixOSTest {
           machine.fail(f"test -e {INBOX}/disk.img")
           assert machine.execute(copies)[1] == ""
 
-          source = browser()
-          assert source
-          address = source["address"]
-          dispatch(f'hl.dsp.focus({{ window = "address:{address}" }})')
-          machine.send_key("c")
-          machine.wait_until_succeeds(f"{copies} -name disk.img | grep -q .", timeout=30 * SLOW)
-          time.sleep(SLOW)
-          drag_out("disk.img")
-          arrives("disk.img", disk)
-          assert content("disk.img") == disk
-          machine.screenshot("dropped")
+          if not IN_KITTY:
+              source = browser()
+              assert source
+              address = source["address"]
+              dispatch(f'hl.dsp.focus({{ window = "address:{address}" }})')
+              machine.send_key("c")
+              machine.wait_until_succeeds(f"{copies} -name disk.img | grep -q .", timeout=30 * SLOW)
+              time.sleep(SLOW)
+              drag_out("disk.img")
+              arrives("disk.img", disk)
+              assert content("disk.img") == disk
+              machine.screenshot("dropped")
     '';
 }

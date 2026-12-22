@@ -227,6 +227,17 @@ viewer. It finds the pane by itself:
 "com.superlogical.fs.browser" = "rextile-files"
 ```
 
+Or show Rex's own in [kitty](https://sw.kovidgoyal.net/kitty/), where you can drag files in and out;
+Ghostty can't do that yet. Kitty garbles side-by-side splits in Neovim and tmux, so keep Ghostty for
+shells:
+
+```toml
+[programs]
+"com.superlogical.fs.browser" = 'kitty --class "$REXTILE_CLASS" rextile pane "$REX_SESSION" "$REX_BLOCK"'
+```
+
+From another machine, a drag copies at most 10 MB.
+
 In the Nix modules, `services.rextile.files.enable = true` does this.
 
 A program's window must take `$REXTILE_CLASS` as its Wayland app ID: that is how rextile places it.
