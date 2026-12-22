@@ -219,7 +219,7 @@ hook = '~/.local/bin/rextile-hook'
 ```
 
 `rextile-files`, the flake's `files` package, is such a program: a native file browser that you can
-drag this machine's files into and out of. It shows files beside the list, or with `o` in Rex's
+drag files into and out of. It shows files beside the list, or with `o` in Rex's
 viewer. It finds the pane by itself:
 
 ```toml

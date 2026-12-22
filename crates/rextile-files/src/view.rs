@@ -1,8 +1,11 @@
 //! The browser's window.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::ops::Range;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use gpui::{
@@ -11,7 +14,7 @@ use gpui::{
     UniformListScrollHandle, Window, div, prelude::*, px, rgb, uniform_list,
 };
 use jiff::Zoned;
-use tokio::runtime::Handle;
+use tokio::{runtime::Handle, sync::watch, task::AbortHandle, time::timeout};
 
 use crate::folder::{Entry, Hidden, Listing, join, split};
 use crate::labels;
@@ -19,7 +22,7 @@ use crate::look::{
     BACKGROUND, FAINT, FOLDER, HOVERED, ICON_SIZE, Icon, LINK, PROBLEM, RESTING, ROW_HEIGHT,
     SELECTED, TEXT, bar, bold, font, hints,
 };
-use crate::server::{Files, Place};
+use crate::server::{Fetched, Files, Limit, Place};
 use crate::viewer::{Beside, Scroll, Step, Viewer};
 
 const OPEN_CLICKS: usize = 2;
@@ -37,6 +40,12 @@ const HINTS: [(&str, &str); 6] = [
     ("y", "copy path"),
     ("q", "close"),
 ];
+
+/// How long the pointer may wait at the window's edge for a file from another machine.
+const EDGE_PATIENCE: Duration = Duration::from_millis(500);
+
+/// What a drag may copy here from another machine unasked, in bytes.
+const UNASKED: u64 = 10 << 20;
 
 /// What the bottom line says, in place of the keys.
 enum Notice {
@@ -69,11 +78,37 @@ pub struct Browser {
     /// The file beside the list.
     viewer: Option<Viewer>,
     keys: Keys,
+    /// By the path of the original.
+    fetches: HashMap<String, Fetch>,
+    /// What was last too big to copy unasked.
+    too_big: Option<String>,
     notice: Option<Notice>,
     font: SharedString,
     home: Option<String>,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
+}
+
+type Copied = Result<Fetched, String>;
+
+/// A copy of another machine's file: other apps take only files of this one.
+struct Fetch {
+    /// What came of it; `None` until then.
+    copied: watch::Receiver<Option<Copied>>,
+    task: AbortHandle,
+    /// Whether the user waits for it, rather than a drag that may come to nothing.
+    awaited: bool,
+}
+
+impl Fetch {
+    fn pending(&self) -> bool {
+        self.copied.borrow().is_none()
+    }
+
+    /// Whether it is here, or on its way.
+    fn useful(&self) -> bool {
+        matches!(*self.copied.borrow(), None | Some(Ok(Fetched::Here(_))))
+    }
 }
 
 /// An entry being dragged.
@@ -92,6 +127,10 @@ impl Render for Dragged {
             .text_color(rgb(TEXT))
             .child(self.entry.name.clone())
     }
+}
+
+fn name(path: &str) -> &str {
+    split(path).map_or(path, |(_, name)| name)
 }
 
 impl Browser {
@@ -115,6 +154,8 @@ impl Browser {
             selected: 0,
             viewer: None,
             keys: Keys::List,
+            fetches: HashMap::new(),
+            too_big: None,
             notice: None,
             font: font(),
             home: std::env::var("HOME").ok(),
@@ -275,6 +316,132 @@ impl Browser {
         self.go(parent.into(), Some(name.into()), window, cx);
     }
 
+    /// Copy a dragged file here, if it is another machine's and small.
+    fn drag(&mut self, path: &str, window: &Window, cx: &mut Context<Self>) {
+        if self.files.place() == Place::Here || self.fetches.get(path).is_some_and(Fetch::useful) {
+            return;
+        }
+        self.fetch(path, Limit::Bytes(UNASKED), window, cx);
+    }
+
+    /// Copy what was too big, or the selection, because the user asks for it.
+    fn copy_here(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.files.place() == Place::Here {
+            return;
+        }
+        let Some(path) = self.too_big.take().or_else(|| self.selected_path()) else {
+            return;
+        };
+        self.fetch(&path, Limit::None, window, cx);
+        if let Some(fetch) = self.fetches.get_mut(&path) {
+            fetch.awaited = true;
+        }
+        let name = name(&path);
+        self.notice = Some(Notice::Done(format!("copying {name} here · esc stops")));
+    }
+
+    fn fetch(&mut self, path: &str, limit: Limit, window: &Window, cx: &mut Context<Self>) {
+        self.forget(path);
+
+        let (done, copied) = watch::channel(None);
+        let (files, wanted) = (self.files.clone(), path.to_string());
+        let task = self.runtime.spawn(async move {
+            let fetched = files.fetch(&wanted, limit).await;
+            // Fails only once nobody waits for it.
+            let _ = done.send(Some(fetched.map_err(|err| format!("{err:#}"))));
+        });
+        let mut arrived = copied.clone();
+        let fetch = Fetch {
+            copied,
+            task: task.abort_handle(),
+            awaited: false,
+        };
+        self.fetches.insert(path.into(), fetch);
+
+        let path = path.to_string();
+        cx.spawn_in(window, async move |browser, cx| {
+            // Fails if it was stopped.
+            if arrived.wait_for(Option::is_some).await.is_err() {
+                return;
+            }
+            // Fails only once the window is gone.
+            let _ = browser.update(cx, |browser, cx| {
+                if browser
+                    .fetches
+                    .get(&path)
+                    .is_some_and(|fetch| fetch.awaited)
+                {
+                    browser.tell(&path);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Say how far a copy is.
+    fn tell(&mut self, path: &str) {
+        let Some(fetch) = self.fetches.get(path) else {
+            return;
+        };
+        let copied = fetch.copied.borrow().clone();
+        let name = name(path);
+        self.notice = Some(match copied {
+            None => Notice::Done(format!("{name} isn't here yet")),
+            Some(Ok(Fetched::Here(_))) => Notice::Done(format!("{name} is here: drag it now")),
+            Some(Ok(Fetched::TooBig(size))) => {
+                self.too_big = Some(path.into());
+                let size = labels::size(size);
+                Notice::Done(format!("{name} is {size}: press c to copy it here"))
+            }
+            Some(Err(problem)) => Notice::Problem(problem),
+        });
+    }
+
+    fn forget(&mut self, path: &str) {
+        if let Some(fetch) = self.fetches.remove(path) {
+            fetch.task.abort();
+        }
+    }
+
+    /// Stop all copies that aren't here yet; whether there were any.
+    fn stop(&mut self) -> bool {
+        let pending = self.fetches.extract_if(|_, fetch| fetch.pending());
+        let stopped = pending.map(|(_, fetch)| fetch.task.abort()).count();
+        stopped > 0
+    }
+
+    /// The file to give another app as the pointer leaves the window, which happens once a drag.
+    fn leaving(&mut self, dragged: &Dragged) -> Option<PathBuf> {
+        let path = &dragged.path;
+        if self.files.place() == Place::Here {
+            return Some(path.into());
+        }
+
+        let mut copied = self.fetches.get(path)?.copied.clone();
+        let copied = self.runtime.block_on(async {
+            let copied = timeout(EDGE_PATIENCE, copied.wait_for(Option::is_some)).await;
+            copied.ok()?.ok()?.clone()
+        });
+        if let Some(Ok(Fetched::Here(copy))) = copied {
+            // The next drag gets the file as it is by then.
+            self.fetches.remove(path);
+            return Some(copy);
+        }
+        if let Some(fetch) = self.fetches.get_mut(path) {
+            fetch.awaited = true;
+        }
+        self.tell(path);
+        None
+    }
+
+    /// A drag that ended in the window: its copy isn't needed, unless the user waits for it.
+    fn put_back(&mut self, path: &str) {
+        if self.fetches.get(path).is_some_and(|fetch| !fetch.awaited) {
+            self.forget(path);
+        }
+    }
+
     fn drop_in(&mut self, paths: &ExternalPaths, window: &Window, cx: &mut Context<Self>) {
         let (sources, folder) = (paths.paths().to_vec(), self.listing.path.clone());
         self.ask(
@@ -318,6 +485,8 @@ impl Browser {
             "enter" | "right" | "l" => self.open(window, cx),
             "backspace" | "left" | "h" => self.up(window, cx),
             "/" => self.keys = Keys::Filter,
+            "c" => self.copy_here(window, cx),
+            "escape" if self.stop() => self.notice = Some(Notice::Done("stopped copying".into())),
             "escape" => self.narrow(String::new()),
             "y" => self.copy(self.selected_path(), cx),
             "o" => {
@@ -472,7 +641,7 @@ impl Browser {
             path: join(&self.listing.path, &entry.name),
             entry,
         };
-        let place = self.files.place();
+        let (starts, leaves) = (cx.entity(), cx.entity());
         div()
             .id(index)
             .w_full()
@@ -496,13 +665,16 @@ impl Browser {
                 }
                 cx.notify();
             }))
-            .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
-            .external_drag_payload(move |dragged: &Dragged, _, _| {
-                // TODO: files on another machine must be copied here first.
-                if place == Place::Elsewhere {
-                    return None;
-                }
-                let path = (dragged.path.clone().into(), !dragged.entry.file);
+            .on_drag(dragged, move |dragged, _, window, cx| {
+                starts.update(cx, |browser, cx| browser.drag(&dragged.path, window, cx));
+                cx.new(|_| dragged.clone())
+            })
+            .external_drag_payload(move |dragged: &Dragged, _, cx| {
+                let file = leaves.update(cx, |browser, cx| {
+                    cx.notify();
+                    browser.leaving(dragged)
+                })?;
+                let path = (file, !dragged.entry.file);
                 Some(ExternalDragPayload::Files(FileDragPaths::new([path])))
             })
     }
@@ -604,6 +776,9 @@ impl Render for Browser {
             .on_key_down(cx.listener(Self::key))
             .on_drop(cx.listener(|browser, paths: &ExternalPaths, window, cx| {
                 browser.drop_in(paths, window, cx);
+            }))
+            .on_drop(cx.listener(|browser, dragged: &Dragged, _, _| {
+                browser.put_back(&dragged.path);
             }))
             .size_full()
             .flex()

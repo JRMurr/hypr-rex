@@ -1,5 +1,6 @@
 //! What the browser asks of Rex.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -9,16 +10,19 @@ use percent_encoding::percent_decode_str;
 use rex_client::{
     Server,
     control::{Block, Control, lost},
+    cp,
     data::Stream,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::{
     process::Command,
-    sync::Mutex,
+    sync::{Mutex, Notify},
     task::spawn_blocking,
     time::{sleep, timeout},
 };
+
+use uuid::Uuid;
 
 use crate::contents::Contents;
 use crate::folder::Listing;
@@ -39,6 +43,45 @@ pub enum Place {
     Elsewhere,
 }
 
+/// How much may be copied here.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Limit {
+    Bytes(u64),
+    None,
+}
+
+/// What came of a copy.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Fetched {
+    /// Where it is, in a folder of its own.
+    Here(PathBuf),
+    /// Its size. Nothing was copied.
+    TooBig(u64),
+}
+
+/// A folder that goes, with what is in it, unless its copy finishes: a stopped `rex cp` leaves
+/// what it got so far.
+struct Unfinished(Option<PathBuf>);
+
+impl Unfinished {
+    fn path(&self) -> &Path {
+        self.0.as_deref().unwrap_or(Path::new(""))
+    }
+
+    fn finish(mut self) -> PathBuf {
+        self.0.take().unwrap_or_default()
+    }
+}
+
+impl Drop for Unfinished {
+    fn drop(&mut self) {
+        if let Some(folder) = self.0.take() {
+            // What can't be removed stays until /tmp is cleared.
+            let _ = std::fs::remove_dir_all(folder);
+        }
+    }
+}
+
 /// A file browser's pane, and the machine it is on.
 pub struct Files {
     endpoint: String,
@@ -47,6 +90,8 @@ pub struct Files {
     helper: Block,
     /// The host the pane runs on, when not the server.
     host: Option<String>,
+    /// Told when the browser goes, which copies must not outlive.
+    leaving: Notify,
 }
 
 #[derive(Deserialize)]
@@ -92,6 +137,7 @@ impl Files {
             },
             pane,
             host,
+            leaving: Notify::new(),
         })
     }
 
@@ -193,14 +239,56 @@ impl Files {
             ensure!(!listing.holds(name), "{name} is already there");
         }
 
-        let output = Command::new("rex")
+        let mut args: Vec<OsString> = sources.iter().map(Into::into).collect();
+        args.push(format!(":{}/", folder.trim_end_matches('/')).into());
+        self.cp(args).await
+    }
+
+    /// Copy a file or folder of the pane's machine here, unless it is over the limit.
+    pub async fn fetch(&self, path: &str, limit: Limit) -> Result<Fetched> {
+        ensure!(self.host.is_none(), "can't copy from another host yet");
+        if let Limit::Bytes(limit) = limit {
+            let size = self.size(path).await?;
+            if size > limit {
+                return Ok(Fetched::TooBig(size));
+            }
+        }
+
+        let folder = Unfinished(Some(cp::folder()?));
+        let source = format!(":{}", cp::literal(path));
+        self.cp([source.into(), folder.path().into()]).await?;
+        Ok(Fetched::Here(folder.finish().join(name(Path::new(path))?)))
+    }
+
+    /// The bytes that a file, or all in a folder, comes to.
+    async fn size(&self, path: &str) -> Result<u64> {
+        #[derive(Deserialize)]
+        struct Download {
+            size: u64,
+        }
+        // Prepares a download, which Rex gives up when nobody comes for it.
+        let args = json!({
+            "ref": format!("download:{}", Uuid::new_v4()),
+            "paths": [cp::literal(path)],
+            "recursive": true,
+        });
+        let control = self.control.lock().await.clone();
+        let download: Download = control.terminal(&self.pane, "download_begin", args).await?;
+        Ok(download.size)
+    }
+
+    /// Run `rex cp`, which stops if this is dropped.
+    async fn cp(&self, args: impl IntoIterator<Item = OsString>) -> Result<()> {
+        let copying = Command::new("rex")
             .args(["-S", &self.endpoint, "--autostart=false", "cp", "-r", "--"])
-            .args(sources)
-            .arg(format!(":{}/", folder.trim_end_matches('/')))
+            .args(args)
             .stdin(Stdio::null())
-            .output()
-            .await
-            .context("running rex cp")?;
+            .kill_on_drop(true)
+            .output();
+        let output = tokio::select! {
+            output = copying => output.context("running rex cp")?,
+            () = self.leaving.notified() => bail!("the browser closed"),
+        };
         ensure!(
             output.status.success(),
             "{}",
@@ -216,6 +304,7 @@ impl Files {
 
     /// Close what only this browser uses. The pane stays.
     pub async fn leave(&self) -> Result<()> {
+        self.leaving.notify_waiters();
         self.close_block(&self.helper).await
     }
 
@@ -292,6 +381,9 @@ mod tests {
     const PANE: &str = "block:pane";
     const HELPER: &str = "block:helper";
 
+    /// Of all that is downloaded.
+    const SIZE: u64 = 4096;
+
     type Calls = Arc<Mutex<Vec<(String, Value)>>>;
 
     /// A server whose session holds `blocks`, and the calls it gets.
@@ -313,6 +405,9 @@ mod tests {
                     "status": "ok",
                     "entries": [{"name": "report.pdf", "file": true}, {"name": "photos"}],
                     "truncated": false,
+                })),
+                ("block.method", Some("download_begin")) => Answer::Ok(json!({
+                    "ticket": "", "expires_in_ms": 1, "roots": 1, "entries": 1, "size": SIZE,
                 })),
                 _ => Answer::Ok(json!({})),
             }
@@ -382,6 +477,103 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(refused.to_string(), "report.pdf is already there");
+    }
+
+    /// Stands in for `rex cp`, which reads patterns in what it copies.
+    #[tokio::test]
+    async fn a_file_is_fetched_by_its_exact_name() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (files, _) = files("fetch", json!([{"block_id": PANE}])).await;
+        let bin = scratch("fetch-bin");
+        let script = "#!/bin/sh\nfor to; do from=$last; last=$to; done\n\
+                      printf %s \"$from\" > \"$to/notes[1].txt\"\n";
+        std::fs::write(bin.join("rex"), script).unwrap();
+        std::fs::set_permissions(bin.join("rex"), PermissionsExt::from_mode(0o755)).unwrap();
+        // SAFETY: each test has a process of its own, and nothing reads the environment yet.
+        unsafe { std::env::set_var("PATH", &bin) };
+
+        let fetched = files.fetch("/srv/notes[1].txt", Limit::Bytes(SIZE)).await;
+        let Fetched::Here(copy) = fetched.unwrap() else {
+            panic!("not copied");
+        };
+        assert!(copy.ends_with("notes[1].txt"));
+        let asked = std::fs::read_to_string(&copy).unwrap();
+        assert_eq!(asked, r":/srv/notes\[1\].txt");
+        let mode = copy.parent().unwrap().metadata().unwrap().permissions();
+        assert_eq!(mode.mode() & 0o777, 0o700);
+    }
+
+    /// Stands in for a `rex cp` with much to copy, and gives where copies go.
+    fn endless_cp(name: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (bin, copies) = (
+            scratch(&format!("{name}-bin")),
+            scratch(&format!("{name}-copies")),
+        );
+        let script = "#!/bin/sh\nfor to; do :; done\n: > \"$to/part\"\nwhile :; do :; done\n";
+        std::fs::write(bin.join("rex"), script).unwrap();
+        std::fs::set_permissions(bin.join("rex"), PermissionsExt::from_mode(0o755)).unwrap();
+        // SAFETY: each test has a process of its own, and nothing reads the environment yet.
+        unsafe {
+            std::env::set_var("PATH", &bin);
+            std::env::set_var("TMPDIR", &copies);
+        }
+        copies
+    }
+
+    /// Wait until a copy has begun, or none is left.
+    async fn until_begun(copies: &Path, begun: bool) {
+        let parts = || {
+            let mut folders = std::fs::read_dir(copies).unwrap().flatten();
+            folders.any(|folder| !begun || folder.path().join("part").exists())
+        };
+        let waiting = async {
+            while parts() != begun {
+                sleep(START_POLL).await;
+            }
+        };
+        timeout(rex_fake::PATIENCE, waiting).await.expect("in time");
+    }
+
+    #[tokio::test]
+    async fn a_stopped_copy_leaves_nothing() {
+        let (files, _) = files("stopped", json!([{"block_id": PANE}])).await;
+        let copies = endless_cp("stopped");
+        let files = Arc::new(files);
+        let copying = files.clone();
+        let task = tokio::spawn(async move { copying.fetch("/srv/disk.img", Limit::None).await });
+
+        until_begun(&copies, true).await;
+        task.abort();
+        until_begun(&copies, false).await;
+    }
+
+    #[tokio::test]
+    async fn leaving_stops_copies() {
+        let (files, _) = files("leaving", json!([{"block_id": PANE}])).await;
+        let copies = endless_cp("leaving");
+        let files = Arc::new(files);
+        let copying = files.clone();
+        let task = tokio::spawn(async move { copying.fetch("/srv/disk.img", Limit::None).await });
+
+        until_begun(&copies, true).await;
+        files.leave().await.unwrap();
+        let stopped = timeout(rex_fake::PATIENCE, task).await.expect("in time");
+        assert!(stopped.unwrap().is_err());
+        until_begun(&copies, false).await;
+    }
+
+    #[tokio::test]
+    async fn what_is_over_the_limit_isnt_copied() {
+        let (files, _) = files("limit", json!([{"block_id": PANE}])).await;
+        // SAFETY: as above. Without `rex`, a copy fails.
+        unsafe { std::env::set_var("PATH", "") };
+
+        let fetched = files.fetch("/srv/disk.img", Limit::Bytes(SIZE - 1)).await;
+        assert_eq!(fetched.unwrap(), Fetched::TooBig(SIZE));
+        assert!(files.fetch("/srv/disk.img", Limit::None).await.is_err());
     }
 
     #[hegel::test]

@@ -2,6 +2,7 @@
 
 pub mod apc;
 pub mod control;
+pub mod cp;
 pub mod data;
 pub mod event;
 pub mod link;

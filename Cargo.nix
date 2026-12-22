@@ -27469,6 +27469,11 @@ let
               "time"
             ];
           }
+          {
+            name = "uuid";
+            packageId = "uuid";
+            features = [ "v4" ];
+          }
           "zed-font-kit"
         ];
         devDependencies = [
