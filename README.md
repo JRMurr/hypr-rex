@@ -58,6 +58,7 @@ Then import the module in your home-manager config, with your server's address:
     enable = true;
     settings.server = "unix:///run/user/<user id>/rex/server.sock"; # your address from above
     # target = "sway-session.target"; # on sway
+    # files.enable = true; # a native file browser; see Config
   };
 }
 ```
@@ -225,6 +226,8 @@ viewer. It finds the pane by itself:
 [programs]
 "com.superlogical.fs.browser" = "rextile-files"
 ```
+
+In the Nix modules, `services.rextile.files.enable = true` does this.
 
 A program's window must take `$REXTILE_CLASS` as its Wayland app ID: that is how rextile places it.
 `$REX_SERVER`, `$REX_SESSION` and `$REX_BLOCK` name its pane, so `rex` commands act on it and
