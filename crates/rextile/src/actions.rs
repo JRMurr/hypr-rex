@@ -348,7 +348,7 @@ fn open_port(session: &SessionEntry, tab: &TabEntry, port: &ListedPort) -> Actio
 
 #[cfg(test)]
 mod tests {
-    use clap::Parser;
+    use clap::{CommandFactory, FromArgMatches, Parser};
     use hegel::generators::{integers, sampled_from, vecs};
 
     use super::*;
@@ -440,9 +440,14 @@ mod tests {
             .flat_map(|s| s.windows.iter().map(move |t| port(s, t)))
             .collect();
 
+        // Once: building it takes far longer than parsing.
+        let mut cli = crate::Cli::command();
         for action in of(&listing, &ports) {
             let argv = argv(&action);
-            if let Err(err) = crate::Cli::try_parse_from(&argv) {
+            let parsed = cli
+                .try_get_matches_from_mut(&argv)
+                .and_then(|matches| crate::Cli::from_arg_matches(&matches));
+            if let Err(err) = parsed {
                 panic!("{argv:?}: {err}");
             }
         }
