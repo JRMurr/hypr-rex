@@ -10,7 +10,6 @@ mod menu;
 mod model;
 mod pane;
 mod queries;
-mod rex;
 mod screen;
 mod status;
 mod sway;
@@ -30,7 +29,7 @@ use clap::{Parser, Subcommand};
 use config::Config;
 use daemon::ipc::{self, MoveTab, NewHost, NewSession, Open, Rename, Request, Side};
 use listing::ForwardEntry;
-use rex::{Server, control::Block};
+use rex_client::{Server, control::Block};
 
 /// Shown below `--help`'s commands.
 const NAMING: &str =

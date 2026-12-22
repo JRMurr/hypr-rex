@@ -5,6 +5,14 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use rex_client::{
+    Server,
+    apc::{Piece, Splitter},
+    control::{Block, Control, Lost, Refusal, unless_lost},
+    data::{Next, Resume, Stream},
+    event::Event as RexEvent,
+    link::{Signal, Signals, link},
+};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt, Stdout},
@@ -18,16 +26,7 @@ use crate::{
     daemon::ipc::{self, Open, Request},
     input::Utf8Chunks,
     model::{Labels, View, block_class},
-    queries,
-    rex::{
-        Server,
-        apc::{Piece, Splitter},
-        control::{Block, Control, Lost, Refusal, unless_lost},
-        data::{Next, Resume, Stream},
-        event::Event as RexEvent,
-        link::{Signal, Signals, link},
-    },
-    screen, title, tty,
+    queries, screen, title, tty,
     wm::{self, Event},
 };
 

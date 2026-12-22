@@ -1,6 +1,5 @@
 //! Stand-ins for a Rex server and for a window manager, so tests can drive the daemon and panes.
 
-mod rex;
 mod wm;
 
 use anyhow::Result;
@@ -10,7 +9,7 @@ use tokio::io::{AsyncWriteExt, DuplexStream};
 
 use crate::model::{Direction, Split, TERMINAL_CREATOR, Tree};
 use crate::wm::{Event, Events};
-pub use rex::{Answer, PATIENCE, fake_rex, scratch};
+pub use rex_fake::{Answer, PATIENCE, fake_rex, scratch};
 pub use wm::FakeWm;
 
 /// A `session.view` result: one tab holding `blocks`, side by side.

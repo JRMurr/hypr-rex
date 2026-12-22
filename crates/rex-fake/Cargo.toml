@@ -1,0 +1,10 @@
+[package]
+name = "rex-fake"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+futures-util.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "rt", "time"] }
+tokio-tungstenite.workspace = true

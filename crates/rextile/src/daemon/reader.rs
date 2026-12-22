@@ -14,10 +14,10 @@ use tokio::sync::mpsc;
 use super::hosts::Listed;
 use crate::config::Programs;
 use crate::model::{LOCAL, Session, View};
-use crate::rex::control::{Block, Control, lost, refused};
-use crate::rex::event::Event;
-use crate::rex::link::{Signal, Signals};
 use crate::status::Reports;
+use rex_client::control::{Block, Control, lost, refused};
+use rex_client::event::Event;
+use rex_client::link::{Signal, Signals};
 
 const SESSION_NOT_FOUND: &str = "session_not_found";
 
@@ -313,8 +313,8 @@ mod tests {
 
     use super::super::rig::{BLOCK, SESSION, one_session};
     use super::*;
-    use crate::rex::Server;
     use crate::testing::{Answer, PATIENCE, fake_rex, scratch};
+    use rex_client::Server;
 
     const OTHER: &str = "session:other";
 

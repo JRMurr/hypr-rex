@@ -1,4 +1,4 @@
-//! A stand-in for a Rex server. Shared with tests/, so it uses nothing else of the crate.
+//! A stand-in for a Rex server, for tests.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -49,7 +49,6 @@ pub enum Answer {
 type Handler = dyn Fn(&str, &Value) -> Answer + Send + Sync;
 
 /// What the fake Rex does with one connection for a block's stream.
-#[allow(dead_code, reason = "played by tests/pane.rs")]
 pub enum Play {
     /// Accept the stream, send these bytes, and hold it open.
     Hold(Vec<u8>),
