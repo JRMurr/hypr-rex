@@ -5,17 +5,12 @@ edition.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-async-trait = "0.1.92"
-base64.workspace = true
 clap = { version = "4.6.10", features = ["derive", "env"] }
-crossterm = "0.29.0"
 futures-util.workspace = true
-# Pinned: nix/ghostty.nix fetches the libghostty source this version was built from.
-ghostty-vt = "=0.9.0"
-# Only to turn on `pkg-config`: link nix/ghostty.nix's prebuilt libghostty-vt instead of running Zig.
-ghostty-vt-sys = { version = "=0.9.0", features = ["pkg-config"] }
-percent-encoding = "2.3.2"
+percent-encoding.workspace = true
 rex-client.workspace = true
+rextile-vt.workspace = true
+rextile-wm.workspace = true
 rustix = { version = "1", features = ["process"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -29,6 +24,6 @@ path = "src/main.rs"
 
 [dev-dependencies]
 hegeltest.workspace = true
-mlua = { version = "0.11", features = ["lua54", "vendored", "serialize"] }
 rex-fake.workspace = true
+rextile-wm = { workspace = true, features = ["testing"] }
 rustix = { version = "1", features = ["process", "pty", "termios"] }

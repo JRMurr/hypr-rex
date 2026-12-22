@@ -51,7 +51,8 @@
   # crate2nix-generate.json or `--no-embed-lib`). `appliedCargoNix` of
   # tools.nix and crate2nix's flake-parts module pass it.
   # By default, the library of the crate2nix that generated this file, if
-  # it is in the store (and the evaluation may read it).
+  # it is in the store (and the evaluation may read it), or fetched from its
+  # repository.
   crate2nixLib ?
     if
       builtins.pathExists "/nix/store/ak9n7w5c10zi2zjs9422iixilp18cnb2-crate2nix-lib/crate2nix/templates/nix/crate2nix/lib.nix"
@@ -60,7 +61,15 @@
         cargoNixLib = import "/nix/store/ak9n7w5c10zi2zjs9422iixilp18cnb2-crate2nix-lib/crate2nix/templates/nix/crate2nix/lib.nix";
       }
     else
-      throw "crate2nix: this Cargo.nix was generated without embedding crate2nix's library, and the one of the crate2nix that generated it isn't available (not in the store, or the evaluation may not read it): pass `crate2nixLib = crate2nix.lib;` (crate2nix's flake) or `crate2nixLib = import <crate2nix>/tools.nix { inherit pkgs; };`.",
+      {
+        cargoNixLib = import (
+          fetchTarball {
+            url = "https://github.com/nix-community/crate2nix/archive/2142ab1db448fa8a42d1aa1166ecb425c2ba52e6.tar.gz";
+            sha256 = "sha256-PAZu7Ft0SDIhsaoAoWpRIohfYzn3genSGt8fFCPzXDk=";
+          }
+          + "/crate2nix/templates/nix/crate2nix/lib.nix"
+        );
+      },
 }@cargoNixArgs:
 
 let
@@ -130,6 +139,8 @@ let
       "rex-client" = "rex-client";
       "rex-fake" = "rex-fake";
       "rextile" = "rextile";
+      "rextile-vt" = "rextile-vt";
+      "rextile-wm" = "rextile-wm";
     };
 
     # The feature options `cargo metadata` resolved the features of this file
@@ -4143,8 +4154,6 @@ let
         localCrate = "/crates/rextile";
         dependencies = [
           "anyhow"
-          "async-trait"
-          "base64"
           {
             name = "clap";
             packageId = "clap";
@@ -4153,16 +4162,11 @@ let
               "env"
             ];
           }
-          "crossterm"
           "futures-util"
-          "ghostty-vt"
-          {
-            name = "ghostty-vt-sys";
-            packageId = "ghostty-vt-sys";
-            features = [ "pkg-config" ];
-          }
           "percent-encoding"
           "rex-client"
+          "rextile-vt"
+          "rextile-wm"
           {
             name = "rustix";
             packageId = "rustix";
@@ -4197,16 +4201,12 @@ let
         ];
         devDependencies = [
           "hegeltest"
-          {
-            name = "mlua";
-            packageId = "mlua";
-            features = [
-              "lua54"
-              "vendored"
-              "serialize"
-            ];
-          }
           "rex-fake"
+          {
+            name = "rextile-wm";
+            packageId = "rextile-wm";
+            features = [ "testing" ];
+          }
           {
             name = "rustix";
             packageId = "rustix";
@@ -4218,6 +4218,95 @@ let
           }
         ];
 
+      };
+      "rextile-vt" = rec {
+        crateName = "rextile-vt";
+        version = "0.1.0";
+        edition = "2024";
+        hasLib = true;
+        examples = [ ];
+        benches = [ ];
+        sourceRoots = [ "src/lib.rs" ];
+        localCrate = "/crates/rextile-vt";
+        dependencies = [
+          "anyhow"
+          "base64"
+          "crossterm"
+          "ghostty-vt"
+          {
+            name = "ghostty-vt-sys";
+            packageId = "ghostty-vt-sys";
+            features = [ "pkg-config" ];
+          }
+        ];
+        devDependencies = [
+          "hegeltest"
+        ];
+
+      };
+      "rextile-wm" = rec {
+        crateName = "rextile-wm";
+        version = "0.1.0";
+        edition = "2024";
+        hasLib = true;
+        examples = [ ];
+        benches = [ ];
+        sourceRoots = [ "src/lib.rs" ];
+        localCrate = "/crates/rextile-wm";
+        dependencies = [
+          "anyhow"
+          "async-trait"
+          "futures-util"
+          {
+            name = "hegeltest";
+            packageId = "hegeltest";
+            optional = true;
+          }
+          {
+            name = "rex-fake";
+            packageId = "rex-fake";
+            optional = true;
+          }
+          {
+            name = "serde";
+            packageId = "serde";
+            features = [ "derive" ];
+          }
+          "serde_json"
+          {
+            name = "tokio";
+            packageId = "tokio";
+            features = [
+              "rt"
+              "macros"
+              "net"
+              "io-util"
+              "process"
+              "time"
+              "sync"
+            ];
+          }
+        ];
+        devDependencies = [
+          "hegeltest"
+          {
+            name = "mlua";
+            packageId = "mlua";
+            features = [
+              "lua54"
+              "vendored"
+              "serialize"
+            ];
+          }
+          "rex-fake"
+        ];
+        features = {
+          "testing" = [
+            "dep:hegeltest"
+            "dep:rex-fake"
+          ];
+        };
+        resolvedDefaultFeatures = [ "testing" ];
       };
       "ring" = rec {
         crateName = "ring";

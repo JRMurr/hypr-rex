@@ -574,7 +574,7 @@ mod tests {
     use super::ipc::{MoveTab, NewSession, Rename, open};
     use super::ipc::{Request, send};
     use super::rig::{BLOCK, Rig, SESSION, TAB, one_session};
-    use crate::config::Programs;
+    use crate::model::Programs;
     use crate::model::{Direction, Intent, Split, TERMINAL_CREATOR, Tree, block_class, workspace};
     use crate::testing::{Answer, PATIENCE, eventually, fake_rex, scratch, view};
     use crate::wm::{Event, Rearranged, Wm};
@@ -699,8 +699,11 @@ mod tests {
             _ => one_session(method, payload),
         })
         .await;
-        rig.until(|listing| listing.contains(r#"{"connected":true,"label":"desk"}"#))
-            .await;
+        rig.until(|listing| {
+            let listing: Value = serde_json::from_str(listing).unwrap();
+            listing["hosts"][0] == json!({"label": "desk", "connected": true})
+        })
+        .await;
 
         let own = |listing: Value| listing["sessions"][0]["host"].is_null();
         assert!(own(send(&Request::Ls).await.unwrap()), "as read");

@@ -1,19 +1,17 @@
 //! `~/.config/rextile/config.toml`.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
+
+use crate::model::Programs;
 
 const DEFAULT_TERMINAL: &str = "ghostty";
 const DEFAULT_REX: &str = "rex";
 const DEFAULT_SPAWN_TIMEOUT_SECS: u64 = 10;
 /// dmenu-style: entries on stdin, the pick on stdout. The prompt is in `$REXTILE_PROMPT`.
 const DEFAULT_MENU: &str = r#"rofi -dmenu -i -p "$REXTILE_PROMPT""#;
-
-/// The command that shows each type of pane, by its Rex flavor.
-pub type Programs = BTreeMap<String, String>;
 
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]

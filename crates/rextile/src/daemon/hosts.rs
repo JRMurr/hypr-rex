@@ -8,8 +8,8 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use super::reader::{self, News, Told};
-use crate::config::Programs;
 use crate::model::LOCAL;
+use crate::model::Programs;
 use rex_client::Server;
 use rex_client::control::Control;
 use rex_client::link::link;

@@ -1202,24 +1202,47 @@ name = "rextile"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "async-trait",
- "base64",
  "clap",
- "crossterm",
  "futures-util",
- "ghostty-vt",
- "ghostty-vt-sys",
  "hegeltest",
- "mlua",
  "percent-encoding",
  "rex-client",
  "rex-fake",
+ "rextile-vt",
+ "rextile-wm",
  "rustix",
  "serde",
  "serde_json",
  "tokio",
  "tokio-tungstenite",
  "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
+name = "rextile-vt"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "crossterm",
+ "ghostty-vt",
+ "ghostty-vt-sys",
+ "hegeltest",
+]
+
+[[package]]
+name = "rextile-wm"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "futures-util",
+ "hegeltest",
+ "mlua",
+ "rex-fake",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

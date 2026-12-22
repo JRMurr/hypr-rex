@@ -1,23 +1,11 @@
 mod actions;
-mod changes;
 mod config;
 mod daemon;
 mod events;
-mod hypr;
-mod input;
 mod listing;
 mod menu;
-mod model;
 mod pane;
-mod queries;
-mod screen;
 mod status;
-mod sway;
-#[cfg(test)]
-mod testing;
-mod title;
-mod tty;
-mod wm;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -30,6 +18,10 @@ use config::Config;
 use daemon::ipc::{self, MoveTab, NewHost, NewSession, Open, Rename, Request, Side};
 use listing::ForwardEntry;
 use rex_client::{Server, control::Block};
+use rextile_vt::{input, queries, screen, title, tty};
+#[cfg(test)]
+use rextile_wm::testing;
+use rextile_wm::{changes, model, wm};
 
 /// Shown below `--help`'s commands.
 const NAMING: &str =

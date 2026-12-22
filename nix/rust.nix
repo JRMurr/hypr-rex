@@ -15,13 +15,16 @@ let
   toolchain = pkgs.rust-bin.fromRustupToolchainFile ../rust-toolchain.toml;
   tools = import "${crate2nix}/tools.nix" { inherit pkgs; };
 
-  # With the fixtures that tests read.
-  testSource = lib.fileset.toSource {
-    root = ../.;
-    fileset = lib.fileset.unions [
-      ../crates/rextile
-      ../docs/fixtures
-    ];
+  # A crate's tests, with the fixtures that they read.
+  withFixtures = crate: {
+    test.build.src = lib.fileset.toSource {
+      root = ../.;
+      fileset = lib.fileset.unions [
+        (../crates + "/${crate}")
+        ../docs/fixtures
+      ];
+    };
+    test.build.workspaceMember = "crates/${crate}";
   };
 
   workspace = pkgs.callPackage ../Cargo.nix {
@@ -49,10 +52,9 @@ let
         '';
         postInstall = "mkdir -p $lib/share && cp -r lua-* $lib/share/";
       };
-      crates.rextile = {
-        test.build.src = testSource;
-        test.build.workspaceMember = "crates/rextile";
-      };
+      crates.rextile = withFixtures "rextile";
+      crates.rextile-vt = withFixtures "rextile-vt";
+      crates.rextile-wm = withFixtures "rextile-wm";
     };
   };
   members = workspace.workspaceMembers;
@@ -84,9 +86,11 @@ in
     // {
       rex-client-tests = tests "rex-client" { };
       rextile-tests = tests "rextile" { };
+      rextile-vt-tests = tests "rextile-vt" { };
+      rextile-wm-tests = tests "rextile-wm" { };
     }
     // lib.optionalAttrs pkgs.stdenv.isLinux {
-      sway-client = tests "rextile" {
+      sway-client = tests "rextile-wm" {
         name = "sway-client";
         select = "--ignored";
         # One sway for all of them: one after another.
