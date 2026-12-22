@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 
 pub const TERMINAL_CREATOR: &str = "com.superlogical.terminal";
+/// The kind of interface that rextile can draw.
+const TERMINAL_UI: &str = "terminal";
 const TILED: &str = "tiled";
 const BLOCK_PREFIX: &str = "block:";
 /// Ghostty's `--class` for a pane: a GTK application id, so no colon. Each block gets its own.
@@ -258,7 +260,7 @@ fn terminal_tree(window: &ViewWindow) -> Option<Tree> {
                 layer
                     .blocks
                     .iter()
-                    .any(|b| b.block_id == id && b.creator_name == TERMINAL_CREATOR)
+                    .any(|b| b.block_id == id && b.is_terminal())
             };
             Tree::prune(layer.layout.as_ref()?, &terminal)
         })
@@ -378,6 +380,19 @@ pub struct BlockInfo {
     /// The host it runs on, when not its server.
     #[serde(default)]
     pub host: Option<String>,
+    /// The kinds of interface it has. Older Rex servers leave it out.
+    #[serde(default)]
+    pub ui: Option<Vec<String>>,
+}
+
+impl BlockInfo {
+    /// Whether it is drawn as a terminal: a shell, or another block such as a file viewer.
+    fn is_terminal(&self) -> bool {
+        match &self.ui {
+            Some(kinds) => kinds.iter().any(|kind| kind == TERMINAL_UI),
+            None => self.creator_name == TERMINAL_CREATOR,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -460,16 +475,36 @@ mod tests {
     #[test]
     fn from_view_prunes_other_block_kinds_from_the_tree() {
         let mut view = fixture("view-right");
-        view.windows[0].layers[0].blocks[0].creator_name = "com.example.browser".into();
+        view.windows[0].layers[0].blocks[0].ui = Some(vec!["web".into()]);
         let session = Session::from_view(&view);
         let kept = session.windows[0].blocks[0].clone();
         assert_eq!(session.windows[0].tree, Some(Tree::Leaf(kept)));
     }
 
+    /// A block says how to draw it; one from a Rex that doesn't say goes by its creator.
+    #[hegel::test]
+    fn a_block_drawn_as_a_terminal_is_kept(tc: hegel::TestCase) {
+        use hegel::generators::{optional, sampled_from, vecs};
+        const VIEWER: &str = "com.superlogical.viewer";
+
+        let creator = tc.draw(sampled_from(vec![TERMINAL_CREATOR, VIEWER]));
+        let ui = tc.draw(optional(vecs(sampled_from(vec!["web", "terminal"]))));
+        let block: BlockInfo = serde_json::from_value(serde_json::json!({
+            "block_id": "block:1", "creator_name": creator, "ui": ui,
+        }))
+        .unwrap();
+
+        let expected = match &ui {
+            Some(ui) => ui.contains(&"terminal"),
+            None => creator == TERMINAL_CREATOR,
+        };
+        assert_eq!(block.is_terminal(), expected);
+    }
+
     #[test]
     fn from_view_skips_other_block_kinds() {
         let mut view = fixture("view-right");
-        view.windows[0].layers[0].blocks[0].creator_name = "com.example.browser".into();
+        view.windows[0].layers[0].blocks[0].ui = Some(vec!["web".into()]);
         let skipped = view.windows[0].layers[0].blocks[0].block_id.clone();
 
         let session = Session::from_view(&view);

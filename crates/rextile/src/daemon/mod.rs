@@ -807,7 +807,7 @@ mod tests {
             let asked = Arc::new(AtomicBool::new(false));
             let pane_asked = asked.clone();
             let rig = Rig::start(&format!("silent-{name}"), move |method, payload| {
-                if method != "com.superlogical.terminal.ports" {
+                if method != "block.method" || payload["method"] != "ports" {
                     return one_session(method, payload);
                 }
                 pane_asked.store(true, Ordering::SeqCst);
@@ -831,8 +831,9 @@ mod tests {
         const QUIET: &str = "block:00000000-0000-0000-0000-00000000dddd";
         let rig = Rig::start("other-ports", |method, payload| match method {
             "session.view" => Answer::Ok(view(SESSION, TAB, &[BLOCK, QUIET])),
-            "com.superlogical.terminal.ports" if payload["block_id"] == QUIET => Answer::Silence,
-            "com.superlogical.terminal.ports" => {
+            "block.method" if payload["method"] != "ports" => one_session(method, payload),
+            "block.method" if payload["block_id"] == QUIET => Answer::Silence,
+            "block.method" => {
                 Answer::Ok(json!({"ports": [{"port": 5173, "address": "127.0.0.1"}]}))
             }
             _ => one_session(method, payload),

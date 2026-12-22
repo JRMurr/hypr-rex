@@ -705,7 +705,7 @@ mod tests {
         let typed = Arc::new(Mutex::new(String::new()));
         let written = typed.clone();
         let endpoint = fake_rex(&scratch("moved-tab"), move |method, payload| {
-            if method != "com.superlogical.terminal.write" {
+            if method != "block.method" || payload["method"] != "write" {
                 return Answer::Ok(json!({}));
             }
             if payload["session_id"] == "session:a" {
