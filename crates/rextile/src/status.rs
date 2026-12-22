@@ -7,8 +7,6 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-use crate::model::TERMINAL_CREATOR;
-
 /// What a program says it is doing, least urgent first.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -158,11 +156,8 @@ pub enum Report {
 }
 
 impl Report {
-    /// The block a `block_event`'s payload is about and what changed, if a terminal reported.
+    /// The block a `block_event`'s payload is about and what changed, if it is a report.
     pub fn parse(event: &Value) -> Option<(&str, Self)> {
-        if event["creator_name"] != TERMINAL_CREATOR {
-            return None;
-        }
         let payload = &event["payload"];
         let report = match event["name"].as_str()? {
             "title_changed" => Report::Title(payload["title"].as_str()?.to_string()),
@@ -182,6 +177,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::model::TERMINAL_CREATOR;
 
     const STATES: [State; 5] = [
         State::Idle,
@@ -350,9 +346,13 @@ mod tests {
     #[test]
     fn other_events_are_no_report() {
         assert_eq!(Report::parse(&event("bell", json!({}))), None);
+    }
 
-        let mut other = event("title_changed", json!({"title": "x"}));
-        other["creator_name"] = json!("com.example.browser");
-        assert_eq!(Report::parse(&other), None);
+    #[test]
+    fn a_file_viewer_reports_its_title() {
+        let mut viewer = event("title_changed", json!({"title": "sales.csv"}));
+        viewer["creator_name"] = json!("com.superlogical.viewer");
+        let report = Report::Title("sales.csv".into());
+        assert_eq!(Report::parse(&viewer), Some(("block:1", report)));
     }
 }

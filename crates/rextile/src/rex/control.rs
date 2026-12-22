@@ -17,7 +17,8 @@ const PATH: &str = "/api/control";
 /// The schema revision this client was written against (`docs/schema`).
 const API_REVISION: u32 = 52;
 const CLIENT_NAME: &str = "rextile";
-const TERMINAL_METHODS: &str = "com.superlogical.terminal";
+/// Calls a block's own method by its short name, whichever creator made the block.
+const BLOCK_METHOD: &str = "block.method";
 
 type Reply = oneshot::Sender<Result<Value>>;
 
@@ -126,9 +127,13 @@ impl Control {
         method: &str,
         args: impl Serialize,
     ) -> Result<T> {
-        let payload = json!({"session_id": block.session, "block_id": block.id, "args": args});
-        self.call(&format!("{TERMINAL_METHODS}.{method}"), payload)
-            .await
+        let payload = json!({
+            "session_id": block.session,
+            "block_id": block.id,
+            "method": method,
+            "args": args,
+        });
+        self.call(BLOCK_METHOD, payload).await
     }
 }
 
