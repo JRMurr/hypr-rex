@@ -4,9 +4,21 @@ The daemon also shows the sessions of every host in the server's `hosts.list` (`
 named `label @ host`. `rextile new --host` and the menu create sessions on a host; new tabs go
 to their session's host. A session whose blocks the server runs on one host (`rex new --host`)
 is named with that host too, and its new tabs and splits run there. Endpoints take `rex -S` forms: a socket path, `https://`, `wss://` or a bare
-`host[:port]` for TLS (a tailnet address), `http://` or `ws://` for plain TCP. When Rex or a host
+`host[:port]` for TLS (a tailnet address), `http://` or `ws://` for plain TCP, `ssh://` for
+[SSH](#ssh). When Rex or a host
 goes away, its windows stay, titled `[disconnected]`, and come back with it; what is typed
 meanwhile is dropped.
+
+## SSH
+
+```sh
+rex hosts add studio ssh://alice@studio:2222
+```
+
+This runs your own `ssh`, so `ssh_config` aliases, keys and the agent apply. It can't ask you
+anything: `ssh studio` must log in without a password, passphrase or host key prompt. `rex` must be
+on the `PATH` of commands run over SSH there, and its server running (`rex server install
+ssh://studio` sets both up). Panes share one login.
 
 ## `rex open`
 

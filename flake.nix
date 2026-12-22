@@ -130,6 +130,11 @@
               rex = rex.packages.${system}.rex;
               module = self.nixosModules.default;
             };
+            vm-ssh = import ./nix/vm-ssh-test.nix {
+              inherit pkgs;
+              rex = rex.packages.${system}.rex;
+              module = self.nixosModules.default;
+            };
             hm-module = import ./nix/hm-test.nix {
               inherit pkgs home-manager;
               module = self.homeManagerModules.default;

@@ -1,5 +1,5 @@
 //! What carries a WebSocket to Rex: a Unix socket for a local server, TLS over TCP for a
-//! tailnet one, or plain TCP for an address that asks for it.
+//! tailnet one, plain TCP or `ssh` for an address that asks for it.
 
 use std::io;
 use std::net::Ipv6Addr;
@@ -14,14 +14,15 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpStream, UnixStream};
 use tokio_rustls::{TlsConnector, client::TlsStream};
 
+use super::ssh::{self, Tunnel};
+
 const UNIX_SCHEME: &str = "unix://";
 const TLS_SCHEMES: [&str; 2] = ["https://", "wss://"];
 const PLAIN_SCHEMES: [&str; 2] = ["http://", "ws://"];
-/// `rex` tunnels through `ssh` for these.
 const SSH_SCHEME: &str = "ssh://";
 const HTTPS_PORT: u16 = 443;
 const HTTP_PORT: u16 = 80;
-/// The host name a request over a Unix socket names; any works.
+/// The host name a request to a server's own socket names; any works.
 const SOCKET_HOST: &str = "localhost";
 
 /// Whether a TCP endpoint speaks TLS.
@@ -44,12 +45,18 @@ impl Tls {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Endpoint {
     Unix(PathBuf),
-    Tcp { host: String, port: u16, tls: Tls },
+    Tcp {
+        host: String,
+        port: u16,
+        tls: Tls,
+    },
+    /// `ssh://[user@]host[:port]`, as `ssh` takes it.
+    Ssh(String),
 }
 
 impl Endpoint {
     /// `unix:///path` or a path for a socket; `https://` or `wss://` for TLS; `http://` or
-    /// `ws://` for plain TCP. A bare `host[:port]` gives two to try in order, as `rex` does: TLS,
+    /// `ws://` for plain TCP; `ssh://` for the server a login there finds. A bare `host[:port]` gives two to try in order, as `rex` does: TLS,
     /// as a tailnet address is served, then plain.
     pub fn parse(text: &str) -> Result<Vec<Self>> {
         if let Some(path) = text.strip_prefix(UNIX_SCHEME) {
@@ -59,10 +66,11 @@ impl Endpoint {
             return Ok(vec![Self::Unix(text.into())]);
         }
 
-        ensure!(
-            !text.starts_with(SSH_SCHEME),
-            "{SSH_SCHEME} isn't supported: {text}"
-        );
+        if let Some(rest) = text.strip_prefix(SSH_SCHEME) {
+            let login = rest.trim_end_matches('/');
+            check_login(login).with_context(|| format!("bad endpoint {text}"))?;
+            return Ok(vec![Self::Ssh(format!("{SSH_SCHEME}{login}"))]);
+        }
         let (rest, tried): (_, &[Tls]) = if let Some(rest) = strip_any(text, &TLS_SCHEMES) {
             (rest, &[Tls::On])
         } else if let Some(rest) = strip_any(text, &PLAIN_SCHEMES) {
@@ -83,7 +91,7 @@ impl Endpoint {
     /// The host requests name, with its port when that isn't the scheme's own.
     pub fn authority(&self) -> String {
         match self {
-            Self::Unix(_) => SOCKET_HOST.into(),
+            Self::Unix(_) | Self::Ssh(_) => SOCKET_HOST.into(),
             Self::Tcp { host, port, tls } if *port == tls.usual_port() => bracketed(host),
             Self::Tcp { host, port, .. } => format!("{}:{port}", bracketed(host)),
         }
@@ -110,6 +118,11 @@ impl Endpoint {
                 let tls = connector().connect(name, tcp).await?;
                 Ok(Transport::Tls(Box::new(tls)))
             }
+            Self::Ssh(address) => {
+                let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+                let command = ssh::command(address, runtime.as_deref());
+                Ok(Transport::Ssh(Box::new(Tunnel::start(command)?)))
+            }
         }
     }
 }
@@ -125,6 +138,7 @@ impl std::fmt::Display for Endpoint {
                 };
                 write!(f, "{scheme}://{}:{port}", bracketed(host))
             }
+            Self::Ssh(address) => f.write_str(address),
         }
     }
 }
@@ -147,6 +161,19 @@ fn authority(text: &str) -> Result<(&str, Option<u16>)> {
     let port = rest.strip_prefix(':').context("no port after the host")?;
     let port = port.parse().with_context(|| format!("bad port {port}"))?;
     Ok((host, Some(port)))
+}
+
+/// Checks `[user@]host[:port]`.
+fn check_login(text: &str) -> Result<()> {
+    let host = match text.rsplit_once('@') {
+        Some((user, host)) => {
+            ensure!(!user.is_empty(), "no user before the @");
+            ensure!(!user.contains([':', '/']), "bad user");
+            host
+        }
+        None => text,
+    };
+    authority(host).map(drop)
 }
 
 /// A host as URLs write it: an IPv6 address in brackets.
@@ -192,6 +219,7 @@ pub enum Transport {
     Unix(UnixStream),
     Tcp(TcpStream),
     Tls(Box<TlsStream<TcpStream>>),
+    Ssh(Box<Tunnel>),
 }
 
 impl AsyncRead for Transport {
@@ -204,6 +232,7 @@ impl AsyncRead for Transport {
             Self::Unix(s) => Pin::new(s).poll_read(cx, buf),
             Self::Tcp(s) => Pin::new(s).poll_read(cx, buf),
             Self::Tls(s) => Pin::new(s).poll_read(cx, buf),
+            Self::Ssh(s) => Pin::new(s).poll_read(cx, buf),
         }
     }
 }
@@ -218,6 +247,7 @@ impl AsyncWrite for Transport {
             Self::Unix(s) => Pin::new(s).poll_write(cx, buf),
             Self::Tcp(s) => Pin::new(s).poll_write(cx, buf),
             Self::Tls(s) => Pin::new(s).poll_write(cx, buf),
+            Self::Ssh(s) => Pin::new(s).poll_write(cx, buf),
         }
     }
 
@@ -226,6 +256,7 @@ impl AsyncWrite for Transport {
             Self::Unix(s) => Pin::new(s).poll_flush(cx),
             Self::Tcp(s) => Pin::new(s).poll_flush(cx),
             Self::Tls(s) => Pin::new(s).poll_flush(cx),
+            Self::Ssh(s) => Pin::new(s).poll_flush(cx),
         }
     }
 
@@ -234,6 +265,7 @@ impl AsyncWrite for Transport {
             Self::Unix(s) => Pin::new(s).poll_shutdown(cx),
             Self::Tcp(s) => Pin::new(s).poll_shutdown(cx),
             Self::Tls(s) => Pin::new(s).poll_shutdown(cx),
+            Self::Ssh(s) => Pin::new(s).poll_shutdown(cx),
         }
     }
 }
@@ -279,9 +311,18 @@ mod tests {
     }
 
     #[test]
-    fn says_that_ssh_isnt_supported() {
-        let refused = Endpoint::parse("ssh://studio").unwrap_err().to_string();
-        assert_eq!(refused, "ssh:// isn't supported: ssh://studio");
+    fn reads_ssh_addresses() {
+        for text in [
+            "ssh://studio",
+            "ssh://alice@studio.lan",
+            "ssh://alice@studio.lan:2222",
+            "ssh://[fd7a::1]:2222",
+        ] {
+            let parsed = Endpoint::parse(text).unwrap();
+            let printed: Vec<_> = parsed.iter().map(Endpoint::to_string).collect();
+            assert_eq!(printed, [text]);
+            assert_eq!(Endpoint::parse(&format!("{text}/")).unwrap(), parsed);
+        }
     }
 
     /// As `rex -S` tries one: TLS, then plain.
@@ -324,6 +365,11 @@ mod tests {
             "[::1",
             "[]:80",
             "[::1]80",
+            "ssh://",
+            "ssh://@studio",
+            "ssh://alice:secret@studio",
+            "ssh://studio:port",
+            "ssh://studio/run/rex.sock",
         ] {
             assert!(Endpoint::parse(text).is_err(), "{text}");
         }

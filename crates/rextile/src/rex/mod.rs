@@ -5,6 +5,7 @@ pub mod control;
 pub mod data;
 pub mod event;
 pub mod link;
+mod ssh;
 pub mod transport;
 pub mod wire;
 
@@ -23,6 +24,8 @@ type Socket = WebSocketStream<Transport>;
 
 /// How long one endpoint may take, from connecting to Rex's greeting, before the next is tried.
 const ATTEMPT: std::time::Duration = std::time::Duration::from_secs(if cfg!(test) { 1 } else { 5 });
+/// The same through `ssh`, which first logs in.
+const SSH_ATTEMPT: std::time::Duration = std::time::Duration::from_secs(15);
 /// How often a connection pings Rex.
 const PING_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 /// A connection that hears nothing, not even a pong, for this long is lost: over a network, a
@@ -83,7 +86,7 @@ impl Server {
     }
 
     /// Open a WebSocket at `path` speaking `protocol` and `greet` over it, at the first endpoint
-    /// where both work within [`ATTEMPT`].
+    /// where both work in time.
     async fn reach<T, F>(
         &self,
         path: &str,
@@ -103,12 +106,16 @@ impl Server {
                 }
             };
             let attempt = async { greet(open(endpoint, path, protocol).await?).await };
-            match tokio::time::timeout(ATTEMPT, attempt).await {
+            let patience = match endpoint {
+                Endpoint::Ssh(_) => SSH_ATTEMPT,
+                Endpoint::Unix(_) | Endpoint::Tcp { .. } => ATTEMPT,
+            };
+            match tokio::time::timeout(patience, attempt).await {
                 Ok(Ok(reached)) => return Ok(reached),
                 Ok(Err(err)) => failures.push(format!("{err:#}")),
                 Err(_) => failures.push(format!(
                     "{endpoint} didn't answer in {}s",
-                    ATTEMPT.as_secs()
+                    patience.as_secs()
                 )),
             }
         }
