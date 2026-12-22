@@ -217,6 +217,14 @@ hook = '~/.local/bin/rextile-hook'
 "com.superlogical.fs.browser" = 'foot --app-id "$REXTILE_CLASS" my-file-browser'
 ```
 
+`rextile-files`, the flake's `files` package, is such a program: a native file browser that you can
+drag this machine's files into and out of. It finds the pane by itself:
+
+```toml
+[programs]
+"com.superlogical.fs.browser" = "rextile-files"
+```
+
 A program's window must take `$REXTILE_CLASS` as its Wayland app ID: that is how rextile places it.
 `$REX_SERVER`, `$REX_SESSION` and `$REX_BLOCK` name its pane, so `rex` commands act on it and
 `rextile pane "$REX_SESSION" "$REX_BLOCK"` draws it. On a host with several addresses,

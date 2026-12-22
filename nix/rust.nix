@@ -15,6 +15,8 @@ let
   toolchain = pkgs.rust-bin.fromRustupToolchainFile ../rust-toolchain.toml;
   tools = import "${crate2nix}/tools.nix" { inherit pkgs; };
 
+  gpui = import ./gpui.nix { inherit pkgs; };
+
   # With the fixtures that tests read.
   testSource = lib.fileset.toSource {
     root = ../.;
@@ -49,6 +51,11 @@ let
         '';
         postInstall = "mkdir -p $lib/share && cp -r lua-* $lib/share/";
       };
+      crates.yeslogic-fontconfig-sys = {
+        nativeBuildInputs = [ pkgs.pkg-config ];
+        buildInputs = [ pkgs.fontconfig ];
+      };
+      crates.rextile-files.buildInputs = gpui.libraries;
       crates.rextile = {
         test.build.src = testSource;
         test.build.workspaceMember = "crates/rextile";
@@ -70,6 +77,7 @@ let
     );
 in
 {
+  inherit gpui;
   rust-shell = toolchain.override {
     extensions = [
       "rust-src"
@@ -79,10 +87,16 @@ in
   # Writes Cargo.nix.
   crate2nix = tools.internal.crate2nix;
   binary = members.rextile.build;
+  # With where to find what it loads, which the build would strip as unused.
+  files = pkgs.runCommand "rextile-files" { nativeBuildInputs = [ pkgs.patchelf ]; } ''
+    install -Dm755 -t $out/bin ${members.rextile-files.build}/bin/rextile-files
+    patchelf --add-rpath ${lib.makeLibraryPath gpui.loaded} $out/bin/rextile-files
+  '';
   checks =
     workspace.checks
     // {
       rex-client-tests = tests "rex-client" { };
+      rextile-files-tests = tests "rextile-files" { };
       rextile-tests = tests "rextile" { };
     }
     // lib.optionalAttrs pkgs.stdenv.isLinux {

@@ -1,5 +1,7 @@
 [workspace]
-members = ["crates/rex-client", "crates/rex-fake", "crates/rextile"]
+members = ["crates/rex-client", "crates/rex-fake", "crates/rextile", "crates/rextile-files"]
+# Not rextile-files: gpui takes minutes to build.
+default-members = ["crates/rex-client", "crates/rex-fake", "crates/rextile"]
 resolver = "3"
 
 [workspace.package]
@@ -14,6 +16,7 @@ anyhow = "1.0.105"
 base64 = "0.23.1"
 futures-util = "0.3.34"
 hegeltest = "0.54.7"
+percent-encoding = "2.3.2"
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8.5"
 serde = { version = "1.0.230", features = ["derive"] }
