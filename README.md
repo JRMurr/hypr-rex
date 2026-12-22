@@ -8,6 +8,9 @@ Each pane is a Ghostty window. Each Rex tab gets its own workspace: a special on
 regular one on sway. Your programs run in the Rex server, so closing a window or restarting
 rextile doesn't stop them.
 
+It also has a bar widget that shows which tabs need you, and a launcher mode, both for
+DankMaterialShell. Other bars can read the same data as JSON.
+
 <!-- TODO: demo video. Drag rextile-demo-short.mp4 here in GitHub's web editor. -->
 
 ## Install
@@ -63,15 +66,9 @@ another way, set `target` to a systemd user target that your session reaches.
 
 There are no packages yet. I use rextile on NixOS, so these steps get less testing.
 
-If you have Nix, this installs it to `~/.nix-profile`:
-
-```sh
-nix profile install github:JRMurr/rextile
-```
-
-Without Nix, build it. You need git, pkg-config, [rustup](https://rustup.rs) and
-[Zig](https://ziglang.org/download/) 0.17, which compiles the Ghostty library rextile uses. The build
-takes a few minutes.
+Build it from source. You need git, a C compiler, [rustup](https://rustup.rs) and
+[Zig](https://ziglang.org/download/) 0.17, which compiles the Ghostty library rextile uses. The
+build takes a few minutes.
 
 ```sh
 git clone https://github.com/JRMurr/rextile
@@ -82,7 +79,7 @@ install -Dm644 share/binds.lua -t ~/.local/share/rextile
 cp -r share/dms ~/.local/share/rextile/ # only for DankMaterialShell
 ```
 
-Either way, put your server's address in `~/.config/rextile/config.toml`:
+Put your server's address in `~/.config/rextile/config.toml`:
 
 ```toml
 server = "unix:///run/user/1000/rex/server.sock"
@@ -109,8 +106,9 @@ it did before everywhere else.
 
 ### Hyprland
 
-`binds.lua` has the helpers. It is in `share/rextile/` under the package, `~/.nix-profile` or
-`~/.local`. In a Nix config, that is `${config.services.rextile.package}/share/rextile/binds.lua`.
+`binds.lua` has the helpers. If you built rextile yourself, it is in `~/.local/share/rextile/`, and
+`dofile` needs the full path. In a Nix config, it is
+`${config.services.rextile.package}/share/rextile/binds.lua`.
 
 ```lua
 local rex = dofile("/path/to/share/rextile/binds.lua")
@@ -161,6 +159,14 @@ If you already have Rex sessions, `rextile ls` lists them and `rextile show <ses
 If nothing opens, run `rextile daemon` in a terminal to see its errors, or
 `journalctl --user -u rextile` if home-manager starts it.
 
+## Bars, other machines and more
+
+- [Bars and launchers](docs/bars.md): the DankMaterialShell widget and launcher mode, and the JSON
+  for other bars
+- [Other hosts](docs/hosts.md): sessions on other machines, and `rex open`
+- [Layout](docs/layout.md): how splits map to Hyprland and sway, and the limits on sway
+- [IPC](docs/ipc.md): the daemon's state, actions and events in full
+
 ## Commands
 
 | Command | Does |
@@ -183,6 +189,8 @@ If nothing opens, run `rextile daemon` in a terminal to see its errors, or
 | `rextile undo-close` | Brings back the pane `rextile close` closed last, up to 5 minutes later |
 | `rextile menu` | Picks a session or tab in rofi, or one of `rextile actions` |
 
+`rextile --help` lists the rest, such as `close`, `ports` and `add-host`.
+
 A session is named by ID, label or `label @ host`; a label several share is refused.
 
 ## Config
@@ -202,19 +210,12 @@ hook = '~/.local/bin/rextile-hook'
 
 The daemon reads it when it starts, and `rextile menu` uses the running daemon's `menu`.
 
-## More
-
-- [Layout](docs/layout.md): how splits map to Hyprland and sway, and the limits on sway
-- [Other hosts](docs/hosts.md): sessions on other machines, and `rex open`
-- [Bars and launchers](docs/bars.md): the DankMaterialShell widget, and feeding your own bar
-- [IPC](docs/ipc.md): the daemon's state, actions and events in full
-
 ## Development
 
-`dev nest` builds rextile, then runs a nested Hyprland with the daemon in the foreground, isolated
-from your session (own runtime dir, D-Bus and PID namespace). It starts a throwaway Rex server unless
-`dev rex` is running. Ctrl-C, or closing the nest, ends all of it. Binds use ALT; see
-`nix/nested/hyprland.lua`.
+`nix develop` has the `dev` command. `dev nest` builds rextile, then runs a nested Hyprland with the
+daemon in the foreground, isolated from your session (own runtime dir, D-Bus and PID namespace). It
+starts a throwaway Rex server unless `dev rex` is running. Ctrl-C, or closing the nest, ends all of
+it. Binds use ALT; see `nix/nested/hyprland.lua`.
 
 ```sh
 dev nest
