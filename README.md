@@ -31,7 +31,8 @@ rextile needs the address of your Rex server, which depends on how you run it:
 | `systemctl enable rex.service` (shared server) | `unix:///run/rex/server.sock` |
 | Login server | `unix:///run/user/<user id>/rex/server.sock` |
 
-`id -u` prints your user ID. To use the server at `/run/rex`, you must be in the `rex` group. To check an address, list its sessions:
+`id -u` prints your user ID. To use the server at `/run/rex`, you must be in the `rex` group. To check
+an address, list its sessions:
 
 ```sh
 rex -S unix:///run/user/$(id -u)/rex/server.sock ls
@@ -65,7 +66,8 @@ another way, set `target` to a systemd user target that your session reaches.
 
 ### Other distros
 
-There are no packages yet. I use rextile on NixOS, so these steps get less testing.
+There are no packages for other distros. rextile has only been tested on NixOS, but should work on
+others.
 
 Build it from source. You need git, a C compiler, [rustup](https://rustup.rs) and
 [Zig](https://ziglang.org/download/) 0.17, which compiles the Ghostty library rextile uses. The
