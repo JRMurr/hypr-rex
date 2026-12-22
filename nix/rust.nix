@@ -1,112 +1,97 @@
+# The Rust crates, each a derivation of its own by way of crate2nix: a build redoes only the
+# crates that changed. `dev crates` writes Cargo.nix again after Cargo.lock changes.
 {
   /**
     type: pkgs :: Pkgs
   */
   pkgs,
-  crane,
-  # Git short rev appended to the version (`0.1.0+abc1234`); null for plain.
-  rev ? null,
+  crate2nix,
   # Offline libghostty-vt inputs (nix/ghostty.nix).
   ghostty,
 }:
 
 let
   lib = pkgs.lib;
-  rustVersion = pkgs.rust-bin.fromRustupToolchainFile ../rust-toolchain.toml;
-  craneLib = (crane.mkLib pkgs).overrideToolchain rustVersion;
+  toolchain = pkgs.rust-bin.fromRustupToolchainFile ../rust-toolchain.toml;
+  tools = import "${crate2nix}/tools.nix" { inherit pkgs; };
 
-  baseVersion = (builtins.fromTOML (builtins.readFile ../Cargo.toml)).workspace.package.version;
-  fullVersion = if rev == null then baseVersion else "${baseVersion}+${rev}";
-
-  fs = lib.fileset;
-  src = fs.toSource {
-    root = ./..;
-    fileset = fs.unions [
-      ../crates
-      ../Cargo.toml
-      ../Cargo.lock
-      # Test fixtures, read with include_bytes!.
+  # With the fixtures that tests read.
+  testSource = lib.fileset.toSource {
+    root = ../.;
+    fileset = lib.fileset.unions [
+      ../crates/rextile
       ../docs/fixtures
     ];
   };
 
-  commonArgs = ghostty.inputs // {
-    inherit src;
-    pname = "rextile";
-    version = baseVersion;
+  workspace = pkgs.callPackage ../Cargo.nix {
+    crate2nixLib = tools;
+    crate2nixConfig = {
+      baseConfig = "0.16";
+      # A member gets the features it needs, whatever the others turn on.
+      featureUnification = "package";
+      toolchain.package = _: toolchain;
+
+      localCrates.checks = {
+        # Below: the tests need a process each.
+        tests.enable = false;
+        fmt.enable = true;
+        clippy.enable = true;
+        clippy.tests = true;
+      };
+
+      crates.ghostty-vt-sys = ghostty.inputs;
+      # It looks for Lua's source where it was compiled itself, which is gone by then.
+      crates.lua-src = {
+        preConfigure = ''
+          substituteInPlace src/lib.rs \
+            --replace-fail 'env!("CARGO_MANIFEST_DIR")' "\"$lib/share\""
+        '';
+        postInstall = "mkdir -p $lib/share && cp -r lua-* $lib/share/";
+      };
+      crates.rextile = {
+        test.build.src = testSource;
+        test.build.workspaceMember = "crates/rextile";
+      };
+    };
   };
+  members = workspace.workspaceMembers;
 
-  cargoArtifacts = craneLib.buildDepsOnly commonArgs;
-
-  # Checks build with the `test` profile instead of crane's default `release`.
-  checkArgs = commonArgs // {
-    CARGO_PROFILE = "test";
-    CARGO_PROFILE_TEST_DEBUG = "0";
-  };
-  checkArtifacts = craneLib.buildDepsOnly checkArgs;
-
-  rustBin = craneLib.buildPackage (
-    commonArgs
-    // {
-      inherit cargoArtifacts;
-      # Only the final binary carries the rev, so dependency builds stay cached.
-      version = fullVersion;
-      REXTILE_VERSION = fullVersion;
-      # Tests run in checks.tests.
-      doCheck = false;
-    }
-  );
-
-  rustFmt = craneLib.cargoFmt {
-    inherit src;
-    pname = "rextile";
-    version = baseVersion;
-  };
-
-  rustClippy = craneLib.cargoClippy (
-    checkArgs
-    // {
-      cargoArtifacts = checkArtifacts;
-      cargoClippyExtraArgs = "-- -D warnings";
-    }
-  );
-
-  rustTests = craneLib.cargoNextest (
-    checkArgs
-    // {
-      cargoArtifacts = checkArtifacts;
-      cargoNextestExtraArgs = "--failure-output immediate --success-output never";
-      HEGEL_TEST_CASES = "10000";
-    }
-  );
-
-  swayTest = import ./sway-client.nix { inherit pkgs; };
-  swayClient = craneLib.cargoNextest (
-    checkArgs
-    // swayTest
-    // {
-      pname = "rextile-sway-client";
-      cargoArtifacts = checkArtifacts;
-      # One sway for all of them: one after another.
-      cargoNextestExtraArgs = "--run-ignored only --test-threads 1 --no-fail-fast sway::";
-      nativeBuildInputs = checkArgs.nativeBuildInputs ++ swayTest.nativeBuildInputs;
-    }
-  );
+  tests =
+    crate: args:
+    import ./rust-tests.nix (
+      {
+        inherit pkgs;
+        name = "${crate}-tests";
+        member = members.${crate};
+        attrs.HEGEL_TEST_CASES = "10000";
+      }
+      // args
+    );
 in
 {
-  rust-shell = rustVersion.override {
+  rust-shell = toolchain.override {
     extensions = [
       "rust-src"
       "rust-analyzer"
     ];
   };
-  binary = rustBin;
-  checks = {
-    fmt = rustFmt;
-    clippy = rustClippy;
-    tests = rustTests;
-  }
-  // lib.optionalAttrs pkgs.stdenv.isLinux {
-    sway-client = swayClient;
-  };
+  # Writes Cargo.nix.
+  crate2nix = tools.internal.crate2nix;
+  binary = members.rextile.build;
+  checks =
+    workspace.checks
+    // {
+      rex-client-tests = tests "rex-client" { };
+      rextile-tests = tests "rextile" { };
+    }
+    // lib.optionalAttrs pkgs.stdenv.isLinux {
+      sway-client = tests "rextile" {
+        name = "sway-client";
+        select = "--ignored";
+        # One sway for all of them: one after another.
+        jobs = "1";
+        attrs = import ./sway-client.nix { inherit pkgs; };
+      };
+    };
 }

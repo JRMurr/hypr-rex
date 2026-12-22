@@ -117,6 +117,10 @@ in
 
   clippy = command "clippy" { } ''cargo clippy "$@"'';
 
+  crates = command "crates" {
+    description = "write Cargo.nix again, after Cargo.lock changed";
+  } "nix run .#crate2nix -- generate --no-embed-lib";
+
   rex =
     command "rex" { description = "run a throwaway Rex server in the foreground"; } ''
       ${rexSetup}
