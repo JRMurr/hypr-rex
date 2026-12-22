@@ -14,5 +14,6 @@ A pane answers `rex open` (and `$BROWSER`) itself, opening with `xdg-open` on th
 another host's pane it forwards a `localhost` link's port here first (another port if that one's
 taken; the forward lasts until the daemon stops), forwards a sign-in's return port until the
 program stops listening on it, and copies a file to a new folder in `/tmp` before opening the
-copy. Other hosts can open only `http`, `https` and `mailto` links. A tab never shown in rextile
-has no pane, so `rex open` there still needs the Rex app.
+copy. Other hosts can open only `http`, `https` and `mailto` links.
+
+`rex open` fails in a tab you haven't shown in rextile yet, unless the Rex app is connected.
