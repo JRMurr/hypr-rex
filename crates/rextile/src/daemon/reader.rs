@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::hosts::Listed;
-use crate::config::Programs;
+use crate::model::Programs;
 use crate::model::{LOCAL, Session, View};
 use crate::status::Reports;
 use rex_client::control::{Block, Control, lost, refused};

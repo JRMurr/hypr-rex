@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::plan::Pane;
-use crate::config::Programs;
+use crate::model::Programs;
 use crate::model::block_class;
 
 pub struct Launcher {

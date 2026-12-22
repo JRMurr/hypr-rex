@@ -574,7 +574,7 @@ mod tests {
     use super::ipc::{MoveTab, NewSession, Rename, open};
     use super::ipc::{Request, send};
     use super::rig::{BLOCK, Rig, SESSION, TAB, one_session};
-    use crate::config::Programs;
+    use crate::model::Programs;
     use crate::model::{Direction, Intent, Split, TERMINAL_CREATOR, Tree, block_class, workspace};
     use crate::testing::{Answer, PATIENCE, eventually, fake_rex, scratch, view};
     use crate::wm::{Event, Rearranged, Wm};

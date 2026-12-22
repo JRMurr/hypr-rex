@@ -140,6 +140,8 @@ let
       "rex-fake" = "rex-fake";
       "rextile" = "rextile";
       "rextile-files" = "rextile-files";
+      "rextile-vt" = "rextile-vt";
+      "rextile-wm" = "rextile-wm";
     };
 
     # The feature options `cargo metadata` resolved the features of this file
@@ -27357,8 +27359,6 @@ let
         localCrate = "/crates/rextile";
         dependencies = [
           "anyhow"
-          "async-trait"
-          "base64"
           {
             name = "clap";
             packageId = "clap";
@@ -27367,16 +27367,11 @@ let
               "env"
             ];
           }
-          "crossterm"
           "futures-util"
-          "ghostty-vt"
-          {
-            name = "ghostty-vt-sys";
-            packageId = "ghostty-vt-sys";
-            features = [ "pkg-config" ];
-          }
           "percent-encoding"
           "rex-client"
+          "rextile-vt"
+          "rextile-wm"
           {
             name = "rustix";
             packageId = "rustix";
@@ -27411,16 +27406,12 @@ let
         ];
         devDependencies = [
           "hegeltest"
-          {
-            name = "mlua";
-            packageId = "mlua";
-            features = [
-              "lua54"
-              "vendored"
-              "serialize"
-            ];
-          }
           "rex-fake"
+          {
+            name = "rextile-wm";
+            packageId = "rextile-wm";
+            features = [ "testing" ];
+          }
           {
             name = "rustix";
             packageId = "rustix";
@@ -27488,6 +27479,95 @@ let
           }
         ];
 
+      };
+      "rextile-vt" = rec {
+        crateName = "rextile-vt";
+        version = "0.1.0";
+        edition = "2024";
+        hasLib = true;
+        examples = [ ];
+        benches = [ ];
+        sourceRoots = [ "src/lib.rs" ];
+        localCrate = "/crates/rextile-vt";
+        dependencies = [
+          "anyhow"
+          "base64"
+          "crossterm"
+          "ghostty-vt"
+          {
+            name = "ghostty-vt-sys";
+            packageId = "ghostty-vt-sys";
+            features = [ "pkg-config" ];
+          }
+        ];
+        devDependencies = [
+          "hegeltest"
+        ];
+
+      };
+      "rextile-wm" = rec {
+        crateName = "rextile-wm";
+        version = "0.1.0";
+        edition = "2024";
+        hasLib = true;
+        examples = [ ];
+        benches = [ ];
+        sourceRoots = [ "src/lib.rs" ];
+        localCrate = "/crates/rextile-wm";
+        dependencies = [
+          "anyhow"
+          "async-trait"
+          "futures-util"
+          {
+            name = "hegeltest";
+            packageId = "hegeltest";
+            optional = true;
+          }
+          {
+            name = "rex-fake";
+            packageId = "rex-fake";
+            optional = true;
+          }
+          {
+            name = "serde";
+            packageId = "serde";
+            features = [ "derive" ];
+          }
+          "serde_json"
+          {
+            name = "tokio";
+            packageId = "tokio";
+            features = [
+              "rt"
+              "macros"
+              "net"
+              "io-util"
+              "process"
+              "time"
+              "sync"
+            ];
+          }
+        ];
+        devDependencies = [
+          "hegeltest"
+          {
+            name = "mlua";
+            packageId = "mlua";
+            features = [
+              "lua54"
+              "vendored"
+              "serialize"
+            ];
+          }
+          "rex-fake"
+        ];
+        features = {
+          "testing" = [
+            "dep:hegeltest"
+            "dep:rex-fake"
+          ];
+        };
+        resolvedDefaultFeatures = [ "testing" ];
       };
       "rgb" = rec {
         crateName = "rgb";

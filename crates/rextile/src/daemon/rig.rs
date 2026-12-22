@@ -9,7 +9,7 @@ use tokio::task::JoinHandle;
 
 use super::ipc::{Request, send};
 use super::{Launcher, last::Last, run_in};
-use crate::config::Programs;
+use crate::model::Programs;
 use crate::testing::{Answer, FakeWm, PATIENCE, fake_rex, scratch, view};
 
 pub const SESSION: &str = "session:00000000-0000-0000-0000-00000000aaaa";

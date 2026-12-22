@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use crate::config::Programs;
+/// The command that shows each type of pane, by its Rex flavor.
+pub type Programs = BTreeMap<String, String>;
 
 pub const TERMINAL_CREATOR: &str = "com.superlogical.terminal";
 /// The kind of interface that rextile can draw.
