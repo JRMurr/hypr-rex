@@ -18,14 +18,20 @@ You need:
 - [Ghostty](https://ghostty.org). Other terminals don't work. The home-manager module installs it.
 - Hyprland 0.57 with a Lua config, or sway (tested with 1.12).
 
-rextile needs the address of your Rex server. This prints it, on the `endpoint` line:
+rextile needs the address of your Rex server, which depends on how you run it:
+
+| Rex server | Address |
+| --- | --- |
+| Personal: `rex server install`, or `services.rex` in home-manager | `unix:///run/user/1000/rex/server.sock` |
+| Shared: `rex.service`, or `services.rex` in NixOS | `unix:///run/rex/server.sock` |
+| Login server | the same as a personal one |
+
+Replace 1000 with your user ID, which `id -u` prints. For a shared server, you must be in the `rex`
+group. To check an address, list its sessions:
 
 ```sh
-rex server status
+rex -S unix:///run/user/1000/rex/server.sock ls
 ```
-
-It is usually `unix:///run/user/1000/rex/server.sock` for a personal server, where 1000 is your user
-ID, and `unix:///run/rex/server.sock` for a shared one, such as `services.rex` on NixOS.
 
 ### NixOS and home-manager
 
@@ -43,7 +49,7 @@ Then import the module in your home-manager config, with your server's address:
 
   services.rextile = {
     enable = true;
-    settings.server = "unix:///run/rex/server.sock";
+    settings.server = "unix:///run/user/1000/rex/server.sock"; # your address from above
     # target = "sway-session.target"; # on sway
   };
 }
