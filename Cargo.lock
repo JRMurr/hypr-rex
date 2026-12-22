@@ -4720,12 +4720,14 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "hegeltest",
+ "jiff",
  "percent-encoding",
  "rex-client",
  "rex-fake",
  "serde",
  "serde_json",
  "tokio",
+ "zed-font-kit",
 ]
 
 [[package]]

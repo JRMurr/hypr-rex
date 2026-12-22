@@ -1,9 +1,13 @@
 //! Rex's file browser as a native window: a program for rextile's `[programs]`, which tells it
 //! the pane it shows.
 
+mod contents;
 mod folder;
+mod labels;
+mod look;
 mod server;
 mod view;
+mod viewer;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,24 +37,26 @@ fn main() -> Result<()> {
     let folder = runtime.block_on(files.start());
 
     let (handle, shown) = (runtime.handle().clone(), files.clone());
-    application().run(move |cx: &mut App| {
-        cx.on_window_closed(move |cx, _| {
-            // One left behind is used by the next browser of this pane.
-            let _ = runtime
-                .block_on(async { tokio::time::timeout(LEAVE_PATIENCE, files.leave()).await });
-            cx.quit();
-        })
-        .detach();
+    application()
+        .with_assets(look::Icons)
+        .run(move |cx: &mut App| {
+            cx.on_window_closed(move |cx, _| {
+                // One left behind is used by the next browser of this pane.
+                let _ = runtime
+                    .block_on(async { tokio::time::timeout(LEAVE_PATIENCE, files.leave()).await });
+                cx.quit();
+            })
+            .detach();
 
-        let options = WindowOptions {
-            app_id: Some(class),
-            ..WindowOptions::default()
-        };
-        cx.open_window(options, |window, cx| {
-            cx.new(|cx| Browser::new(shown, handle, folder, window, cx))
-        })
-        .detach_and_log_err(cx);
-    });
+            let options = WindowOptions {
+                app_id: Some(class),
+                ..WindowOptions::default()
+            };
+            cx.open_window(options, |window, cx| {
+                cx.new(|cx| Browser::new(shown, handle, folder, window, cx))
+            })
+            .detach_and_log_err(cx);
+        });
     Ok(())
 }
 

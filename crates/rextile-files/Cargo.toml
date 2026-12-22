@@ -7,10 +7,13 @@ edition.workspace = true
 anyhow.workspace = true
 gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", default-features = false, features = ["wayland"] }
+jiff = "0.2"
 percent-encoding.workspace = true
 rex-client.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# Finds the default monospace font; the one gpui uses.
+zed-font-kit = "0.3.0"
 tokio = { workspace = true, features = ["process", "rt-multi-thread", "sync", "time"] }
 
 [dev-dependencies]

@@ -27450,6 +27450,7 @@ let
             usesDefaultFeatures = false;
             features = [ "wayland" ];
           }
+          "jiff"
           "percent-encoding"
           "rex-client"
           {
@@ -27468,6 +27469,7 @@ let
               "time"
             ];
           }
+          "zed-font-kit"
         ];
         devDependencies = [
           "hegeltest"
@@ -41511,7 +41513,10 @@ let
           "source-fontconfig-dlopen" = [ "yeslogic-fontconfig-sys/dlopen" ];
           "yeslogic-fontconfig-sys" = [ "dep:yeslogic-fontconfig-sys" ];
         };
-        resolvedDefaultFeatures = [ "source" ];
+        resolvedDefaultFeatures = [
+          "default"
+          "source"
+        ];
       };
       "zed-scap" = rec {
         crateName = "zed-scap";

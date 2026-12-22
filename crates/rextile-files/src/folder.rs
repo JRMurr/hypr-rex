@@ -1,6 +1,9 @@
 //! What a folder holds, as shown. Paths are the server's, which may be another machine: they are
 //! text, and `/` separates them.
 
+use std::path::Path;
+use std::time::SystemTime;
+
 use serde::Deserialize;
 
 /// `list_dir`'s answer.
@@ -22,6 +25,37 @@ pub struct Entry {
     /// Anything but a folder, or a link to one.
     #[serde(default)]
     pub file: bool,
+    #[serde(default)]
+    pub symlink: bool,
+    #[serde(skip)]
+    pub details: Details,
+}
+
+/// What Rex doesn't tell of an entry.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Details {
+    /// A regular file's, in bytes.
+    pub size: Option<u64>,
+    pub modified: Option<SystemTime>,
+    /// Where a link leads.
+    pub target: Option<String>,
+}
+
+impl Details {
+    /// Those of a path on this machine; of a link, its own.
+    fn of(path: &Path) -> Self {
+        let Ok(metadata) = path.symlink_metadata() else {
+            return Self::default();
+        };
+        Self {
+            size: metadata.is_file().then_some(metadata.len()),
+            modified: metadata.modified().ok(),
+            target: path
+                .read_link()
+                .ok()
+                .map(|to| to.to_string_lossy().into_owned()),
+        }
+    }
 }
 
 /// Whether files whose names start with a dot are shown.
@@ -33,18 +67,35 @@ pub enum Hidden {
 }
 
 impl Listing {
-    /// The entries to show: folders first, each kind by name.
-    pub fn shown(&self, hidden: Hidden) -> Vec<Entry> {
+    /// Look up the entries' details on this machine.
+    pub fn detail(&mut self) {
+        for entry in &mut self.entries {
+            entry.details = Details::of(Path::new(&join(&self.path, &entry.name)));
+        }
+    }
+
+    /// The entries to show, of those whose names hold `filter`: folders first, each kind by name.
+    pub fn shown(&self, hidden: Hidden, filter: &str) -> Vec<Entry> {
+        let filter = filter.to_lowercase();
         let mut shown: Vec<Entry> = self
             .entries
             .iter()
             .filter(|entry| hidden == Hidden::Shown || !entry.name.starts_with('.'))
+            .filter(|entry| entry.name.to_lowercase().contains(&filter))
             .cloned()
             .collect();
         shown.sort_by_cached_key(|entry| {
             (entry.file, entry.name.to_lowercase(), entry.name.clone())
         });
         shown
+    }
+
+    /// How many entries start with a dot.
+    pub fn hidden(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|entry| entry.name.starts_with('.'))
+            .count()
     }
 
     pub fn holds(&self, name: &str) -> bool {
@@ -93,20 +144,39 @@ mod tests {
                 .map(|name| Entry {
                     name,
                     file: tc.draw(booleans()),
+                    symlink: false,
+                    details: Details::default(),
                 })
                 .collect(),
             ..Listing::default()
         };
         let hidden = tc.draw(sampled_from(vec![Hidden::Shown, Hidden::Left]));
 
-        let shown = listing.shown(hidden);
+        let filter = tc.draw(from_regex("[a-cA-C]{0,2}").fullmatch(true));
+
+        let shown = listing.shown(hidden, &filter);
         for entry in &listing.entries {
-            let expected = hidden == Hidden::Shown || !entry.name.starts_with('.');
+            let named = entry.name.to_lowercase().contains(&filter.to_lowercase());
+            let expected = named && (hidden == Hidden::Shown || !entry.name.starts_with('.'));
             assert_eq!(shown.contains(entry), expected, "{entry:?}");
         }
         for pair in shown.windows(2) {
             let key = |entry: &Entry| (entry.file, entry.name.to_lowercase());
             assert!(key(&pair[0]) <= key(&pair[1]), "{pair:?}");
         }
+    }
+
+    #[test]
+    fn details_are_an_entrys_own() {
+        let folder = rex_fake::scratch("details");
+        std::fs::write(folder.join("notes"), "milk").unwrap();
+        std::os::unix::fs::symlink("notes", folder.join("link")).unwrap();
+
+        let notes = Details::of(&folder.join("notes"));
+        assert_eq!((notes.size, notes.target), (Some(4), None));
+        assert!(notes.modified.is_some());
+        let link = Details::of(&folder.join("link"));
+        assert_eq!((link.size, link.target.as_deref()), (None, Some("notes")));
+        assert_eq!(Details::of(&folder.join("gone")), Details::default());
     }
 }

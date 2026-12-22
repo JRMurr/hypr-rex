@@ -16,9 +16,11 @@ use serde_json::{Value, json};
 use tokio::{
     process::Command,
     sync::Mutex,
+    task::spawn_blocking,
     time::{sleep, timeout},
 };
 
+use crate::contents::Contents;
 use crate::folder::Listing;
 
 const ATTACH: &str = "session.attach";
@@ -136,14 +138,27 @@ impl Files {
             }
             answered => answered,
         };
-        let listing: Listing = listing?;
+        // Other calls needn't wait for the disk.
+        drop(control);
+
+        let mut listing: Listing = listing?;
         match listing.status.as_str() {
-            "ok" => Ok(listing),
+            "ok" if self.place() == Place::Elsewhere => Ok(listing),
+            "ok" => Ok(spawn_blocking(move || {
+                listing.detail();
+                listing
+            })
+            .await?),
             "missing" => bail!("{folder} doesn't exist"),
             "not_dir" => bail!("{folder} isn't a folder"),
             "denied" => bail!("{folder} can't be read"),
             other => bail!("{folder}: {other}"),
         }
+    }
+
+    /// Read a file, which must be this machine's.
+    pub async fn read(&self, path: String) -> Result<Contents> {
+        spawn_blocking(move || Contents::read(Path::new(&path))).await?
     }
 
     /// Open a file in a new pane beside the browser's.
