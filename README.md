@@ -25,17 +25,16 @@ rextile needs the address of your Rex server, which depends on how you run it:
 
 | How you run Rex | Address |
 | --- | --- |
-| `rex server install` | `unix:///run/user/1000/rex/server.sock` |
-| home-manager's `services.rex` | `unix:///run/user/1000/rex/server.sock` |
+| `rex server install` | `unix:///run/user/<user id>/rex/server.sock` |
+| home-manager's `services.rex` | `unix:///run/user/<user id>/rex/server.sock` |
 | NixOS's `services.rex` | `unix:///run/rex/server.sock` |
 | `systemctl enable rex.service` (shared server) | `unix:///run/rex/server.sock` |
-| Login server | `unix:///run/user/1000/rex/server.sock` |
+| Login server | `unix:///run/user/<user id>/rex/server.sock` |
 
-Replace 1000 with your user ID, which `id -u` prints. To use the server at `/run/rex`, you must be in
-the `rex` group. To check an address, list its sessions:
+`id -u` prints your user ID. To use the server at `/run/rex`, you must be in the `rex` group. To check an address, list its sessions:
 
 ```sh
-rex -S unix:///run/user/1000/rex/server.sock ls
+rex -S unix:///run/user/$(id -u)/rex/server.sock ls
 ```
 
 ### NixOS and home-manager
@@ -54,7 +53,7 @@ Then import the module in your home-manager config, with your server's address:
 
   services.rextile = {
     enable = true;
-    settings.server = "unix:///run/user/1000/rex/server.sock"; # your address from above
+    settings.server = "unix:///run/user/<user id>/rex/server.sock"; # your address from above
     # target = "sway-session.target"; # on sway
   };
 }
@@ -84,7 +83,7 @@ cp -r share/dms ~/.local/share/rextile/ # only for DankMaterialShell
 Put your server's address in `~/.config/rextile/config.toml`:
 
 ```toml
-server = "unix:///run/user/1000/rex/server.sock"
+server = "unix:///run/user/<user id>/rex/server.sock"
 ```
 
 Then start the daemon with your session. `rextile`, `rex` and `ghostty` must be on its `PATH`.
@@ -201,7 +200,7 @@ A session is named by ID, label or `label @ host`; a label several share is refu
 it instead. The home-manager module writes this file from `settings` and `terminal`.
 
 ```toml
-server = "unix:///run/user/1000/rex/server.sock"
+server = "unix:///run/user/<user id>/rex/server.sock"
 terminal = "ghostty"  # or a path to it; other terminals don't work
 # dmenu-style picker run through sh -c; the prompt is in $REXTILE_PROMPT.
 menu = 'rofi -dmenu -i -p "$REXTILE_PROMPT"'
