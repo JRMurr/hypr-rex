@@ -7,7 +7,7 @@
   ];
   FONTCONFIG_FILE = pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; };
 
-  preBuild = ''
+  preRun = ''
     export HOME=$TMPDIR XDG_RUNTIME_DIR=$TMPDIR/run
     mkdir -m 700 "$XDG_RUNTIME_DIR"
     echo 'workspace main' > "$TMPDIR/sway.conf"

@@ -5,7 +5,7 @@
   binary,
 }:
 pkgs.symlinkJoin {
-  inherit (binary) name;
+  name = pkgs.lib.removePrefix "rust_" binary.name;
   paths = [ binary ];
   postBuild = ''
     install -Dm755 ${../share/rex-or} $out/bin/rex-or

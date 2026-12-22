@@ -6,7 +6,11 @@
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    crane.url = "github:ipetkov/crane";
+    # Its sources only: its flake's own inputs are for its development.
+    crate2nix = {
+      url = "github:nix-community/crate2nix/0.16.0";
+      flake = false;
+    };
     flake-compat = {
       url = "github:edolstra/flake-compat";
       flake = false;
@@ -29,7 +33,6 @@
     nargs = {
       url = "github:JRMurr/nargs";
       inputs.nixpkgs.follows = "nixpkgs";
-      inputs.crane.follows = "crane";
     };
   };
 
@@ -39,17 +42,13 @@
       nixpkgs,
       flake-utils,
       rust-overlay,
-      crane,
+      crate2nix,
       zig,
       nargs,
       rex,
       home-manager,
       ...
     }:
-    let
-      # `dirtyShortRev` covers builds from an uncommitted tree.
-      rev = self.shortRev or self.dirtyShortRev or null;
-    in
     {
       nixosModules.default = import ./nix/module.nix { inherit self; };
       homeManagerModules.default = import ./nix/hm-module.nix { inherit self; };
@@ -69,8 +68,7 @@
         rustAttrs = import ./nix/rust.nix {
           inherit
             pkgs
-            crane
-            rev
+            crate2nix
             ghostty
             ;
         };
@@ -106,6 +104,7 @@
           inherit pkgs;
           inherit (rustAttrs) binary;
         };
+        packages.crate2nix = rustAttrs.crate2nix;
 
         checks =
           rustAttrs.checks
