@@ -23,14 +23,16 @@ You need:
 
 rextile needs the address of your Rex server, which depends on how you run it:
 
-| Rex server | Address |
+| How you run Rex | Address |
 | --- | --- |
-| Personal: `rex server install`, or `services.rex` in home-manager | `unix:///run/user/1000/rex/server.sock` |
-| Shared: `rex.service`, or `services.rex` in NixOS | `unix:///run/rex/server.sock` |
-| Login server | the same as a personal one |
+| `rex server install` | `unix:///run/user/1000/rex/server.sock` |
+| home-manager's `services.rex` | `unix:///run/user/1000/rex/server.sock` |
+| NixOS's `services.rex` | `unix:///run/rex/server.sock` |
+| `systemctl enable rex.service` (shared server) | `unix:///run/rex/server.sock` |
+| Login server | `unix:///run/user/1000/rex/server.sock` |
 
-Replace 1000 with your user ID, which `id -u` prints. For a shared server, you must be in the `rex`
-group. To check an address, list its sessions:
+Replace 1000 with your user ID, which `id -u` prints. To use the server at `/run/rex`, you must be in
+the `rex` group. To check an address, list its sessions:
 
 ```sh
 rex -S unix:///run/user/1000/rex/server.sock ls
