@@ -13,6 +13,7 @@ in
   vm = vmTest ./hyprland.nix { };
   vm-sway = vmTest ./sway.nix { };
   vm-dms = vmTest ./dms.nix { };
+  vm-mouse = vmTest ./mouse.nix { };
   vm-open = vmTest ./open.nix { };
   vm-ssh = vmTest ./ssh.nix { };
   vm-viewer = vmTest ./viewer.nix { };

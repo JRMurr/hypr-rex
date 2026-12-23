@@ -5,8 +5,8 @@ use serde_json::{Value, json};
 
 use super::Daemon;
 use crate::changes::changes;
-use crate::model::{Direction, Half, Intent, workspace};
-use crate::wm::Rearranged;
+use crate::model::{Direction, Half, Intent, block_class, workspace};
+use crate::wm::{Placed, Rearranged};
 
 pub(super) const BEFORE: &str = "before";
 pub(super) const AFTER: &str = "after";
@@ -80,6 +80,30 @@ impl Daemon {
             self.push().await;
         }
         Ok(())
+    }
+
+    /// Put a window back in its tab, wherever it is.
+    pub(super) async fn send_home(&mut self, block: &str) -> Result<()> {
+        let Some((session, tab)) = self.sessions.holding(block) else {
+            return Ok(());
+        };
+        let home = workspace(&session.id, &tab.id);
+        let windows = self.wm.windows().await?;
+        let class = block_class(block);
+        let away = |w: &&Placed| w.class == class && w.hidden.as_ref() != Some(&home);
+        match windows.iter().find(away) {
+            Some(window) => self.wm.move_to(&window.address, &home).await,
+            None => Ok(()),
+        }
+    }
+
+    /// Read the session that a change was for.
+    pub(super) async fn reread(&mut self, intent: &Intent) -> Result<()> {
+        let Some((session, _)) = self.sessions.holding(intent.blocks()[0]) else {
+            return Ok(());
+        };
+        let (host, session) = (session.host.clone(), session.id.clone());
+        self.refresh(&host, &session).await
     }
 
     /// Make a change from the window manager in Rex, which then sends the new tree. If Rex

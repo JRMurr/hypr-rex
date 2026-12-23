@@ -59,6 +59,16 @@ pub enum Event {
     TabShown(Option<String>),
     /// The user moved, swapped or resized windows of a tab.
     Arranged(Intent),
+    /// The user drags the window of `block`, and is not to be fought over it: it may be over
+    /// another tab.
+    PaneHeld {
+        block: String,
+    },
+    /// The user let go of a tiled window outside every tab, or where it was. Dropped on another,
+    /// it is [`Self::Arranged`].
+    PaneDropped {
+        block: String,
+    },
     /// The user moved or resized the floating window of `block`, or only clicked it.
     FloatDropped {
         block: String,

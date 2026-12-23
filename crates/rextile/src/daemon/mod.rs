@@ -34,7 +34,7 @@ use crate::model::{LOCAL, PROMPT_CLASS, Session, Tree, block_class, class_block,
 use crate::prompt::Question;
 use crate::status::{Report, Reports, Sight};
 use crate::wm::{self, Event, Placed, Wm};
-use float::Floated;
+use float::{Floated, Left};
 use forwards::Forwards;
 use hosts::{Hosts, Listed};
 use last::Last;
@@ -68,6 +68,8 @@ struct Daemon {
     reports: BTreeMap<String, Reports>,
     windows: Vec<Placed>,
     floated: Floated,
+    /// The block whose window the user drags now.
+    held: Option<String>,
     opened: BTreeSet<String>,
     spawning: BTreeMap<String, Spawn>,
     /// Blocks whose program ran since their tab was last shown. A program that quit, or whose
@@ -149,6 +151,7 @@ async fn run_in(
         last,
         closed: Vec::new(),
         pushed: BTreeMap::new(),
+        held: None,
     };
     daemon.install().await?;
     daemon.publish();
@@ -450,11 +453,36 @@ impl Daemon {
                 return self.rearranged().await;
             }
             Event::BindingRan => return self.rearranged().await,
-            Event::Arranged(intent) => {
-                self.relay(intent).await;
+            Event::PaneHeld { block } => {
+                self.held = Some(block);
                 return Ok(());
             }
-            Event::FloatDropped { block } => return self.dropped(&block).await,
+            Event::PaneDropped { block } => {
+                self.held = None;
+                self.send_home(&block).await?;
+            }
+            Event::Arranged(intent) => {
+                let dropped = self.held.take().is_some();
+                self.relay(intent.clone()).await;
+                if !dropped {
+                    return Ok(());
+                }
+                // It may be in another tab, where Rex has it by now, or doesn't take it.
+                self.reread(&intent).await?;
+            }
+            Event::FloatDropped { block } => {
+                self.held = None;
+                if self.dropped(&block).await? == Left::Inside {
+                    return Ok(());
+                }
+            }
+            // One that is dragged keeps the focus.
+            Event::WindowFocused { class } => {
+                let held = self.held.take_if(|held| block_class(held) != class);
+                if held.is_none() {
+                    return Ok(());
+                }
+            }
             Event::ConfigReloaded => self.install().await?,
             Event::TabShown(name) => {
                 self.look().await?;
@@ -508,6 +536,7 @@ impl Daemon {
             windows: &self.windows,
             opened: &self.opened,
             spawning: &spawning,
+            held: self.held.as_ref(),
         });
 
         // Before the trees, which are of what is left tiled.
@@ -670,3 +699,6 @@ fn logged(handled: Result<()>) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod model_tests;

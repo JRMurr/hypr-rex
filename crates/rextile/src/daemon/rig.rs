@@ -1,5 +1,6 @@
 //! A daemon running against a fake Rex and a fake window manager, for tests.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,6 +23,9 @@ pub const PICKER: &str = "wofi --dmenu";
 pub struct Rig {
     pub daemon: JoinHandle<anyhow::Result<()>>,
     pub wm: FakeWm,
+    endpoint: String,
+    launcher: Launcher,
+    dir: PathBuf,
 }
 
 impl Rig {
@@ -47,7 +51,6 @@ impl Rig {
 
         let endpoint = fake_rex(&dir, handler);
         let wm = FakeWm::default();
-        let listener = UnixListener::bind(super::ipc::socket().unwrap()).unwrap();
         let launcher = Launcher {
             terminal: "ghostty".into(),
             rex: "rex".into(),
@@ -55,17 +58,22 @@ impl Rig {
             spawn_timeout: Duration::from_secs(60),
             programs: Arc::new(programs),
         };
-        let last = Last::read(dir.join("last-tab"));
-        let daemon = tokio::spawn(run_in(
-            Arc::new(wm.clone()),
+        let daemon = run(&wm, &endpoint, &launcher, &dir);
+        Self {
+            daemon,
+            wm,
             endpoint,
             launcher,
-            None,
-            PICKER.into(),
-            last,
-            listener,
-        ));
-        Self { daemon, wm }
+            dir,
+        }
+    }
+
+    /// Stop the daemon and start another, over the same Rex and windows.
+    pub async fn restart(&mut self) {
+        self.daemon.abort();
+        let _ = (&mut self.daemon).await;
+        std::fs::remove_file(super::ipc::socket().unwrap()).unwrap();
+        self.daemon = run(&self.wm, &self.endpoint, &self.launcher, &self.dir);
     }
 
     /// Wait until `ls --json` gives what `check` accepts, or fail if the daemon stops first.
@@ -82,6 +90,24 @@ impl Rig {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
+}
+
+fn run(
+    wm: &FakeWm,
+    endpoint: &str,
+    launcher: &Launcher,
+    dir: &Path,
+) -> JoinHandle<anyhow::Result<()>> {
+    let listener = UnixListener::bind(super::ipc::socket().unwrap()).unwrap();
+    tokio::spawn(run_in(
+        Arc::new(wm.clone()),
+        endpoint.into(),
+        launcher.clone(),
+        None,
+        PICKER.into(),
+        Last::read(dir.join("last-tab")),
+        listener,
+    ))
 }
 
 /// The answers of a Rex holding one session with one tab of one block.

@@ -11,6 +11,9 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use crate::model::{Area, Tree, block_class};
 use crate::wm::{Event, Events, Manner, Placed, Rearranged, Wm};
 
+/// Where a floating window ends up once it goes to another workspace.
+const ASTRAY: [f64; 4] = [0.9, 0.9, 1.0, 1.0];
+
 /// Clones share one state: a test keeps one and gives the daemon another.
 #[derive(Clone, Default)]
 pub struct FakeWm(Arc<Mutex<State>>);
@@ -69,6 +72,14 @@ impl FakeWm {
         state.tell(Event::BindingRan);
     }
 
+    /// The tree a tab was laid out by last.
+    pub fn laid_out(&self, tab: &str) -> Option<Tree> {
+        let state = self.state();
+        let mut arranged = state.arranged.iter().rev();
+        let (_, tree) = arranged.find(|(name, _)| name == tab)?;
+        Some(tree.clone())
+    }
+
     /// The trees tabs were laid out by, oldest first.
     pub fn arranged(&self) -> Vec<Tree> {
         let state = self.state();
@@ -125,6 +136,28 @@ impl FakeWm {
         state.tell(Event::FloatDropped {
             block: block.into(),
         });
+    }
+
+    /// The user holds the window of `block` over `tab`, or over a plain workspace.
+    pub fn hold(&self, block: &str, tab: Option<&str>) {
+        let mut state = self.state();
+        state.tell(Event::PaneHeld {
+            block: block.into(),
+        });
+        let class = block_class(block);
+        let mut windows = state.windows.iter_mut();
+        let window = windows.find(|w| w.class == class).expect("it is open");
+        window.hidden = tab.map(str::to_string);
+        let address = window.address.clone();
+        state.tell(Event::WindowMoved { address });
+    }
+
+    /// The workspace that holds the window of `block`.
+    pub fn home(&self, block: &str) -> Option<String> {
+        let class = block_class(block);
+        let state = self.state();
+        let window = state.windows.iter().find(|w| w.class == class)?;
+        window.hidden.clone()
     }
 
     /// The user focuses a window, or none.
@@ -201,9 +234,10 @@ impl Wm for FakeWm {
         let mut state = self.state();
         state.window(address)?;
         state.floated += 1;
-        if state.floating.insert(address.into(), area).is_none() {
-            state.stack.push(address.into());
-        }
+        state.floating.insert(address.into(), area);
+        // In front, as sway puts one that it floats.
+        state.stack.retain(|a| a != address);
+        state.stack.push(address.into());
         Ok(())
     }
 
@@ -273,6 +307,10 @@ impl Wm for FakeWm {
     async fn move_to(&self, address: &str, tab: &str) -> Result<()> {
         let mut state = self.state();
         state.window(address)?.hidden = Some(tab.into());
+        // Another workspace can be on another monitor, which moves a floating one.
+        if let Some(area) = state.floating.get_mut(address) {
+            *area = ASTRAY.into();
+        }
         state.tell(Event::WindowMoved {
             address: address.into(),
         });

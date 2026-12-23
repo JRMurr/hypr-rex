@@ -16,6 +16,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufRead
 use tokio::net::UnixStream;
 use tokio::net::unix::OwnedReadHalf;
 
+use self::layout::Told;
 use crate::model::{Area, Tree};
 use crate::wm::{self, Event, Manner, Placed, Wm, answers, newest};
 
@@ -387,13 +388,13 @@ fn parse(line: &str) -> Event {
         "closewindow" => Event::WindowClosed {
             address: address(&field()),
         },
-        "movewindowv2" => Event::WindowMoved {
-            address: address(&field()),
-        },
         "activewindow" => Event::WindowFocused { class: field() },
         "activespecial" => Event::TabShown(special_name(&field())),
-        "custom" => match layout::dropped(args) {
-            Some(block) => Event::FloatDropped { block },
+        "custom" => match layout::told(args) {
+            Some(Told::Held(block)) => Event::PaneHeld { block },
+            Some(Told::Dropped(block)) => Event::PaneDropped { block },
+            Some(Told::FloatDropped(block)) => Event::FloatDropped { block },
+            Some(Told::Moved(address)) => Event::WindowMoved { address },
             None => layout::parse(args).map_or(Event::Other, Event::Arranged),
         },
         "configreloaded" => Event::ConfigReloaded,
@@ -554,7 +555,7 @@ mod tests {
             }
         );
         assert_eq!(
-            parse("movewindowv2>>55e6de562440,-98,special:rexA"),
+            parse("custom>>rextile>>moved 0x55e6de562440"),
             Event::WindowMoved {
                 address: "0x55e6de562440".into()
             }

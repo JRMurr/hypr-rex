@@ -6,6 +6,7 @@
   module,
   # "hyprland" or "sway".
   compositor ? "hyprland",
+  hyprlandConfig ? ./hyprland.lua,
 }:
 let
   user = "alice";
@@ -16,7 +17,7 @@ let
   session =
     {
       hyprland = {
-        command = "Hyprland -c ${./hyprland.lua}";
+        command = "Hyprland -c ${hyprlandConfig}";
         socket = "${runtimeDir}/hypr/*/.socket.sock";
         env = "HYPRLAND_INSTANCE_SIGNATURE=$(ls ${runtimeDir}/hypr | head -1)";
       };

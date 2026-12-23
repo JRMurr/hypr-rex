@@ -16,12 +16,21 @@ use crate::wm::Placed;
 /// Where a block floats at first, in shares of its tab: x, y, width and height.
 const CENTER: [f64; 4] = [0.2, 0.2, 0.6, 0.6];
 
+/// Where the user left a floating window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Left {
+    Inside,
+    OutsideItsTab,
+}
+
 /// The windows floated, as Rex last had them. One is placed again only once Rex moves it: the
 /// user may have put it elsewhere since.
 #[derive(Default)]
 pub(super) struct Floated {
     /// The tab and place given to each window, by address.
     placed: BTreeMap<String, (String, Area)>,
+    /// The addresses of the windows floated and not tiled again, minimized ones too.
+    afloat: BTreeSet<String>,
     /// The addresses of each tab's floating windows, from back to front.
     stacked: BTreeMap<String, Vec<String>>,
     /// How to tile each block floated from here, as it was.
@@ -60,6 +69,12 @@ impl Daemon {
         let out = self.windows.iter().filter(|w| w.hidden.as_deref() != shelf);
         let addresses: BTreeSet<&String> = out.map(|w| &w.address).collect();
         self.floated.placed.retain(|a, _| addresses.contains(a));
+        let open: BTreeSet<&String> = self.windows.iter().map(|w| &w.address).collect();
+        self.floated.afloat.retain(|a| open.contains(a));
+        // An earlier daemon may have put them there.
+        let shelved = self.windows.iter().filter(|w| w.hidden.as_deref() == shelf);
+        let shelved = shelved.map(|w| w.address.clone());
+        self.floated.afloat.extend(shelved);
 
         let held: BTreeSet<&String> = self.sessions.values().flat_map(Session::blocks).collect();
         self.floated.homes.retain(|block, _| held.contains(block));
@@ -188,20 +203,23 @@ impl Daemon {
 
     /// Tell Rex where the user left a floating window. Rex keeps layers inside the tab, so one
     /// partly out of it comes back in.
-    pub(super) async fn dropped(&mut self, block: &str) -> Result<()> {
+    pub(super) async fn dropped(&mut self, block: &str) -> Result<Left> {
         self.windows = self.wm.windows().await?;
         let Some((session, tab)) = self.sessions.holding(block) else {
-            return Ok(());
+            return Ok(Left::Inside);
         };
         let home = workspace(&session.id, &tab.id);
         let session = session.id.clone();
         let float = tab.floats.iter().find(|float| float.block == block);
-        let window = self.window_of(block);
-        let window = window.filter(|w| w.hidden.as_ref() == Some(&home));
-        let (Some(float), Some(window)) = (float.cloned(), window) else {
-            return Ok(());
+        let (Some(float), Some(window)) = (float.cloned(), self.window_of(block)) else {
+            return Ok(Left::Inside);
         };
         let address = window.address.clone();
+        if window.hidden.as_ref() != Some(&home) {
+            // Placed anew once it is back.
+            self.floated.placed.remove(&address);
+            return Ok(Left::OutsideItsTab);
+        }
 
         // The layer's other blocks go along.
         let beside = tab
@@ -220,7 +238,7 @@ impl Daemon {
         }
 
         let Some(now) = self.wm.moved(&address, float.area).await? else {
-            return Ok(());
+            return Ok(Left::Inside);
         };
         let goes = whole.follow(float.area, now);
         let fits = goes.fitted();
@@ -239,7 +257,7 @@ impl Daemon {
             self.floated.placed.remove(&address);
             self.float().await;
         }
-        resized.map(drop)
+        resized.map(|_| Left::Inside)
     }
 
     async fn tile(&mut self) {
@@ -252,14 +270,17 @@ impl Daemon {
         let again: Vec<String> = self
             .windows
             .iter()
-            .filter(|w| self.floated.placed.contains_key(&w.address))
+            .filter(|w| self.floated.afloat.contains(&w.address))
             .filter(|w| class_block(&w.class).is_some_and(|b| tiled.contains(b.as_str())))
             .map(|w| w.address.clone())
             .collect();
 
         for address in again {
             match self.wm.tile(&address).await {
-                Ok(()) => drop(self.floated.placed.remove(&address)),
+                Ok(()) => {
+                    self.floated.placed.remove(&address);
+                    self.floated.afloat.remove(&address);
+                }
                 Err(err) => eprintln!("rextile: {err:#}"),
             }
         }
@@ -295,6 +316,7 @@ impl Daemon {
             match self.wm.float(address, tab, *area).await {
                 Ok(()) => {
                     self.floated.placed.insert(address.clone(), wanted);
+                    self.floated.afloat.insert(address.clone());
                     // It may be in front of others now.
                     self.floated.stacked.remove(tab);
                 }

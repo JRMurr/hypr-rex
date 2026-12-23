@@ -43,9 +43,28 @@ pub fn parse(data: &str) -> Option<Intent> {
     Some(intent)
 }
 
-/// The block of the floating window that a `custom` event tells the user let go of.
-pub fn dropped(data: &str) -> Option<String> {
-    class_block(data.strip_prefix(EVENT_PREFIX)?.strip_prefix("float ")?)
+/// What a `custom` event of ours tells other than a change for Rex.
+#[derive(Debug, PartialEq)]
+pub enum Told {
+    /// The user drags the window of this block.
+    Held(String),
+    /// Let go of it where Rex can't have it, or where it was.
+    Dropped(String),
+    /// Let go of its floating window.
+    FloatDropped(String),
+    /// A window of ours went to another workspace, and the user doesn't hold it.
+    Moved(String),
+}
+
+pub fn told(data: &str) -> Option<Told> {
+    let words: Vec<&str> = data.strip_prefix(EVENT_PREFIX)?.split(' ').collect();
+    match words[..] {
+        ["hold", class] => class_block(class).map(Told::Held),
+        ["drop", class] => class_block(class).map(Told::Dropped),
+        ["float", class] => class_block(class).map(Told::FloatDropped),
+        ["moved", address] => Some(Told::Moved(address.into())),
+        _ => None,
+    }
 }
 
 fn parse_direction(word: &str) -> Option<Direction> {
@@ -113,7 +132,7 @@ mod tests {
     /// Enough of Hyprland's `hl` for the layout: rules, dispatches and a layout context whose
     /// helpers do what Hyprland's do.
     const FAKE_HL: &str = r#"
-        fake = { rules = {}, events = {}, messages = {}, windows = {} }
+        fake = { rules = {}, events = {}, messages = {}, windows = {}, on = {} }
         hl = {
             layout = { register = function(name, provider)
                 assert(fake.provider == nil, "registered twice")
@@ -138,6 +157,7 @@ mod tests {
                 }
             end,
             get_cursor_pos = function() return fake.cursor end,
+            on = function(event, callback) fake.on[event] = callback end,
             timer = function(callback, opts)
                 assert(opts.type == "repeat", "a drag follows the cursor until released")
                 fake.timer = { callback = callback, enabled = true }
@@ -184,6 +204,16 @@ mod tests {
             local ctx, placed = fake.ctx(workspace, classes, area)
             fake.provider.recalculate(ctx)
             return placed
+        end
+
+        -- The user picks a tiled window up at (x, y), and Hyprland floats it.
+        function fake.lift(class, workspace, x, y)
+            fake.cursor = { x = x, y = y }
+            fake.active = {
+                class = class, address = "0xa", floating = true, workspace = { name = workspace },
+                at = { x = x - 50, y = y - 50 }, size = { x = 400, y = 400 },
+            }
+            fake.on["window.update_state"](fake.active, { float = true })
         end
 
         function fake.message(workspace, classes, area, active, msg)
@@ -305,6 +335,24 @@ mod tests {
                 ));
             }
             self.run("rextile.drag_end()");
+        }
+
+        /// Pick `block` up from among `all` at `from`, let go at `to`, and tile it again.
+        fn carry(&self, all: &[&str], block: &str, from: (f64, f64), to: (f64, f64)) {
+            let others: Vec<&str> = all.iter().copied().filter(|b| *b != block).collect();
+            if !others.is_empty() {
+                self.arrange(&others);
+            }
+            let class = lua_string(&block_class(block));
+            let (x, y) = from;
+            self.run(&format!(
+                "fake.lift({class}, {}, {x}, {y})",
+                lua_string(WORKSPACE)
+            ));
+            let (x, y) = to;
+            self.run(&format!("fake.cursor = {{ x = {x}, y = {y} }}"));
+            self.arrange(all);
+            self.run("fake.active.floating = false; rextile.drag_end()");
         }
 
         fn timer_running(&self) -> bool {
@@ -666,8 +714,8 @@ mod tests {
         hypr.drag((650.0, 200.0), &[(800.0, 300.0)]);
         assert_eq!(hypr.messages(), Vec::<String>::new());
         assert_eq!(
-            hypr.events().iter().map(|e| dropped(e)).collect::<Vec<_>>(),
-            [Some("block:c".into())]
+            hypr.events().iter().map(|e| told(e)).collect::<Vec<_>>(),
+            [Some(Told::FloatDropped("block:c".into()))]
         );
 
         // Beside it, or under one of another workspace, the border moves.
@@ -679,6 +727,170 @@ mod tests {
             hypr.drag((x, 200.0), &[(to, 200.0)]);
             assert!(matches!(hypr.intents()[..], [Intent::Resize { .. }]));
         }
+    }
+
+    /// a | b, with b over c: once a is picked up, b and c take the whole width.
+    #[test]
+    fn a_pane_dropped_on_another_splits_or_swaps_it() {
+        let all = ["block:a", "block:b", "block:c"];
+        let beside = |direction, half| Intent::Move {
+            block: "block:a".into(),
+            anchor: "block:c".into(),
+            direction,
+            half,
+            ratio: None,
+        };
+        let swap = Intent::Swap {
+            block: "block:a".into(),
+            other: "block:c".into(),
+        };
+        for (to, wanted) in [
+            ((60.0, 600.0), beside(Direction::Horizontal, Half::Before)),
+            ((1200.0, 600.0), beside(Direction::Horizontal, Half::After)),
+            ((640.0, 420.0), beside(Direction::Vertical, Half::Before)),
+            ((640.0, 780.0), beside(Direction::Vertical, Half::After)),
+            ((640.0, 600.0), swap),
+        ] {
+            let hypr = Hyprland::new();
+            hypr.set(&mirrored());
+            hypr.show(WORKSPACE);
+            hypr.arrange(&all);
+
+            hypr.carry(&all, "block:a", (100.0, 100.0), to);
+
+            let events = hypr.events();
+            assert_eq!(told(&events[0]), Some(Told::Held("block:a".into())));
+            assert_eq!(events.len(), 2, "{events:?}");
+            assert_eq!(parse(&events[1]), Some(wanted), "{to:?}");
+        }
+    }
+
+    #[test]
+    fn a_pane_dropped_where_it_was_or_nowhere_goes_back() {
+        let all = ["block:a", "block:b"];
+        // A click, a drop beside the neighbour it has, and one outside every tab.
+        for (from, to) in [
+            ((500.0, 400.0), (503.0, 398.0)),
+            ((500.0, 400.0), (100.0, 400.0)),
+            ((500.0, 400.0), (5000.0, 400.0)),
+        ] {
+            let hypr = Hyprland::new();
+            hypr.set(&split(Direction::Horizontal, 0.5, leaf("a"), leaf("b")));
+            hypr.show(WORKSPACE);
+            hypr.arrange(&all);
+
+            hypr.carry(&all, "block:a", from, to);
+
+            let told: Vec<_> = hypr.events().iter().map(|e| told(e)).collect();
+            assert_eq!(
+                told,
+                [
+                    Some(Told::Held("block:a".into())),
+                    Some(Told::Dropped("block:a".into()))
+                ],
+                "{to:?}"
+            );
+        }
+    }
+
+    /// The tab of another monitor, where the pane lands beside the layout.
+    #[test]
+    fn a_pane_dropped_on_another_tab_goes_beside_what_was_there() {
+        let hypr = Hyprland::new();
+        hypr.set(&leaf("a"));
+        hypr.show(WORKSPACE);
+        hypr.arrange(&["block:a"]);
+        let other = "special:rex-1-2";
+        hypr.run(&set(other, Some(&leaf("b"))));
+        hypr.run(&format!("fake.beside = {{ name = {} }}", lua_string(other)));
+        let there = "{ x = 1280, y = 0, w = 1000, h = 800 }";
+        let (a, b) = (block_class("block:a"), block_class("block:b"));
+        hypr.run(&format!(
+            "fake.recalculate({other:?}, {{ {b:?} }}, {there})"
+        ));
+
+        hypr.run(&format!("fake.lift({a:?}, {WORKSPACE:?}, 100, 100)"));
+        hypr.run("fake.cursor = { x = 2200, y = 400 }");
+        // It takes the right half until Rex has it there.
+        hypr.run(&format!(
+            "fake.recalculate({other:?}, {{ {b:?}, {a:?} }}, {there})"
+        ));
+        hypr.run("fake.active.floating = false; rextile.drag_end()");
+
+        assert_eq!(
+            hypr.events().last().and_then(|e| parse(e)),
+            Some(Intent::Move {
+                block: "block:a".into(),
+                anchor: "block:b".into(),
+                direction: Direction::Horizontal,
+                half: Half::After,
+                ratio: None,
+            })
+        );
+    }
+
+    /// Only a drag keeps a window from being moved back.
+    #[test]
+    fn tells_whether_a_window_that_moved_is_held() {
+        let hypr = Hyprland::new();
+        let class = block_class("block:a");
+        hypr.run(&format!("fake.lift({class:?}, \"elsewhere\", 100, 100)"));
+        assert_eq!(hypr.events(), Vec::<String>::new(), "not of a tab");
+
+        let moved = "fake.on[\"window.move_to_workspace\"](fake.active)";
+        hypr.run(moved);
+        hypr.run("fake.cursor = { x = 1000, y = 100 }");
+        hypr.run(moved);
+        hypr.run("fake.active.class = \"firefox\"");
+        hypr.run(moved);
+
+        let told: Vec<_> = hypr.events().iter().map(|e| told(e)).collect();
+        assert_eq!(
+            told,
+            [
+                Some(Told::Held("block:a".into())),
+                Some(Told::Moved("0xa".into()))
+            ]
+        );
+    }
+
+    /// Wherever a pane is dropped, Rex is asked for one change at most: to that pane, by the one
+    /// under the cursor.
+    #[hegel::test]
+    fn a_drop_is_about_the_pane_under_the_cursor(tc: hegel::TestCase) {
+        let tree = draw_tree(&tc, DEPTH, &mut 0);
+        let all = blocks(&tree);
+        let refs: Vec<&str> = all.iter().map(String::as_str).collect();
+        let hypr = Hyprland::new();
+        hypr.set(&tree);
+        hypr.show(WORKSPACE);
+        hypr.arrange(&refs);
+
+        let block = tc.draw(gs::sampled_from(all.clone()));
+        let others: Vec<&str> = refs.iter().copied().filter(|b| *b != block).collect();
+        let boxes = match others.is_empty() {
+            true => BTreeMap::new(),
+            false => hypr.arrange(&others),
+        };
+        let x = f64::from(tc.draw(gs::integers::<u16>().max_value(1279)));
+        let y = f64::from(tc.draw(gs::integers::<u16>().max_value(799)));
+        hypr.carry(&refs, &block, (2000.0, 2000.0), (x, y));
+
+        let events = hypr.events();
+        assert_eq!(events.len(), 2, "{events:?}");
+        assert_eq!(told(&events[0]), Some(Told::Held(block.clone())));
+        let Some(intent) = parse(&events[1]) else {
+            assert_eq!(told(&events[1]), Some(Told::Dropped(block)));
+            return;
+        };
+        let [dropped, other] = intent.blocks()[..] else {
+            panic!("{intent:?}");
+        };
+        assert_eq!(dropped, block);
+        let under = boxes[other];
+        let within =
+            |at: f64, from: f64, long: f64| at >= from - NOISE && at <= from + long + NOISE;
+        assert!(within(x, under.x, under.w) && within(y, under.y, under.h));
     }
 
     #[test]

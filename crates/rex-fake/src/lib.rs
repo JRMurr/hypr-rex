@@ -1,5 +1,7 @@
 //! A stand-in for a Rex server, for tests.
 
+pub mod model;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};

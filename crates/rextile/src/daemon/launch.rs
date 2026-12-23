@@ -11,6 +11,7 @@ use crate::model::{PROMPT_CLASS, block_class};
 /// The width of a question's window, in cells.
 const PROMPT_COLUMNS: u16 = 90;
 
+#[derive(Clone)]
 pub struct Launcher {
     /// The terminal command, such as `ghostty`.
     pub terminal: String,

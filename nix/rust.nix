@@ -8,6 +8,8 @@
   crate2nix,
   # Offline libghostty-vt inputs (nix/ghostty.nix).
   ghostty,
+  # The pinned Rex, which its stand-in is held against.
+  rex,
 }:
 
 let
@@ -93,6 +95,15 @@ in
       rextile-wm-tests = tests "rextile-wm" { };
     }
     // lib.optionalAttrs pkgs.stdenv.isLinux {
+      rextile-rex = tests "rextile" {
+        name = "rextile-rex";
+        select = "--ignored";
+        attrs = {
+          nativeBuildInputs = [ rex ];
+          # They set their own number of cases.
+          preRun = "export HOME=$TMPDIR";
+        };
+      };
       sway-client = tests "rextile-wm" {
         name = "sway-client";
         select = "--ignored";

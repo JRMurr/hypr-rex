@@ -16,6 +16,10 @@ On Hyprland, a floating pane moved or resized with the mouse goes to Rex when th
 released, if `rextile.drag_end()` is bound to that (see the README). Rex keeps panes inside the tab,
 so one left partly outside comes back in. The panes of a split float move together.
 
+A tiled pane dragged with the mouse goes where it is dropped: within a quarter of another pane's
+edge, on that side of it, and further in, the two swap. That works across monitors, between tabs of
+one session: Rex can't move a pane to another session. Dropped anywhere else, it goes back.
+
 What the window manager's own keys do to a floating pane stays here until Rex moves it, and on sway
 what the mouse does too.
 
@@ -32,8 +36,9 @@ new tree back:
 | `hl.dsp.layout("move <side>")` | moves it beside that neighbour |
 | `rextile.drag_start()` / `rextile.drag_end()` | drags the border nearest the cursor |
 | `hl.dsp.window.drag()` / `.resize()` on a floating pane, then `rextile.drag_end()` | moves or resizes it |
+| `hl.dsp.window.drag()` on a tiled pane, then `rextile.drag_end()` | moves it beside the pane it is dropped on, or swaps the two |
 
-Hyprland's own resize and move do nothing to a Rex tab's tiled panes: Lua layouts don't see them.
+Hyprland's own resize and move by key do nothing to a Rex tab's tiled panes: Lua layouts don't see them.
 
 ## Sway
 

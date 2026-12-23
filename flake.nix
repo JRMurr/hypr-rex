@@ -71,6 +71,7 @@
             crate2nix
             ghostty
             ;
+          rex = rex.packages.${system}.rex;
         };
       in
       {

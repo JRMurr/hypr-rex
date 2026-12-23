@@ -23,6 +23,8 @@ pub struct World<'a> {
     pub opened: &'a BTreeSet<String>,
     /// Blocks whose window was asked for, and is not to be asked for again.
     pub spawning: &'a BTreeSet<String>,
+    /// The block whose window the user drags now.
+    pub held: Option<&'a String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -80,7 +82,8 @@ pub fn plan(world: &World) -> Vec<Action> {
         // A window the user moved out of our workspaces is theirs to place, until it is minimized.
         let ours = window.hidden.as_ref().filter(|w| is_workspace(w));
         let shelved = home == SHELF;
-        let misplaced = ours.map_or(shelved, |current| current != home);
+        let held = world.held == Some(&block) && !shelved;
+        let misplaced = !held && ours.map_or(shelved, |current| current != home);
         if misplaced && !shelved && !world.opened.contains(home) {
             // It opens again when its new tab is shown.
             actions.push(Action::Close { address });
@@ -211,6 +214,7 @@ mod tests {
             windows: clients,
             opened: &opened,
             spawning: &spawning,
+            held: None,
         });
         actions.sort();
         actions
