@@ -15,4 +15,4 @@ tokio = { workspace = true, features = ["io-std", "io-util", "macros", "rt", "si
 [dev-dependencies]
 hegeltest.workspace = true
 rex-fake.workspace = true
-rustix = { version = "1", features = ["process"] }
+rustix = { workspace = true, features = ["process"] }
