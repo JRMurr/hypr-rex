@@ -18,7 +18,8 @@ so one left partly outside comes back in. The panes of a split float move togeth
 
 A tiled pane dragged with the mouse goes where it is dropped: within a quarter of another pane's
 edge, on that side of it, and further in, the two swap. That works across monitors, between tabs of
-one session: Rex can't move a pane to another session. Dropped anywhere else, it goes back.
+one session: Rex can't move a pane to another session. Dropped anywhere else, it goes back. While
+you drag, the other panes leave a gap where it would go, except for a swap between tabs.
 
 What the window manager's own keys do to a floating pane stays here until Rex moves it, and on sway
 what the mouse does too.

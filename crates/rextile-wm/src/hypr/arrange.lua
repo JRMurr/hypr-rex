@@ -17,10 +17,14 @@ local TOUCH = 2
 local DRAG_INTERVAL_MS = 16
 -- A pane carried less far than this was only clicked.
 local CLICK = 10
+-- A window that slips further than this under the cursor is not being carried.
+local SLIP = 2
 -- Dropped within this share of another pane's edge, a pane goes there; further in, they swap.
 local EDGE = 0.25
 -- Every Rex pane's window class starts with this.
 local CLASS_PREFIX = "dev.rextile.b"
+-- A leaf that no window has.
+local NOWHERE = ""
 
 local DIRECTION_NAME = { h = "horizontal", v = "vertical" }
 -- For each side: the split direction it crosses, and the half the window grows from.
@@ -35,6 +39,8 @@ local first_load = rextile == nil
 rextile = rextile or { trees = {}, boxes = {}, splits = {}, order = {}, ruled = {} }
 -- What is known of each pane that Hyprland took out of its tab's layout.
 rextile.lifted = {}
+-- Where the pane being carried would go: the other panes leave a gap there.
+rextile.gap = nil
 
 local function emit(text)
     hl.dispatch(hl.dsp.event(EVENT .. text))
@@ -69,24 +75,23 @@ local function any_open(tree, targets)
     return false
 end
 
--- Place the open windows of `tree` in `box`. A side with no open window leaves its space to the
--- other. Records each window's box, and each split shown with the box it divides.
-local function place(ctx, tree, box, targets, out)
+-- Divide `box` among the open windows of `tree`. A side with no open window leaves its space to
+-- the other. Records each window's box, and each split shown with the box it divides.
+local function divide(ctx, tree, box, targets, out)
     if is_leaf(tree) then
-        targets[tree]:place(box)
         out.boxes[tree] = box
         return
     end
 
     local before, after = any_open(tree.before, targets), any_open(tree.after, targets)
-    if not after then return place(ctx, tree.before, box, targets, out) end
-    if not before then return place(ctx, tree.after, box, targets, out) end
+    if not after then return divide(ctx, tree.before, box, targets, out) end
+    if not before then return divide(ctx, tree.after, box, targets, out) end
 
     out.splits[tree] = box
     local first, second = "left", "right"
     if tree.dir == "v" then first, second = "top", "bottom" end
-    place(ctx, tree.before, ctx:split(box, first, tree.ratio), targets, out)
-    place(ctx, tree.after, ctx:split(box, second, 1 - tree.ratio), targets, out)
+    divide(ctx, tree.before, ctx:split(box, first, tree.ratio), targets, out)
+    divide(ctx, tree.after, ctx:split(box, second, 1 - tree.ratio), targets, out)
 end
 
 local function stack(column, i, n)
@@ -112,9 +117,10 @@ local function detect_swap(workspace, order, tree)
     emit("swap " .. a .. " " .. b)
 end
 
+-- The line between two boxes is in the second only.
 local function inside(box, point)
-    return point.x >= box.x and point.x <= box.x + box.w
-        and point.y >= box.y and point.y <= box.y + box.h
+    return point.x >= box.x and point.x < box.x + box.w
+        and point.y >= box.y and point.y < box.y + box.h
 end
 
 -- A pane left its tab's layout from under the cursor: the user may have picked it up, right here.
@@ -126,6 +132,69 @@ local function note_lift(workspace, tree, targets)
             rextile.lifted[class] = { class = class, tree = tree, from = cursor }
         end
     end
+end
+
+-- The splits from the root down to `class`, each with the half the path takes.
+local function path(tree, class)
+    if is_leaf(tree) then
+        if tree == class then return {} end
+        return nil
+    end
+    for _, half in ipairs({ "before", "after" }) do
+        local rest = path(tree[half], class)
+        if rest then
+            table.insert(rest, 1, { split = tree, half = half })
+            return rest
+        end
+    end
+    return nil
+end
+
+-- The split a pane dropped on `side` of another makes: its direction, and the pane's half.
+local function split_at(side)
+    return SIDES[side].dir, (side == "l" or side == "u") and "before" or "after"
+end
+
+-- Whether `class` has just `other` beside it, on the far side of `half`.
+local function paired(tree, class, other, dir, half)
+    local steps = path(tree, class)
+    local last = steps[#steps]
+    if not last or last.half ~= half or last.split.dir ~= dir then return false end
+    return last.split[half == "before" and "after" or "before"] == other
+end
+
+-- `tree` with its leaves replaced by what `leaf` gives for them.
+local function map(tree, leaf)
+    if is_leaf(tree) then return leaf(tree) end
+    return {
+        dir = tree.dir,
+        ratio = tree.ratio,
+        before = map(tree.before, leaf),
+        after = map(tree.after, leaf),
+    }
+end
+
+-- `tree` as Rex would have it once the pane is dropped at `gap`.
+local function with_gap(tree, gap)
+    local class, on = gap.class, gap.on
+    if not gap.side then
+        -- Another tab's pane would leave this one: it stays until then.
+        if not contains(tree, class) then return tree end
+        return map(tree, function(leaf)
+            if leaf == class then return on end
+            return leaf == on and class or leaf
+        end)
+    end
+
+    local dir, half = split_at(gap.side)
+    if paired(tree, class, on, dir, half) then return tree end
+    return map(tree, function(leaf)
+        if leaf == class then return NOWHERE end
+        if leaf ~= on then return leaf end
+        local before, after = class, on
+        if half == "after" then before, after = on, class end
+        return { dir = dir, ratio = 0.5, before = before, after = after }
+    end)
 end
 
 function rextile.recalculate(ctx)
@@ -168,25 +237,19 @@ function rextile.recalculate(ctx)
     if #strays == #ctx.targets then return end
 
     local out = { boxes = {}, splits = {} }
-    place(ctx, tree, area, targets, out)
+    divide(ctx, tree, area, targets, out)
     rextile.boxes[workspace] = out.boxes
     rextile.splits[workspace] = out.splits
-end
 
--- The splits from the root down to `class`, each with the half the path takes.
-local function path(tree, class)
-    if is_leaf(tree) then
-        if tree == class then return {} end
-        return nil
+    -- A drop counts by the boxes without the gap, so opening it doesn't move the goal.
+    local gap = rextile.gap
+    if gap and contains(tree, gap.on) then
+        out = { boxes = {}, splits = {} }
+        targets[gap.class] = true
+        divide(ctx, with_gap(tree, gap), area, targets, out)
+        out.boxes[gap.class] = nil
     end
-    for _, half in ipairs({ "before", "after" }) do
-        local rest = path(tree[half], class)
-        if rest then
-            table.insert(rest, 1, { split = tree, half = half })
-            return rest
-        end
-    end
-    return nil
+    for class, box in pairs(out.boxes) do targets[class]:place(box) end
 end
 
 local function last_leaf(tree)
@@ -305,6 +368,23 @@ local function dragged(window)
     return inside(box, hl.get_cursor_pos())
 end
 
+-- Where on `window` the cursor is.
+local function grip(window)
+    local cursor = hl.get_cursor_pos()
+    return { x = cursor.x - window.at.x, y = cursor.y - window.at.y }
+end
+
+local function apart(a, b)
+    return math.max(math.abs(a.x - b.x), math.abs(a.y - b.y))
+end
+
+-- Run rextile.drag_step until the timer is stopped.
+local function follow_cursor()
+    if rextile.timer then return rextile.timer:set_enabled(true) end
+    rextile.timer = hl.timer(function() rextile.drag_step() end,
+        { timeout = DRAG_INTERVAL_MS, type = "repeat" })
+end
+
 -- Hyprland floats a tiled pane while the user drags it. It tells so once it has gone through the
 -- input that waits, so the cursor can be anywhere by then.
 function rextile.state_changed(window, change)
@@ -316,8 +396,11 @@ function rextile.state_changed(window, change)
     local lifted = rextile.lifted[window.class]
     if not lifted or lifted.landed then
         -- It was alone, and Hyprland lays out no empty workspace.
-        rextile.lifted[window.class] = { class = window.class, tree = tree }
+        lifted = { class = window.class, tree = tree }
+        rextile.lifted[window.class] = lifted
     end
+    lifted.grip = grip(window)
+    follow_cursor()
     emit("hold " .. window.class)
 end
 
@@ -327,13 +410,13 @@ function rextile.moved(window)
     emit(dragged(window) and "hold " .. window.class or "moved " .. window.address)
 end
 
--- The tiled pane under the cursor on any monitor, other than `class`, and its box.
+-- The tiled pane under the cursor on any monitor, other than `class`, its box and its workspace.
 local function pane_under(cursor, class)
     for _, monitor in ipairs(hl.get_monitors()) do
         local shown = monitor.active_special_workspace
         local workspace = shown and rextile.trees[shown.name] and shown.name
         for other, box in pairs(workspace and rextile.boxes[workspace] or {}) do
-            if other ~= class and inside(box, cursor) then return other, box end
+            if other ~= class and inside(box, cursor) then return other, box, workspace end
         end
     end
     return nil
@@ -351,25 +434,23 @@ local function edge_near(box, cursor)
     return nil
 end
 
--- A lifted pane is tiled again: note what it was dropped on, as the user saw it. The layout
--- makes room for the pane after this.
+-- The pane the lifted one would go to if dropped now, the side of it, if not in its place, and
+-- the workspace.
+local function aim(lifted)
+    local cursor = hl.get_cursor_pos()
+    if lifted.from and apart(cursor, lifted.from) < CLICK then return nil end
+    local other, box, workspace = pane_under(cursor, lifted.class)
+    if other then return other, edge_near(box, cursor), workspace end
+    return nil
+end
+
+-- A lifted pane is tiled again: note what it was dropped on. The layout makes room for the pane
+-- after this.
 function rextile.land(lifted)
     if lifted.landed then return end
     lifted.landed = true
-
-    local cursor, from = hl.get_cursor_pos(), lifted.from
-    local far = from and math.max(math.abs(cursor.x - from.x), math.abs(cursor.y - from.y))
-    if far and far < CLICK then return end
-    local other, box = pane_under(cursor, lifted.class)
-    if other then lifted.on, lifted.side = other, edge_near(box, cursor) end
-end
-
--- Whether `class` has just `other` beside it, on the far side of `half`.
-local function paired(tree, class, other, dir, half)
-    local steps = path(tree, class)
-    local last = steps[#steps]
-    if not last or last.half ~= half or last.split.dir ~= dir then return false end
-    return last.split[half == "before" and "after" or "before"] == other
+    rextile.gap = nil
+    lifted.on, lifted.side = aim(lifted)
 end
 
 -- Tell Rex where the lifted pane goes, or the daemon that it stays where it was.
@@ -378,8 +459,7 @@ local function drop(lifted)
     if not other then return emit("drop " .. class) end
     if not lifted.side then return emit("swap " .. class .. " " .. other) end
 
-    local dir = SIDES[lifted.side].dir
-    local half = (lifted.side == "l" or lifted.side == "u") and "before" or "after"
+    local dir, half = split_at(lifted.side)
     if paired(lifted.tree, class, other, dir, half) then return emit("drop " .. class) end
     emit(string.format("move %s %s %s %s", class, other, DIRECTION_NAME[dir], half))
 end
@@ -422,17 +502,78 @@ function rextile.drag_start()
     if not best then return end
 
     rextile.dragging = { split = best, box = best_box, from = best.ratio }
-    if rextile.timer then
-        rextile.timer:set_enabled(true)
-    else
-        rextile.timer = hl.timer(function() rextile.drag_step() end,
-            { timeout = DRAG_INTERVAL_MS, type = "repeat" })
+    follow_cursor()
+end
+
+-- Use this layout on `workspace`. Also lays out every monitor, after this call.
+local function rule(workspace)
+    hl.workspace_rule({ workspace = workspace, layout = "lua:" .. LAYOUT })
+end
+
+local function on_a_monitor(workspace)
+    for _, monitor in ipairs(hl.get_monitors()) do
+        local shown = monitor.active_special_workspace
+        if shown and shown.name == workspace then return true end
     end
+    return false
+end
+
+-- Lay `workspace` out again if it is on a monitor.
+local function refresh(workspace)
+    local shown = hl.get_active_special_workspace()
+    if shown and shown.name == workspace then
+        hl.dispatch(hl.dsp.layout(REFRESH))
+    elseif rextile.trees[workspace] and on_a_monitor(workspace) then
+        -- Layout messages reach the focused monitor only.
+        rule(workspace)
+    end
+end
+
+-- The lifted pane that the user carries.
+local function carried()
+    local window = hl.get_active_window()
+    local lifted = window and window.floating and rextile.lifted[window.class]
+    if not (lifted and lifted.grip) or lifted.landed then return nil end
+    if apart(grip(window), lifted.grip) > SLIP then return nil end
+    return lifted
+end
+
+local function open_gap(gap)
+    local was = rextile.gap
+    if was == gap then return end
+    if was and gap and was.on == gap.on and was.side == gap.side then return end
+
+    rextile.gap = gap
+    if was then refresh(was.workspace) end
+    if gap and not (was and was.workspace == gap.workspace) then refresh(gap.workspace) end
+end
+
+-- Whether Rex can move the pane to `workspace`: only within its session, which the name
+-- `rex-<session>-<window>` tells.
+local function in_reach(class, workspace)
+    local session = "^(.*)-"
+    for home, tree in pairs(rextile.trees) do
+        if contains(tree, class) then return home:match(session) == workspace:match(session) end
+    end
+    return false
+end
+
+-- Open the gap where the carried pane would go.
+local function carry_step()
+    local lifted = carried()
+    if not lifted then
+        rextile.timer:set_enabled(false)
+        return open_gap(nil)
+    end
+
+    local on, side, workspace = aim(lifted)
+    if not on or not in_reach(lifted.class, workspace) then return open_gap(nil) end
+    open_gap({ class = lifted.class, on = on, side = side, workspace = workspace })
 end
 
 function rextile.drag_step()
     local drag = rextile.dragging
-    if not drag then return end
+    if not drag then return carry_step() end
     local ratio = cursor_share(drag.split, drag.box)
     if ratio == drag.split.ratio then return end
     drag.split.ratio = ratio
@@ -445,6 +586,7 @@ function rextile.drag_end()
     local drag = rextile.dragging
     rextile.dragging = nil
     if rextile.timer then rextile.timer:set_enabled(false) end
+    open_gap(nil)
     if drag then
         if drag.split.ratio ~= drag.from then report_ratio(drag.split) end
         return
@@ -459,19 +601,6 @@ function rextile.drag_end()
     if not lifted then return end
     rextile.land(lifted)
     drop(lifted)
-end
-
--- Use this layout on `workspace`. Also lays out every monitor, after this call.
-local function rule(workspace)
-    hl.workspace_rule({ workspace = workspace, layout = "lua:" .. LAYOUT })
-end
-
-local function on_a_monitor(workspace)
-    for _, monitor in ipairs(hl.get_monitors()) do
-        local shown = monitor.active_special_workspace
-        if shown and shown.name == workspace then return true end
-    end
-    return false
 end
 
 -- Give `workspace` its tree, or forget it with nil.
@@ -490,13 +619,7 @@ function rextile.set(workspace, tree)
         return
     end
 
-    local shown = hl.get_active_special_workspace()
-    if shown and shown.name == workspace then
-        hl.dispatch(hl.dsp.layout(REFRESH))
-    elseif tree and on_a_monitor(workspace) then
-        -- Layout messages reach the focused monitor only.
-        rule(workspace)
-    end
+    refresh(workspace)
 end
 
 -- Registered once per Lua state; loading again replaces the functions it calls.

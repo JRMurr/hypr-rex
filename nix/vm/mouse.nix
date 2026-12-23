@@ -176,6 +176,30 @@ pkgs.testers.runNixOSTest {
         drag(middle(a), (640, 400))
         rex_has(session, ("vertical", a, b), start[1])
 
+    with subtest("the other panes leave a gap where a carried one would go"):
+        def leaves(name, *want):
+            """b's share of the tab: where it starts and its size."""
+            def shares():
+                x, y, width, height = box(b)
+                return x / 1280, y / 800, width / 1280, height / 800
+
+            def check():
+                near = lambda: all(abs(p - q) < 0.03 for p, q in zip(shares(), want))
+                wait_for(near, f"b at {want}, not {shares()}")
+                machine.screenshot("gap-" + name)
+            return check
+
+        # a is over b.
+        drag(middle(a), (1240, 400), held=leaves("right", 0, 0, 0.5, 1))
+        rex_has(session, ("horizontal", b, a), start[1])
+        drag(middle(a), (640, 40), held=leaves("over", 0, 0.5, 1, 0.5))
+        rex_has(session, ("vertical", a, b), start[1])
+        # The swap.
+        drag(middle(a), (640, 400), held=leaves("swap-down", 0, 0, 1, 0.5))
+        rex_has(session, ("vertical", b, a), start[1])
+        drag(middle(a), (640, 400), held=leaves("swap-up", 0, 0.5, 1, 0.5))
+        rex_has(session, ("vertical", a, b), start[1])
+
     with subtest("letting go of the modifier first is as good"):
         drag(middle(a), (1240, 400), first_up=SUPER)
         rex_has(session, ("horizontal", b, a), start[1])
@@ -222,6 +246,7 @@ pkgs.testers.runNixOSTest {
     with subtest("a pane dropped on another monitor's tab moves there"):
         def over_side():
             assert home(a) == side, home(a)
+            wait_for(lambda: box(c)[2] < width * 0.6, "the gap on the other monitor")
 
         x, y, width, height = box(c)
         drag(middle(a), (x + width - 20, y + height // 2), held=over_side)
@@ -251,7 +276,12 @@ pkgs.testers.runNixOSTest {
         other, [[e]] = new_session("other", SHELL)
         show_on(SIDE, "other")
         wait_for(lambda: window(e), "the pane", 60)
-        drag(middle(c), middle(e))
+        whole = box(e)
+
+        def no_gap():
+            assert box(e) == whole, box(e)
+
+        drag(middle(c), middle(e, 0.1), held=no_gap)
         wait_for(lambda: home(c) == side and box(c) == placed, "the pane to be back")
         rex_has(session, ("vertical", ("horizontal", c, a), ("vertical", b, d)))
         assert tabs(other) == [e], tabs(other)

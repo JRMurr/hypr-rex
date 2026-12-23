@@ -391,6 +391,27 @@ mod tests {
             self.run("fake.active.floating = false; rextile.drag_end()");
         }
 
+        /// Pick `block` up at `from`, which leaves `others` tiled.
+        fn pick_up(&self, block: &str, from: (f64, f64), others: &[&str]) {
+            let (x, y) = from;
+            self.run(&format!("fake.grab({x}, {y})"));
+            self.arrange(others);
+            let class = lua_string(&block_class(block));
+            self.run(&format!("fake.focus({class}, {})", lua_string(WORKSPACE)));
+            self.run("fake.floated()");
+        }
+
+        fn tick(&self) {
+            self.run("if fake.timer and fake.timer.enabled then fake.timer.callback() end");
+        }
+
+        /// Carry the window that is picked up to `to`, and stay there a moment.
+        fn hover(&self, to: (f64, f64)) {
+            let (x, y) = to;
+            self.run(&format!("fake.move({x}, {y})"));
+            self.tick();
+        }
+
         fn timer_running(&self) -> bool {
             self.lua
                 .load("fake.timer ~= nil and fake.timer.enabled")
@@ -408,6 +429,16 @@ mod tests {
                 .map(|e| parse(e).unwrap_or_else(|| panic!("unparsed: {e}")))
                 .collect()
         }
+    }
+
+    /// Hyprland with `tree` shown and its pane a picked up from among `others`.
+    fn carrying(tree: &Tree, others: &[&str]) -> Hyprland {
+        let hypr = Hyprland::new();
+        hypr.set(tree);
+        hypr.show(WORKSPACE);
+        hypr.arrange(&[&["block:a"], others].concat());
+        hypr.pick_up("block:a", (200.0, 400.0), others);
+        hypr
     }
 
     fn leaf(name: &str) -> Tree {
@@ -810,6 +841,170 @@ mod tests {
             assert_eq!(events.len(), 2, "{events:?}");
             assert_eq!(parse(&events[1]), Some(wanted), "{to:?}");
         }
+    }
+
+    /// a | b, with b over c: a is carried over c, which has the lower half meanwhile.
+    #[test]
+    fn a_carried_pane_opens_a_gap_where_it_would_go() {
+        let rect = |x, y, w, h| Rect { x, y, w, h };
+        let top = rect(0.0, 0.0, 1280.0, 400.0);
+        for (to, b, c) in [
+            ((60.0, 600.0), top, rect(640.0, 400.0, 640.0, 400.0)),
+            ((1200.0, 600.0), top, rect(0.0, 400.0, 640.0, 400.0)),
+            ((640.0, 420.0), top, rect(0.0, 600.0, 1280.0, 200.0)),
+            ((640.0, 780.0), top, rect(0.0, 400.0, 1280.0, 200.0)),
+            // A swap: c has a's place, and the gap is where c was.
+            (
+                (640.0, 600.0),
+                rect(384.0, 0.0, 896.0, 400.0),
+                rect(0.0, 0.0, 384.0, 800.0),
+            ),
+            ((5000.0, 600.0), top, rect(0.0, 400.0, 1280.0, 400.0)),
+        ] {
+            let hypr = carrying(&mirrored(), &["block:b", "block:c"]);
+
+            hypr.hover(to);
+
+            let placed = hypr.arrange(&["block:b", "block:c"]);
+            assert_eq!((placed["block:b"], placed["block:c"]), (b, c), "{to:?}");
+        }
+    }
+
+    /// Dropped beside the pane it is beside already, it keeps its size.
+    #[test]
+    fn the_gap_is_a_panes_own_place_if_it_would_go_back() {
+        let tree = split(Direction::Horizontal, 0.3, leaf("a"), leaf("b"));
+        let hypr = carrying(&tree, &["block:b"]);
+
+        hypr.hover((100.0, 400.0));
+
+        assert_eq!(hypr.arrange(&["block:b"])["block:b"].x, 384.0);
+    }
+
+    #[test]
+    fn the_layout_runs_again_only_when_the_gap_moves() {
+        let hypr = carrying(&mirrored(), &["block:b", "block:c"]);
+        let before = hypr.messages().len();
+
+        hypr.hover((60.0, 600.0));
+        hypr.hover((70.0, 610.0));
+        assert_eq!(hypr.messages().len(), before + 1);
+
+        hypr.hover((1200.0, 600.0));
+        assert_eq!(hypr.messages().len(), before + 2);
+    }
+
+    #[test]
+    fn a_gap_on_another_monitor_is_laid_out_there() {
+        let hypr = carrying(&mirrored(), &["block:b", "block:c"]);
+        hypr.run("fake.beside, fake.shown = fake.shown, nil");
+        let before = hypr.rules();
+
+        hypr.hover((60.0, 600.0));
+
+        assert_eq!(hypr.rules(), before + 1);
+    }
+
+    /// Rex can't move a pane to another session, so it would go back.
+    #[test]
+    fn a_tab_of_another_session_opens_no_gap() {
+        for (tab, opens) in [("special:rex-1-2", true), ("special:rex-2-1", false)] {
+            let hypr = carrying(&mirrored(), &["block:b", "block:c"]);
+            hypr.run(&set(tab, Some(&leaf("d"))));
+            let (tab, class) = (lua_string(tab), lua_string(&block_class("block:d")));
+            hypr.run(&format!(
+                "fake.shown = {{ name = {tab} }}
+                fake.recalculate({tab}, {{ {class} }}, {{ x = 0, y = 0, w = 1280, h = 800 }})"
+            ));
+            let before = hypr.messages().len();
+
+            hypr.hover((60.0, 400.0));
+
+            let refreshed = hypr.messages().len() > before;
+            assert_eq!(refreshed, opens, "{tab}");
+        }
+    }
+
+    /// Such as a window floated by key, which the cursor leaves, or one that closes.
+    #[test]
+    fn the_gap_closes_once_nothing_is_carried() {
+        for end in [
+            "fake.cursor = { x = 70, y = 600 }",
+            "fake.active = nil",
+            "fake.active.floating = false",
+        ] {
+            let hypr = carrying(&mirrored(), &["block:b", "block:c"]);
+            hypr.hover((60.0, 600.0));
+
+            hypr.run(end);
+            hypr.tick();
+
+            assert!(!hypr.timer_running(), "{end}");
+            let placed = hypr.arrange(&["block:b", "block:c"]);
+            assert_eq!(placed["block:c"].w, 1280.0, "{end}");
+        }
+    }
+
+    /// Lua goes through a table in no fixed order, so each try could differ.
+    #[test]
+    fn a_line_between_two_panes_belongs_to_one() {
+        const TRIES: usize = 30;
+        for _ in 0..TRIES {
+            let hypr = carrying(&mirrored(), &["block:b", "block:c"]);
+
+            hypr.hover((640.0, 400.0));
+
+            let placed = hypr.arrange(&["block:b", "block:c"]);
+            assert_eq!(placed["block:b"].h, 400.0, "{placed:?}");
+            assert_eq!(placed["block:c"].h, 200.0, "{placed:?}");
+        }
+    }
+
+    /// The gap moves the other panes, but not where a drop counts.
+    #[hegel::test]
+    fn a_gap_changes_no_drop(tc: hegel::TestCase) {
+        let tree = draw_tree(&tc, DEPTH, &mut 0);
+        let all = blocks(&tree);
+        tc.assume(all.len() > 1);
+        let picked = tc.draw(gs::sampled_from(all.clone()));
+        let all: Vec<&str> = all.iter().map(String::as_str).collect();
+        let others: Vec<&str> = all.iter().copied().filter(|b| *b != picked).collect();
+        let point = || {
+            let x = tc.draw(gs::integers::<u16>().max_value(1280));
+            let y = tc.draw(gs::integers::<u16>().max_value(800));
+            (f64::from(x), f64::from(y))
+        };
+        let stops: Vec<_> = (0..tc.draw(gs::integers::<usize>().min_value(1).max_value(4)))
+            .map(|_| point())
+            .collect();
+
+        let dropped = |seen: bool| {
+            let hypr = Hyprland::new();
+            hypr.show(WORKSPACE);
+            hypr.set(&tree);
+            let from = hypr.arrange(&all)[&picked];
+            hypr.pick_up(
+                &picked,
+                (from.x + from.w / 2.0, from.y + from.h / 2.0),
+                &others,
+            );
+            for stop in &stops {
+                let (x, y) = *stop;
+                hypr.run(&format!("fake.move({x}, {y})"));
+                if seen {
+                    hypr.tick();
+                    let placed = hypr.arrange(&others);
+                    let used: f64 = placed.values().map(Rect::area).sum();
+                    assert!(used < AREA.area() + NOISE, "{placed:?}");
+                }
+            }
+            assert_tiles(&hypr.arrange(&all));
+            hypr.run("fake.active.floating = false; rextile.drag_end()");
+            assert!(!hypr.timer_running());
+            hypr.events()
+        };
+
+        assert_eq!(dropped(true), dropped(false));
     }
 
     /// Hyprland tells of the lift once it has gone through the input that waits.
