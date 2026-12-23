@@ -1,0 +1,40 @@
+# Runs the checks that depend on timing again and again, for what fails only now and then.
+name: repeat
+
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  repeat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { check: sway-client, times: 40 }
+          - { check: rextile-rex, times: 40 }
+          - { check: vm-mouse, times: 6 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - env:
+          CHECK: .#checks.x86_64-linux.${{ matrix.check }}
+          TIMES: ${{ matrix.times }}
+        run: |
+          nix build --no-link --print-build-logs "$CHECK"
+          failed=0
+          for run in $(seq "$TIMES"); do
+            nix build --no-link --rebuild "$CHECK" && continue
+            echo "run $run failed"
+            failed=$((failed + 1))
+          done
+          echo "$failed of $TIMES failed"
+          ((failed == 0))

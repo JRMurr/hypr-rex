@@ -38,6 +38,19 @@ fn two_tabs() -> Model {
     }))
 }
 
+/// The same with panes 5 and 6 floating over the first tab, and 7 minimized in it.
+fn with_floats() -> Model {
+    let float = |n: usize, state: Option<&str>| {
+        let at = n as f64 / 32.0;
+        json!({"kind": "floating", "layer_id": format!("layer:{n}"), "state": state,
+            "layout": {"rect": [at, at, 0.5, 0.5], "block_id": block(n)}})
+    };
+    let mut view = two_tabs().view();
+    let layers = view["windows"][0]["layers"].as_array_mut().unwrap();
+    layers.extend([float(5, None), float(6, None), float(7, Some("minimized"))]);
+    Model::of(&view)
+}
+
 /// What the daemon and the test share of the fake Rex.
 #[derive(Clone)]
 struct Rex(Arc<Mutex<(Model, usize)>>);
@@ -77,7 +90,11 @@ impl Rex {
 
 /// A daemon that has shown both tabs of [`two_tabs`].
 async fn start(name: &str) -> (Rig, Rex) {
-    let rex = Rex(Arc::new(Mutex::new((two_tabs(), 0))));
+    start_with(name, two_tabs()).await
+}
+
+async fn start_with(name: &str, model: Model) -> (Rig, Rex) {
+    let rex = Rex(Arc::new(Mutex::new((model, 0))));
     let asked = rex.clone();
     let rig = Rig::start(name, move |method, payload| asked.answer(method, payload)).await;
     show_all(&rig, &rex).await;
@@ -372,7 +389,12 @@ fn draw_request(tc: &hegel::TestCase, model: &Model) -> (&'static str, Value) {
 }
 
 /// Something that happens to the windows or the session.
-async fn step(tc: &hegel::TestCase, rig: &mut Rig, rex: &Rex) {
+async fn step(tc: &hegel::TestCase, rig: &mut Rig, rex: &Rex, pace: Pace) {
+    // One picked up while an earlier change moves it does move.
+    let take = async |rig: &Rig, block: &str, over: Option<&str>| match pace {
+        Pace::Settling => hold(rig, block, over).await,
+        Pace::Overlapping => rig.wm.hold(block, over),
+    };
     let model = rex.model();
     let shown = |window: &Window| -> (Vec<String>, Vec<String>) {
         let own = |tree: &Node| -> Vec<String> {
@@ -425,7 +447,7 @@ async fn step(tc: &hegel::TestCase, rig: &mut Rig, rex: &Rex) {
             let block = pick(&floating);
             let over = workspace(SESSION, tc.draw(gs::sampled_from(vec![LEFT, RIGHT])));
             tc.note(&format!("drag {block} over {over}"));
-            hold(rig, &block, Some(&over)).await;
+            take(rig, &block, Some(&over)).await;
             rig.wm.drag(&block, [0.5, 0.5, 0.25, 0.25].into());
         }
         "carry" if tiled.len() > 1 => {
@@ -433,10 +455,10 @@ async fn step(tc: &hegel::TestCase, rig: &mut Rig, rex: &Rex) {
             // Rex refuses the last, as one of another session.
             let others = [&tiled[..], &[self::block(99)]].concat();
             let other = pick(&others);
-            let home = |b: &String| rig.wm.home(b);
-            let over = tc.draw(gs::sampled_from(vec![home(&other), home(&block), None]));
+            let [left, right] = [LEFT, RIGHT].map(|tab| Some(workspace(SESSION, tab)));
+            let over = tc.draw(gs::sampled_from(vec![left, right, None]));
             tc.note(&format!("carry {block} over {over:?}, to {other}"));
-            hold(rig, &block, over.as_deref()).await;
+            take(rig, &block, over.as_deref()).await;
             let before = rex.asked();
             if over.is_none() || block == other {
                 rig.wm.tell(Event::PaneDropped { block });
@@ -450,6 +472,8 @@ async fn step(tc: &hegel::TestCase, rig: &mut Rig, rex: &Rex) {
         }
         "restart" => {
             tc.note("restart");
+            // What it hasn't heard by then is lost.
+            settled(rig, rex).await;
             rig.restart().await;
             show_all(rig, rex).await;
         }
@@ -461,6 +485,13 @@ async fn step(tc: &hegel::TestCase, rig: &mut Rig, rex: &Rex) {
     }
 }
 
+/// Whether each step waits for the one before it to be over.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Pace {
+    Settling,
+    Overlapping,
+}
+
 /// Whatever the user and other clients do, the windows end up as Rex has them.
 #[hegel::test(test_cases = 150)]
 #[ignore = "takes a while; the rextile-rex check runs it"]
@@ -470,11 +501,19 @@ fn the_windows_follow_rex_through_anything(tc: hegel::TestCase) {
         .build()
         .unwrap();
     runtime.block_on(async {
-        let (mut rig, rex) = start("anything").await;
-        for _ in 0..tc.draw(gs::integers::<usize>().min_value(1).max_value(8)) {
-            step(&tc, &mut rig, &rex).await;
-            settled(&rig, &rex).await;
+        let first = match tc.draw(gs::booleans()) {
+            true => with_floats(),
+            false => two_tabs(),
+        };
+        let pace = tc.draw(gs::sampled_from(vec![Pace::Settling, Pace::Overlapping]));
+        let (mut rig, rex) = start_with("anything", first).await;
+        for _ in 0..tc.draw(gs::integers::<usize>().min_value(1).max_value(10)) {
+            step(&tc, &mut rig, &rex, pace).await;
+            if pace == Pace::Settling {
+                settled(&rig, &rex).await;
+            }
         }
+        settled(&rig, &rex).await;
         rig.daemon.abort();
     });
 }

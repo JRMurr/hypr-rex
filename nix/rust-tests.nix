@@ -29,5 +29,6 @@ pkgs.runCommand name attrs ''
       xargs -P "${jobs}" -I{} ${one} "$tests" {} | tee -a "$TMPDIR/results"
   done
   # None would mean that the list was misread.
-  grep '^ok ' "$TMPDIR/results" > $out
+  # Sorted, for `nix build --rebuild` to find it the same.
+  grep '^ok ' "$TMPDIR/results" | sort > $out
 ''
