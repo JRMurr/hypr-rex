@@ -4,9 +4,10 @@
 
 `share/rextile/dms` in the package is a [DankMaterialShell](https://github.com/duxlabs-dev/dux-shell)
 (2.1) bar widget: the shown tab, and counts of the tabs that need you (`!`), failed (`×`), are
-working (`●`) or finished unseen (`✓`). Its popout lists every session, those that need you first;
-click a row to show it, right-click to rename or close it, open a tab, or open a port its programs
-listen on here (forwarded first from another host). Below the sessions it lists the daemon's
+working (`●`) or finished unseen (`✓`), and of minimized panes (`▁`). Its popout lists every session,
+those that need you first; click a row to show it, right-click to rename or close it, open a tab, or
+open a port its programs listen on here (forwarded first from another host). Minimized panes are
+listed under their tab; click one to bring it back. Below the sessions it lists the daemon's
 forwards, to open or stop, and the hosts, to add or remove. With its home-manager module:
 
 ```nix
@@ -38,8 +39,8 @@ filter, and text after a `:` is the input, as in `rx new session : notes` or
 | Field | Holds |
 | --- | --- |
 | `current` | The shown tab: `session`, `tab`, `target`; or null |
-| `counts` | Tabs per level: `needs_user`, `error`, `working`, `done` |
-| `rows` | The list: `kind` (`host`, `session`, `tab`), `name`, `host`, `target`, `shown`, `away`, `notice`, `app`, `message` |
+| `counts` | Tabs per level: `needs_user`, `error`, `working`, `done`; and `minimized` panes |
+| `rows` | The list: `kind` (`host`, `session`, `tab`, `minimized`), `name`, `host`, `target`, `shown`, `away`, `notice`, `app`, `message` |
 
 A `notice` has a `text` and a `level` to colour it by: one of the above, or `quiet`. Clicking a row
 runs `rextile show <target>`; headers have none. `away` rows are on a disconnected server. `app` is

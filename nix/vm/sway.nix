@@ -253,6 +253,8 @@ pkgs.testers.runNixOSTest {
     with subtest("a block floated in Rex floats where Rex has it, and tiles again"):
         shell = json.loads("""${builtins.toJSON shellBlock}""")
 
+        SHELF = "rex-minimized"
+
         def node_of(block):
             def find(node):
                 if node.get("app_id") == block_class(block):
@@ -303,7 +305,7 @@ pkgs.testers.runNixOSTest {
         assert visible() == screen, visible()
         rextile("show floats")
         rex_call("session.set_layer_state", ids | {"layer_id": layer["layer_id"], "state": "minimized"})
-        wait_for(lambda: node_of(front) is None, "the layer to minimize")
+        wait_for(lambda: panes()[block_class(front)][0] == SHELF, "the layer to minimize")
         rex_call("session.close_layer", ids | {"layer_id": layer["layer_id"]})
 
         rex_call("session.move_block", ids | {
@@ -316,11 +318,19 @@ pkgs.testers.runNixOSTest {
         sway(f'[app_id="{block_class(floated)}"] focus')
         machine.send_key("f7")
         wait_for(lambda: floats_at(floated, [0.2, 0.2, 0.6, 0.6]), "the key to float it")
+        window = node_of(floated)["id"]
         rextile("minimize")
-        wait_for(lambda: node_of(floated) is None, "it to minimize")
-        rextile("restore")
-        wait_for(lambda: floats_at(floated, [0.2, 0.2, 0.6, 0.6]), "it to be restored", 60)
-        wait_for(lambda: panes()[block_class(floated)][1], "it to take focus")
+        wait_for(lambda: panes()[block_class(floated)] == (SHELF, False), "it to minimize")
+        assert on_screen() == floats, visible()
+        [hidden] = tab("floats")["minimized"]
+        for bring_back in ["restore", f"show {hidden['layer_id']}"]:
+            rextile(bring_back)
+            wait_for(lambda: panes()[block_class(floated)] == (floats, True), "it to be back, focused")
+            wait_for(lambda: floats_at(floated, [0.2, 0.2, 0.6, 0.6]), "it to be where it was")
+            assert node_of(floated)["id"] == window, "a new window"
+            if bring_back == "restore":
+                rextile("minimize")
+                rextile("show work")
         machine.send_key("f7")
         wait_for(lambda: node_of(floated)["type"] == "con", "the key to tile it")
         assert rex_tree("floats") == was, rex_tree("floats")

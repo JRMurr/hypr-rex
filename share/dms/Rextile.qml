@@ -63,7 +63,7 @@ Scope {
 
     // What of a listing the actions depend on. Not what programs report, which changes all the time.
     function actsOn(listing) {
-        const tabs = s => s.windows.map(w => [w.window_id, w.label, w.blocks.map(b => b.block_id)]);
+        const tabs = s => s.windows.map(w => [w.window_id, w.label, w.blocks.map(b => b.block_id), w.minimized.map(m => m.layer_id)]);
         const sessions = listing.sessions.map(s => [s.session_id, s.label, s.host, tabs(s)]);
         return JSON.stringify([sessions, listing.hosts, listing.forwards, listing.overview?.focused]);
     }

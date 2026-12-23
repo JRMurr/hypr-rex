@@ -8,8 +8,10 @@ use serde_json::{Value, json};
 use super::Daemon;
 use super::arrange::request;
 use crate::model::{
-    Area, Direction, Half, Intent, PROMPT_CLASS, Session, Window, class_block, workspace,
+    Area, Direction, Half, Intent, PROMPT_CLASS, SHELF, Session, Window, block_class, class_block,
+    workspace,
 };
+use crate::wm::Placed;
 
 /// Where a block floats at first, in shares of its tab: x, y, width and height.
 const CENTER: [f64; 4] = [0.2, 0.2, 0.6, 0.6];
@@ -26,6 +28,8 @@ pub(super) struct Floated {
     homes: BTreeMap<String, Intent>,
     /// The layers minimized from here, the newest last.
     minimized: Vec<String>,
+    /// The block to focus once its window is back from the shelf.
+    returning: Option<String>,
 }
 
 impl Floated {
@@ -51,7 +55,10 @@ impl Floated {
 impl Daemon {
     /// Float the windows whose blocks Rex floats, and tile those it tiles again.
     pub(super) async fn float(&mut self) {
-        let addresses: BTreeSet<&String> = self.windows.iter().map(|w| &w.address).collect();
+        // One back from the shelf is placed anew: Rex may have moved it since.
+        let shelf = Some(SHELF);
+        let out = self.windows.iter().filter(|w| w.hidden.as_deref() != shelf);
+        let addresses: BTreeSet<&String> = out.map(|w| &w.address).collect();
         self.floated.placed.retain(|a, _| addresses.contains(a));
 
         let held: BTreeSet<&String> = self.sessions.values().flat_map(Session::blocks).collect();
@@ -67,6 +74,31 @@ impl Daemon {
             let order = floats.into_iter().map(|(address, _)| address).collect();
             self.stack(tab, order).await;
         }
+        self.welcome().await;
+    }
+
+    /// Focus the window brought back from here, once it is in its tab.
+    async fn welcome(&mut self) {
+        let Some(block) = &self.floated.returning else {
+            return;
+        };
+        let window = self.window_of(block).filter(|w| w.hidden.is_some());
+        let Some(window) = window else {
+            self.floated.returning = None;
+            return;
+        };
+        if window.hidden.as_deref() == Some(SHELF) {
+            return;
+        }
+        if let Err(err) = self.wm.give_focus(&window.address).await {
+            eprintln!("rextile: {err:#}");
+        }
+        self.floated.returning = None;
+    }
+
+    fn window_of(&self, block: &str) -> Option<&Placed> {
+        let class = block_class(block);
+        self.windows.iter().find(|w| w.class == class)
     }
 
     /// Float the focused window's block, or tile it if it floats.
@@ -112,11 +144,11 @@ impl Daemon {
     pub(super) async fn restore(&mut self) -> Result<Value> {
         let focused = self.focused_block().await.ok();
         let focused = focused.and_then(|(_, block)| self.sessions.holding(&block));
-        let (session, tab) = match focused {
-            Some(focused) => focused,
+        let tab = match focused {
+            Some((_, tab)) => tab,
             None => {
                 let last = self.sessions.last_shown(self.last.get())?;
-                self.sessions.at(&last).context("the tab is gone")?
+                self.sessions.at(&last).context("the tab is gone")?.1
             }
         };
 
@@ -127,6 +159,19 @@ impl Daemon {
             .or_else(|| hidden().next())
             .context("no pane is minimized in this tab")?
             .clone();
+        self.bring_back(&layer).await
+    }
+
+    /// Bring back a minimized layer, and show its tab.
+    pub(super) async fn bring_back(&mut self, layer: &str) -> Result<Value> {
+        let (session, tab) = self
+            .sessions
+            .minimized(layer)
+            .context("it isn't minimized")?;
+        let floats = tab.minimized.iter().rev().filter(|f| f.layer == layer);
+        let mut blocks = floats.map(|float| &float.block);
+        // One without a window gets a new one, which takes the focus by itself.
+        let returning = blocks.find(|b| self.window_of(b).is_some()).cloned();
         let (host, session) = (session.host.clone(), session.id.clone());
         let home = workspace(&session, &tab.id);
 
@@ -136,7 +181,8 @@ impl Daemon {
         self.rex(&host)?
             .call::<Value>("session.set_layer_state", args)
             .await?;
-        self.floated.minimized.retain(|l| *l != layer);
+        self.floated.minimized.retain(|l| l != layer);
+        self.floated.returning = returning;
         self.reveal(&host, &[&session], home).await
     }
 

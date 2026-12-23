@@ -349,6 +349,10 @@ impl Wm for Sway {
         self.run(&layout::stack(tab, &nodes)).await
     }
 
+    async fn give_focus(&self, address: &str) -> Result<()> {
+        self.run(&format!("[con_id={address}] focus")).await
+    }
+
     async fn popup(&self, command: &str, class: &str) -> Result<()> {
         let float = floating(class, "enable");
         self.run(&format!("{float}; {}", exec(command))).await

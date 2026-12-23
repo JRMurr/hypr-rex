@@ -10,8 +10,10 @@ use tokio::process::Command;
 
 use super::Daemon;
 use crate::events::{self, Event};
-use crate::listing::{BlockEntry, HostEntry, Listing, Notice, SessionEntry, TabEntry, tab_name};
-use crate::model::{LOCAL, Session, Window, workspace};
+use crate::listing::{
+    BlockEntry, HostEntry, Listing, MinimizedEntry, Notice, SessionEntry, TabEntry, tab_name,
+};
+use crate::model::{Float, LOCAL, Session, Window, workspace};
 use crate::status::Status;
 
 /// Names the event to the hook.
@@ -92,7 +94,20 @@ impl Daemon {
             shown: self.shown.contains(&workspace),
             unseen_done,
             workspace,
+            minimized: self.list_minimized(window),
         }
+    }
+
+    fn list_minimized(&self, window: &Window) -> Vec<MinimizedEntry> {
+        // A layer's blocks come together.
+        let layers = window.minimized.chunk_by(|a, b| a.layer == b.layer);
+        let entry = |layer: &[Float]| {
+            let blocks = layer.iter().map(|float| self.list_block(&float.block));
+            let mut reports = layer.iter().filter_map(|f| self.reports.get(&f.block));
+            let unseen_done = reports.any(|r| r.unseen_done);
+            MinimizedEntry::new(&layer[0].layer, blocks.collect(), unseen_done)
+        };
+        layers.rev().map(entry).collect()
     }
 
     fn list_block(&self, id: &str) -> BlockEntry {

@@ -42,6 +42,12 @@ impl Sessions {
             .find(|(_, w)| w.blocks.iter().any(|b| b == block))
     }
 
+    /// The tab with this minimized layer.
+    pub fn minimized(&self, layer: &str) -> Option<(&Session, &Window)> {
+        self.tabs()
+            .find(|(_, w)| w.minimized.iter().any(|float| float.layer == layer))
+    }
+
     /// The tab whose workspace is `name`.
     pub fn at(&self, name: &str) -> Option<(&Session, &Window)> {
         self.tabs().find(|(s, w)| workspace(&s.id, &w.id) == name)

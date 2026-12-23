@@ -187,7 +187,7 @@ If nothing opens, run `rextile daemon` in a terminal to see its errors, or
 | `rextile watch` | Prints what `ls --json` gives, now and at each change, a line each |
 | `rextile events` | Prints each change, such as a tab coming to need you, a JSON line each |
 | `rextile actions [--json]` | Lists what can be done, and to what, as `rextile` commands |
-| `rextile show/hide/toggle <target>` | A session (its active tab), or a tab by ID |
+| `rextile show/hide/toggle <target>` | A session (its active tab), or a tab by ID; `show` also brings back a minimized pane by its layer's ID |
 | `rextile toggle` | Toggles the tab shown last, also after a reboot; fails if it is gone |
 | `rextile new [label] [--host H]` | Creates a session with one shell, on host `H` if given, and shows it |
 | `rextile new-tab <session>` | Opens a tab with one shell, and shows it |

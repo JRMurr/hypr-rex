@@ -2,7 +2,7 @@ import QtQuick
 import qs.Common
 import qs.DCommon.Widgets
 
-// One of the overview's rows: a server's header, a session, or a tab.
+// One of the overview's rows: a server's header, a session, a tab, or a minimized pane.
 Rectangle {
     id: row
 
@@ -21,6 +21,9 @@ Rectangle {
     signal renameCancelled
 
     readonly property bool isTab: entry.kind === "tab"
+    readonly property bool isMinimized: entry.kind === "minimized"
+    // How deep it sits under its session.
+    readonly property int depth: isMinimized ? 2 : isTab ? 1 : 0
     readonly property bool isHost: entry.kind === "host"
     readonly property bool renaming: draft !== null
     readonly property bool working: entry.notice?.level === "working"
@@ -44,10 +47,10 @@ Rectangle {
 
         anchors {
             left: parent.left
-            leftMargin: Theme.spacingS + (row.isTab ? Theme.spacingL : 0)
+            leftMargin: Theme.spacingS + row.depth * Theme.spacingL
             verticalCenter: parent.verticalCenter
         }
-        visible: row.isTab
+        visible: row.depth > 0
         width: visible ? row.iconSize : 0
         height: row.iconSize
 
@@ -62,7 +65,7 @@ Rectangle {
         DIcon {
             anchors.centerIn: parent
             visible: art.status !== Image.Ready
-            name: row.entry.app ? "smart_toy" : "terminal"
+            name: row.entry.app ? "smart_toy" : row.isMinimized ? "minimize" : "terminal"
             size: row.iconSize
             color: Theme.surfaceVariantText
         }
@@ -73,7 +76,7 @@ Rectangle {
 
         anchors {
             left: icon.right
-            leftMargin: row.isTab ? Theme.spacingS : 0
+            leftMargin: row.depth > 0 ? Theme.spacingS : 0
             right: notice.left
             rightMargin: Theme.spacingS
             verticalCenter: parent.verticalCenter
@@ -86,7 +89,7 @@ Rectangle {
         wrapMode: Text.NoWrap
         color: row.isHost ? Theme.surfaceVariantText : Theme.surfaceText
         font.pixelSize: row.isHost ? Theme.fontSizeSmall : Theme.fontSizeMedium
-        font.bold: !row.isTab
+        font.bold: row.depth === 0
         font.capitalization: row.isHost ? Font.AllUppercase : Font.MixedCase
     }
 

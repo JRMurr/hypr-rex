@@ -58,7 +58,7 @@ enum Command {
     Watch,
     /// Print each event from now on, such as a tab coming to need you, a JSON line each.
     Events,
-    /// Show a session's active tab, or a tab by ID.
+    /// Show a session's active tab, or a tab by ID. A minimized pane, by its layer's ID, comes back.
     Show { target: String },
     /// Hide a session's active tab, or a tab by ID.
     Hide { target: String },

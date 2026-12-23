@@ -117,6 +117,10 @@ impl FakeWm {
         self.state().focused = class.map(str::to_string);
     }
 
+    pub fn focused_class(&self) -> Option<String> {
+        self.state().focused.clone()
+    }
+
     /// How many windows of `class` were opened so far.
     pub fn spawns(&self, class: &str) -> usize {
         self.state().spawned.iter().filter(|c| *c == class).count()
@@ -202,6 +206,12 @@ impl Wm for FakeWm {
         let mut state = self.state();
         state.stack.retain(|a| !addresses.contains(a));
         state.stack.extend_from_slice(addresses);
+        Ok(())
+    }
+
+    async fn give_focus(&self, address: &str) -> Result<()> {
+        let mut state = self.state();
+        state.focused = Some(state.window(address)?.class.clone());
         Ok(())
     }
 

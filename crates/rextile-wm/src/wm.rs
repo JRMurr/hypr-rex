@@ -113,6 +113,9 @@ pub trait Wm: Send + Sync {
     /// Put floating windows of a tab over one another, from back to front.
     async fn stack(&self, tab: &str, addresses: &[String]) -> Result<()>;
 
+    /// Focus a window of a tab, which this shows.
+    async fn give_focus(&self, address: &str) -> Result<()>;
+
     /// Run `command` through the shell; its window, of `class`, floats over what is on screen, and
     /// takes focus.
     async fn popup(&self, command: &str, class: &str) -> Result<()>;

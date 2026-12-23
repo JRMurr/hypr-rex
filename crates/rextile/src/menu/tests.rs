@@ -4,7 +4,7 @@ use super::*;
 use crate::actions;
 use crate::daemon::ipc::{ListedPort, Listener};
 use crate::daemon::rig::{PICKER, Rig, one_session};
-use crate::listing::tests::{session, tab};
+use crate::listing::tests::{hiding, session, tab};
 use crate::listing::{self, ForwardEntry, HostEntry, SessionEntry};
 use crate::testing::scratch;
 
@@ -434,4 +434,16 @@ async fn picks_with_the_daemons_picker_unless_told_otherwise() {
     std::fs::write(&given, "menu = 'bemenu'").unwrap();
     let picker = Picker::find(Some(&given)).await.unwrap();
     assert_eq!(picker.command, "bemenu");
+}
+
+#[test]
+fn restores_a_minimized_pane() {
+    let tabs = vec![hiding("window:1", "editor", "tests", None)];
+    let state = state(vec![session("work", None, tabs)]);
+    let answers = vec![
+        containing("Restore pane"),
+        containing("tests · editor · work"),
+    ];
+    let (args, _) = walk_with(&state, &[], answers);
+    assert_eq!(args, argv(&["show", "layer:1"]));
 }

@@ -18,6 +18,8 @@ const CLASS_PREFIX: &str = "dev.rextile.b";
 /// The class of windows that ask the user something.
 pub const PROMPT_CLASS: &str = "dev.rextile.prompt";
 const WORKSPACE_PREFIX: &str = "rex-";
+/// The workspace that holds the windows of minimized blocks. It is never shown.
+pub const SHELF: &str = "rex-minimized";
 /// Characters of an ID's UUID kept in a workspace name: its random tail.
 const ID_TAIL: usize = 8;
 
@@ -397,8 +399,11 @@ pub fn workspace(session: &str, window: &str) -> String {
     format!("{WORKSPACE_PREFIX}{}-{}", tail(session), tail(window))
 }
 
-/// Whether a workspace is a Rex window's, by its name.
+/// Whether a workspace is a Rex window's or the [`SHELF`], by its name.
 pub fn is_workspace(name: &str) -> bool {
+    if name == SHELF {
+        return true;
+    }
     let tails = name.strip_prefix(WORKSPACE_PREFIX);
     let Some((session, window)) = tails.and_then(|t| t.split_once('-')) else {
         return false;

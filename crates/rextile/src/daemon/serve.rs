@@ -172,6 +172,9 @@ impl Daemon {
                 Ok(self.list())
             }
             Request::Subscribe | Request::Events => unreachable!("serve streams the state"),
+            Request::Show(layer) if self.sessions.minimized(&layer).is_some() => {
+                self.bring_back(&layer).await
+            }
             Request::Show(target) => self.set(Some(&target), Visibility::Shown).await,
             Request::Hide(target) => self.set(Some(&target), Visibility::Hidden).await,
             Request::Toggle(target) => self.set(target.as_deref(), Visibility::Flipped).await,

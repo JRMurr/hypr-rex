@@ -37,6 +37,16 @@ pub(crate) fn tab(id: &str, label: &str, blocks: Vec<BlockEntry>) -> TabEntry {
         opened: false,
         shown: false,
         unseen_done: false,
+        minimized: vec![],
+    }
+}
+
+/// A tab with one minimized pane.
+pub(crate) fn hiding(id: &str, label: &str, title: &str, state: Option<State>) -> TabEntry {
+    let hidden = MinimizedEntry::new("layer:1", vec![block(title, state)], false);
+    TabEntry {
+        minimized: vec![hidden],
+        ..tab(id, label, vec![block("vim", None), block(title, state)])
     }
 }
 
@@ -427,7 +437,7 @@ fn every_session_has_one_row_and_its_tabs_follow(tc: hegel::TestCase) {
         match row.kind {
             RowKind::Host => {}
             RowKind::Session => listed.push(vec![target.unwrap()]),
-            RowKind::Tab => listed.last_mut().unwrap().push(target.unwrap()),
+            RowKind::Tab | RowKind::Minimized => listed.last_mut().unwrap().push(target.unwrap()),
         }
     }
     let mut held: Vec<Vec<&str>> = sessions
@@ -463,4 +473,36 @@ fn no_session_that_needs_the_user_is_below_one_that_does_not(tc: hegel::TestCase
         order.is_sorted_by(|above, below| above >= below),
         "{order:?}"
     );
+}
+
+#[test]
+fn a_minimized_pane_has_a_row_under_its_tab() {
+    let held = |state| {
+        let tabs = vec![
+            hiding("window:1", "editor", "tests", state),
+            tab("window:2", "logs", vec![]),
+        ];
+        session("work", Some(ATTIC), tabs)
+    };
+    let shown = overview(true, attic(true), vec![held(Some(State::Blocked))]);
+    assert_eq!(
+        lines(&shown),
+        [
+            (RowKind::Session, "work"),
+            (RowKind::Tab, "editor"),
+            (RowKind::Minimized, "tests"),
+            (RowKind::Tab, "logs"),
+        ]
+    );
+    let row = &shown.rows[2];
+    assert_eq!(row.target.as_deref(), Some("layer:1"));
+    assert_eq!(text(&row.notice), Some((Level::NeedsUser, "Needs input")));
+    // The pane counts for its tab only once.
+    assert_eq!((shown.counts.minimized, shown.counts.needs_user), (1, 1));
+
+    let away = overview(true, attic(false), vec![held(None)]);
+    assert_eq!(away.counts.minimized, 0);
+
+    let untitled = MinimizedEntry::new("layer:1", vec![block("", None)], false);
+    assert_eq!(untitled.name, UNNAMED);
 }

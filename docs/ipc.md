@@ -17,7 +17,7 @@ another at each change.
   "overview": {
     "current": { "session": "work", "tab": "nvim", "target": "window:…" },
     "focused": "session:…",
-    "counts": { "needs_user": 1, "error": 0, "working": 2, "done": 0 },
+    "counts": { "needs_user": 1, "error": 0, "working": 2, "done": 0, "minimized": 1 },
     "rows": [
       {
         "kind": "session",
@@ -39,11 +39,13 @@ another at each change.
 - `version` changes when a field goes away or changes meaning, but not when one is added.
 - `overview` is what to draw:
   - `rows` lists every session in order, each followed by its tabs. When there are other
-    hosts, `kind: "host"` header rows group them.
+    hosts, `kind: "host"` header rows group them. A tab's minimized panes follow it, as
+    `kind: "minimized"`.
   - `notice.level` is one of `needs_user`, `error`, `working`, `done` or `quiet`.
   - `app` and `message` are what the tab's most urgent program reports.
   - `focused` is the session of the current tab, else of the last shown one, else the first.
-- `target` is what `rextile show`, `hide` and `toggle` take.
+- `target` is what `rextile show`, `hide` and `toggle` take. A minimized pane's is for `show` only,
+  which brings it back.
 - `sessions` holds every session's tabs and blocks in detail. Its fields can change between
   releases; prefer `overview`.
 

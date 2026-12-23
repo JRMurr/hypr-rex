@@ -69,6 +69,17 @@ pub struct TabEntry {
     pub opened: bool,
     pub shown: bool,
     pub unseen_done: bool,
+    /// Its minimized panes, the one in front first.
+    pub minimized: Vec<MinimizedEntry>,
+}
+
+/// A minimized layer, which Rex restores as one.
+#[derive(Clone, Debug, Serialize)]
+pub struct MinimizedEntry {
+    pub layer_id: String,
+    pub name: String,
+    pub notice: Option<Notice>,
+    pub blocks: Vec<BlockEntry>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -123,6 +134,8 @@ pub struct Counts {
     pub error: usize,
     pub working: usize,
     pub done: usize,
+    /// Minimized panes, rather than tabs.
+    pub minimized: usize,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -133,6 +146,8 @@ pub enum RowKind {
     Session,
     /// A tab of the session above.
     Tab,
+    /// A minimized pane of the tab above. Showing it brings it back.
+    Minimized,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -305,7 +320,13 @@ impl Reach {
 
 /// A session's row and its tabs'.
 fn rows_of(session: &SessionEntry, away: bool) -> Vec<Row> {
-    let tabs = session.windows.iter().map(|tab| Row::tab(session, tab));
+    let tabs = session.windows.iter().flat_map(|tab| {
+        let minimized = tab
+            .minimized
+            .iter()
+            .map(|pane| Row::minimized(session, pane));
+        std::iter::once(Row::tab(session, tab)).chain(minimized)
+    });
     let mut rows: Vec<Row> = std::iter::once(Row::session(session)).chain(tabs).collect();
     for row in &mut rows {
         row.away = away;
@@ -359,10 +380,24 @@ impl Row {
             ..Row::session(session)
         }
     }
+
+    fn minimized(session: &SessionEntry, pane: &MinimizedEntry) -> Self {
+        let report = report(&pane.blocks);
+        Row {
+            kind: RowKind::Minimized,
+            name: pane.name.clone(),
+            target: Some(pane.layer_id.clone()),
+            notice: pane.notice.clone(),
+            app: report.and_then(|r| r.app.clone()),
+            message: report.and_then(|r| one_line(r.msg.as_deref()?)),
+            ..Row::session(session)
+        }
+    }
 }
 
 impl Counts {
     fn add(&mut self, tab: &TabEntry) {
+        self.minimized += tab.minimized.len();
         let Some(notice) = &tab.notice else { return };
         match notice.level {
             Level::NeedsUser => self.needs_user += 1,
@@ -383,14 +418,19 @@ impl TabEntry {
 
     /// The record its status comes from; of equals, the first.
     pub(crate) fn report(&self) -> Option<&Record> {
-        let records = self.blocks.iter().flat_map(|b| &b.records);
-        records.min_by_key(|r| Reverse(Status::of([*r])))
+        report(&self.blocks)
     }
 
     /// Its name, unless that is only Rex's for an unnamed tab.
     fn own_name(&self) -> Option<String> {
         (!unnamed(&self.name)).then(|| self.name.clone())
     }
+}
+
+/// The most urgent record; of equals, the first.
+fn report(blocks: &[BlockEntry]) -> Option<&Record> {
+    let records = blocks.iter().flat_map(|b| &b.records);
+    records.min_by_key(|r| Reverse(Status::of([*r])))
 }
 
 /// `None` for a blank text.
@@ -420,6 +460,18 @@ pub fn tab_name(label: &str, blocks: &[BlockEntry]) -> String {
         .or(titled().next())
         .map_or(label, |b| &b.title)
         .to_string()
+}
+
+impl MinimizedEntry {
+    pub fn new(layer: &str, blocks: Vec<BlockEntry>, unseen_done: bool) -> Self {
+        let status = Status::of(blocks.iter().flat_map(|b| &b.records));
+        MinimizedEntry {
+            layer_id: layer.into(),
+            name: tab_name(UNNAMED, &blocks),
+            notice: Notice::of(status, unseen_done, &blocks),
+            blocks,
+        }
+    }
 }
 
 impl Notice {

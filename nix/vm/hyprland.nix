@@ -446,6 +446,9 @@ pkgs.testers.runNixOSTest {
           time.sleep(1 * SLOW)  # For Ghostty to draw.
           machine.screenshot("floats")
 
+          def shelved(block):
+              return client(block)["workspace"]["name"] == "special:rex-minimized"
+
           def order():
               """The floating windows' classes, from back to front."""
               clients = json.loads(machine.succeed("as-user hyprctl clients -j"))
@@ -467,10 +470,12 @@ pkgs.testers.runNixOSTest {
           wait_for(lambda: floats_at(left_half, [0.4, 0.4, 0.3, 0.4]), "the layer to move back")
 
           rex_call("session.set_layer_state", ids | {"layer_id": layer["layer_id"], "state": "minimized"})
-          wait_for(lambda: client(left_half) is None and client(right_half) is None, "the layer to minimize")
+          wait_for(lambda: shelved(left_half) and shelved(right_half), "the layer to minimize")
+          assert shown_special() == "special:" + tab("floats")["workspace"], shown_special()
+          rex_call("session.resize_layer", ids | {"layer_id": layer["layer_id"], "bounds": [0.3, 0.5, 0.6, 0.4]})
           assert left_half in tab("floats")["blocks"], tab("floats")
           rex_call("session.set_layer_state", ids | {"layer_id": layer["layer_id"], "state": "normal"})
-          wait_for(lambda: floats_at(left_half, [0.4, 0.4, 0.3, 0.4]), "the layer to be back", 60)
+          wait_for(lambda: floats_at(left_half, [0.3, 0.5, 0.3, 0.4]), "the layer to be back, where it moved")
 
           rex_call("session.move_block", ids | {
               "block_id": floated, "anchor_block_id": stays, "direction": "vertical", "side": "after",
@@ -484,17 +489,52 @@ pkgs.testers.runNixOSTest {
           hyprctl(f"eval '{key}'")
           wait_for(lambda: floats_at(floated, [0.2, 0.2, 0.6, 0.6]), "the key to float it")
           focus(floated)
+          def focused():
+              return json.loads(machine.succeed("as-user hyprctl activewindow -j")).get("class")
+
+          def restored(why):
+              wait_for(lambda: floats_at(floated, [0.2, 0.2, 0.6, 0.6]), f"it to be restored, {why}")
+              wait_for(lambda: focused() == block_class(floated), f"it to take focus, {why}")
+              assert client(floated)["address"] == window, "a new window"
+              assert client(floated)["workspace"]["name"] == shown_special(), client(floated)
+
+          window = client(floated)["address"]
           rextile("minimize")
-          wait_for(lambda: client(floated) is None, "it to minimize")
+          wait_for(lambda: shelved(floated), "it to minimize")
+          wait_for(lambda: focused() != block_class(floated), "it to lose the focus")
+          [hidden] = tab("floats")["minimized"]
+          assert [b["block_id"] for b in hidden["blocks"]] == [floated], hidden
           rextile("restore")
-          wait_for(lambda: floats_at(floated, [0.2, 0.2, 0.6, 0.6]), "it to be restored", 60)
-          wait_for(lambda: json.loads(machine.succeed("as-user hyprctl activewindow -j")).get("class") == block_class(floated), "it to take focus")
+          restored("by key")
+
+          # From another tab, by ID, as the menu and bars do.
+          rextile("minimize")
+          rextile("show mirrored")
+          rextile(f"show {hidden['layer_id']}")
+          restored("from another tab")
+          assert tab("floats")["minimized"] == [], tab("floats")
           hyprctl(f"eval '{key}'")
           wait_for(lambda: client(floated)["floating"] is False, "the key to tile it")
           back = rex_layout("floats")["split"]
           assert [back[k] for k in ("direction", "ratio")] == [was[k] for k in ("direction", "ratio")], back
           assert rex_leaves({"split": back}) == rex_leaves({"split": was}), back
           machine.fail("test -e /tmp/not-rex")
+
+          # The shelf outlasts the daemon.
+          hyprctl(f"eval '{key}'")
+          wait_for(lambda: floats_at(floated, [0.2, 0.2, 0.6, 0.6]), "the key to float it again")
+          focus(floated)
+          rextile("minimize")
+          wait_for(lambda: shelved(floated), "it to minimize again")
+          machine.succeed("as-user systemctl --user restart rextile")
+          wait_for_daemon()
+          wait_for(lambda: listed("floats") and tab("floats")["minimized"], "the daemon to read it")
+          assert shelved(floated), client(floated)
+          rextile("show floats")
+          rextile("restore")
+          restored("by a new daemon")
+          hyprctl(f"eval '{key}'")
+          wait_for(lambda: client(floated)["floating"] is False, "the key to tile it again")
 
           # The tab is kept when all of it floats.
           for block in (stays, floated):

@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::daemon::ipc::ListedPort;
-use crate::listing::{Listing, SessionEntry, TabEntry, unnamed};
+use crate::listing::{Listing, MinimizedEntry, SessionEntry, TabEntry, unnamed};
 
 /// Marks a host that can't be reached.
 const AWAY: &str = "away";
@@ -94,6 +94,8 @@ pub fn of(listing: &Listing, ports: &[ListedPort], customs: &[CustomAction]) -> 
         actions.extend(on_session(session, focus));
         for (index, tab) in session.windows.iter().enumerate() {
             actions.extend(on_tab(session, tab, focus));
+            let minimized = tab.minimized.iter();
+            actions.extend(minimized.map(|pane| restore(session, tab, pane)));
             actions.extend(moves(listing, session, index, focus));
             // A program on several addresses, such as IPv4's and IPv6's, opens the same.
             let mut own: Vec<&ListedPort> =
@@ -299,6 +301,20 @@ fn on_tab(session: &SessionEntry, tab: &TabEntry, focus: Focus) -> Vec<Action> {
     );
     let on = |action: Action| action.on(id, name.clone());
     actions.into_iter().map(on).collect()
+}
+
+fn restore(session: &SessionEntry, tab: &TabEntry, pane: &MinimizedEntry) -> Action {
+    let id = &pane.layer_id;
+    Action {
+        shows: true,
+        ..Action::new(
+            "restore",
+            "Restore pane",
+            "open_in_full",
+            args(["show", id]),
+        )
+    }
+    .on(id, format!("{} · {}", pane.name, tab_name(session, tab)))
 }
 
 /// Moving the session's tab at `index` beside its neighbours, or to another session on its server.

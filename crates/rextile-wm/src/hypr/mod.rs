@@ -234,6 +234,10 @@ impl Wm for Hypr {
         Ok(())
     }
 
+    async fn give_focus(&self, address: &str) -> Result<()> {
+        self.dispatch(&focus(address)).await
+    }
+
     async fn popup(&self, command: &str, _class: &str) -> Result<()> {
         self.dispatch(&exec_floating(command)).await
     }
@@ -461,6 +465,10 @@ fn raise(address: &str) -> String {
         "hl.dsp.window.alter_zorder({{ mode = \"top\", window = {} }})",
         window(address)
     )
+}
+
+fn focus(address: &str) -> String {
+    format!("hl.dsp.focus({{ window = {} }})", window(address))
 }
 
 fn window(address: &str) -> String {

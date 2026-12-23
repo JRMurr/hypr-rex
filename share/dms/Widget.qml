@@ -51,6 +51,10 @@ PluginComponent {
         {
             level: "done",
             mark: "✓"
+        },
+        {
+            level: "minimized",
+            mark: "▁"
         }
     ].filter(badge => counts[badge.level] > 0)
 

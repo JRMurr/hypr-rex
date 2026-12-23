@@ -436,6 +436,39 @@ pkgs.testers.runNixOSTest {
           wait_for(lambda: "doomed" not in sessions(), "the session to go")
           rextile("show quiet")
 
+      with subtest("a minimized pane is counted, has a row under its tab, and a click brings it back"):
+          ids = {"session_id": session_id("quiet")}
+          shell_pane = {"block": {"flavor": "com.superlogical.terminal.shell"}}
+          layer = rex_call("session.new_layer", ids | {"bounds": [0.2, 0.2, 0.6, 0.6], "layout": shell_pane})
+          [hidden] = layer["block_ids"]
+
+          def workspace_of(block):
+              clients = json.loads(machine.succeed("as-user hyprctl clients -j"))
+              found = [c["workspace"]["name"] for c in clients if c["class"] == block_class(block)]
+              return found[0] if found else None
+
+          def minimized():
+              return [row for row in overview()["rows"] if row["kind"] == "minimized"]
+
+          wait_for(lambda: workspace_of(hidden), "the floating pane", 60)
+          home = workspace_of(hidden)
+          rex(f"send -b {hidden} --submit {shlex.quote(r"printf '\033]0;tests\007'; sleep 1000")}")
+          rex_call("session.set_layer_state", ids | {"layer_id": layer["layer_id"], "state": "minimized"})
+          wait_for(lambda: workspace_of(hidden) == "special:rex-minimized", "it to minimize")
+          wait_for(lambda: [row["name"] for row in minimized()] == ["tests"], "its row")
+          assert overview()["counts"]["minimized"] == 1, overview()
+
+          point(*AWAY)
+          time.sleep(1)
+          open_popout()
+          machine.screenshot("minimized")
+          click_row("tests")
+          wait_for(lambda: workspace_of(hidden) == home, "the click to bring it back")
+          wait_for(lambda: popout() is None, "the popout to close")
+          assert minimized() == [], overview()
+          rex_call("session.close_layer", ids | {"layer_id": layer["layer_id"]})
+          wait_for(lambda: workspace_of(hidden) is None, "it to close")
+
       # Footer.qml's: a line's buttons, from its right.
       BUTTON = 28
       BUTTON_GAP = 4

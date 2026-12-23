@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::model::{Session, class_block, is_workspace, workspace};
+use crate::model::{SHELF, Session, class_block, is_workspace, workspace};
 use crate::wm::{Manner, Placed};
 
 /// Whether every host's sessions have been read since the daemon started.
@@ -55,6 +55,9 @@ pub fn plan(world: &World) -> Vec<Action> {
             for block in window.drawn() {
                 homes.insert(block.clone(), (session, home.clone()));
             }
+            for float in &window.minimized {
+                homes.insert(float.block.clone(), (session, SHELF.into()));
+            }
             floating.extend(window.floats.iter().map(|float| &float.block));
         }
     }
@@ -74,10 +77,11 @@ pub fn plan(world: &World) -> Vec<Action> {
             continue;
         };
 
-        // A window the user moved out of our workspaces is theirs to place.
+        // A window the user moved out of our workspaces is theirs to place, until it is minimized.
         let ours = window.hidden.as_ref().filter(|w| is_workspace(w));
-        let misplaced = ours.is_some_and(|current| current != home);
-        if misplaced && !world.opened.contains(home) {
+        let shelved = home == SHELF;
+        let misplaced = ours.map_or(shelved, |current| current != home);
+        if misplaced && !shelved && !world.opened.contains(home) {
             // It opens again when its new tab is shown.
             actions.push(Action::Close { address });
             continue;
@@ -95,6 +99,7 @@ pub fn plan(world: &World) -> Vec<Action> {
         }
     }
 
+    // The shelf is never opened: a minimized block without a window gets none.
     for (block, (session, home)) in homes {
         if !world.opened.contains(&home) || seen.contains(&block) || world.spawning.contains(&block)
         {
@@ -122,7 +127,7 @@ pub fn adopted(windows: &[Placed]) -> BTreeSet<String> {
         .iter()
         .filter(|w| class_block(&w.class).is_some())
         .filter_map(|w| w.hidden.clone())
-        .filter(|w| is_workspace(w))
+        .filter(|w| is_workspace(w) && w != SHELF)
         .collect()
 }
 
@@ -131,7 +136,7 @@ mod tests {
     use hegel::generators as gs;
 
     use super::*;
-    use crate::model::{Float, Window, block_class};
+    use crate::model::{Float, SHELF, Window, block_class};
 
     const SESSION: &str = "session:00000000-0000-0000-0000-00000000000a";
     const TAB_1: &str = "window:00000000-0000-0000-0000-000000000001";
@@ -228,28 +233,44 @@ mod tests {
         assert_eq!(actions, [spawn(1, TAB_1), spawn(2, TAB_1)]);
     }
 
-    #[test]
-    fn a_minimized_block_loses_its_window_and_gets_none() {
+    fn minimized(blocks: &[usize]) -> Session {
         let mut session = session(&[(TAB_1, &[1, 2])]);
-        session.windows[0].minimized = [1, 2]
-            .map(|n| Float {
-                block: block(n),
-                area: [0.0, 0.0, 1.0, 1.0].into(),
-                layer: String::new(),
-            })
-            .into();
-        let actions = run(
-            &[session],
-            &[pane_window("0x1", 1, TAB_1)],
-            &[ws(TAB_1)],
-            &[],
-        );
-        assert_eq!(
-            actions,
-            [Action::Close {
-                address: "0x1".into()
-            }]
-        );
+        let float = |n: &usize| Float {
+            block: block(*n),
+            area: [0.0, 0.0, 1.0, 1.0].into(),
+            layer: String::new(),
+        };
+        session.windows[0].minimized = blocks.iter().map(float).collect();
+        session
+    }
+
+    fn moved(address: &str, workspace: &str) -> Action {
+        Action::Move {
+            address: address.into(),
+            workspace: workspace.into(),
+        }
+    }
+
+    #[test]
+    fn a_minimized_block_s_window_waits_on_the_shelf() {
+        let shelved = client("0x1", &block_class(&block(1)), Some(SHELF));
+        let shown = pane_window("0x1", 1, TAB_1);
+        let taken_out = client("0x1", &block_class(&block(1)), None);
+        let opened = [ws(TAB_1)];
+
+        let away = minimized(&[1, 2]);
+        for window in [shown, taken_out] {
+            // The other block has no window, and gets none.
+            let actions = run(std::slice::from_ref(&away), &[window], &opened, &[]);
+            assert_eq!(actions, [moved("0x1", SHELF)]);
+        }
+        let windows = [shelved];
+        assert_eq!(run(&[away], &windows, &opened, &[]), []);
+
+        let back = minimized(&[2]);
+        let actions = run(std::slice::from_ref(&back), &windows, &opened, &[]);
+        assert_eq!(actions, [moved("0x1", &ws(TAB_1))]);
+        assert_eq!(adopted(&windows), BTreeSet::new(), "it is no tab");
     }
 
     #[test]

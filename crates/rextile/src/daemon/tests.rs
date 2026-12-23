@@ -3,7 +3,7 @@ use super::ipc::{Request, send};
 use super::rig::{BLOCK, Rig, SESSION, TAB, one_session};
 use crate::model::Programs;
 use crate::model::{
-    Direction, Intent, PROMPT_CLASS, Split, TERMINAL_CREATOR, Tree, block_class, workspace,
+    Direction, Intent, PROMPT_CLASS, SHELF, Split, TERMINAL_CREATOR, Tree, block_class, workspace,
 };
 use crate::testing::{Answer, PATIENCE, eventually, fake_rex, scratch, view};
 use crate::wm::{Event, Rearranged, Wm};
@@ -720,10 +720,10 @@ async fn floating_blocks_follow_rexs_order() {
     assert_eq!(rig.wm.floated(), placed, "moved for nothing");
 }
 
-/// A minimized block runs on without a window, stays listed, and gets a new window when Rex
-/// brings it back.
+/// A minimized block runs on with its window out of the tab, stays listed, and gets the window
+/// back when Rex restores it.
 #[tokio::test]
-async fn a_minimized_block_has_no_window_until_it_is_back() {
+async fn a_minimized_block_s_window_leaves_the_tab_until_it_is_back() {
     let mut start = view(SESSION, TAB, &[BLOCK]);
     let layers = start["windows"][0]["layers"].as_array_mut().unwrap();
     layers.push(floating(FLOATED, [0.2, 0.2, 0.5, 0.5]));
@@ -739,16 +739,14 @@ async fn a_minimized_block_has_no_window_until_it_is_back() {
     eventually("the block to float", || rig.wm.floats().len() == 1).await;
 
     next_change().await;
-    eventually("its window to close", || {
+    eventually("its window to leave", || {
         !rig.wm.classes(&tab).contains(&class)
     })
     .await;
     rig.until(|listing| listing.contains(FLOATED)).await;
     next_change().await;
-    eventually("it to float again", || {
-        rig.wm.spawns(&class) == 2 && rig.wm.floats().len() == 1
-    })
-    .await;
+    eventually("it to be back", || rig.wm.classes(&tab).contains(&class)).await;
+    assert_eq!(rig.wm.spawns(&class), 1);
 }
 
 /// The tab stays, with nothing in its layout.
@@ -894,6 +892,7 @@ async fn restore_brings_back_the_pane_minimized_last() {
         rig.wm.focus(Some(&block_class(block)));
         send(&Request::Minimize).await.unwrap();
         assert!(!rig.wm.classes(&tab).contains(&block_class(block)));
+        assert!(rig.wm.classes(SHELF).contains(&block_class(block)));
     }
     asked.lock().unwrap().clear();
 
@@ -903,6 +902,7 @@ async fn restore_brings_back_the_pane_minimized_last() {
     for block in [FLOATED, OVER, "block:elsewhere"] {
         send(&Request::Restore).await.unwrap();
         assert!(rig.wm.classes(&tab).contains(&block_class(block)));
+        assert_eq!(rig.wm.spawns(&block_class(block)), 1, "it kept its window");
         let (method, payload) = asked.lock().unwrap().pop().unwrap();
         assert_eq!(method, "session.set_layer_state");
         assert_eq!(
@@ -915,6 +915,32 @@ async fn restore_brings_back_the_pane_minimized_last() {
     }
     assert!(rig.wm.shown_tabs().await.unwrap().contains(&tab));
     assert!(send(&Request::Restore).await.is_err(), "none is left");
+}
+
+/// It comes back where Rex has it, even if it went elsewhere meanwhile, and takes the focus.
+#[tokio::test]
+async fn a_restored_pane_is_placed_anew_and_focused() {
+    let first = layers(&[BLOCK], &[OVER, FLOATED]);
+    let (rig, _) = layered("restored", first, |_, payload, now| {
+        let mut layers = now.as_array_mut().unwrap().iter_mut();
+        let layer = layers.find(|l| l["layer_id"] == payload["layer_id"]);
+        layer.expect("the layer")["state"] = payload["state"].clone();
+    })
+    .await;
+    eventually("both to float", || rig.wm.floats().len() == 2).await;
+    let class = block_class(OVER);
+    rig.wm.focus(Some(&class));
+    send(&Request::Minimize).await.unwrap();
+    rig.wm.focus(Some(&block_class(BLOCK)));
+    let placed = rig.wm.floated();
+
+    send(&Request::Show(format!("layer:{OVER}"))).await.unwrap();
+    eventually("it to be placed", || rig.wm.floated() == placed + 1).await;
+    eventually("it to be focused", || {
+        rig.wm.focused_class().as_deref() == Some(class.as_str())
+    })
+    .await;
+    assert!(send(&Request::Show(format!("layer:{OVER}"))).await.is_err());
 }
 
 /// Whatever Rex does to the floating panes meanwhile, a question stays in front of them.

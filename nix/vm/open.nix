@@ -190,7 +190,10 @@ pkgs.testers.runNixOSTest {
         def order():
             """The floating windows' classes, from back to front."""
             clients = json.loads(machine.succeed("as-user hyprctl clients -j"))
-            return [c["class"] for c in clients if c["floating"]]
+            return [
+                c["class"] for c in clients
+                if c["floating"] and c["workspace"]["name"] != "special:rex-minimized"
+            ]
 
         def active():
             return json.loads(machine.succeed("as-user hyprctl activewindow -j")).get("class")

@@ -3,12 +3,14 @@
 ## Floating panes
 
 A pane floated in Rex (`session.float_block`, `session.new_layer`) floats here too, at the same
-place in its tab. Minimizing it closes its window and leaves its program running; restoring it opens
-a new one.
+place in its tab. Minimizing it moves its window to a workspace that is never shown,
+`rex-minimized`; restoring it brings the window back. One that was already minimized when its tab
+opened gets its window once restored.
 
 `rextile float` floats the focused pane in Rex, or tiles it beside the neighbour it had. A tab with
 no tiled pane left has nothing to put it beside. `rextile minimize` and `rextile restore` hide a
-floating pane and bring it back.
+floating pane and bring back the one hidden last. The menu (`Restore pane`) and the bar widget list
+them all.
 
 Floating, moving or resizing a window with the window manager's own keys stays here, until Rex moves
 the pane.
