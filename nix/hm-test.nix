@@ -23,7 +23,10 @@ let
         services.rextile = {
           enable = true;
           inherit terminal;
-          settings.server = server;
+          settings = {
+            inherit server;
+            programs."com.superlogical.viewer.file" = "my-viewer";
+          };
         };
       }
     ];
@@ -40,6 +43,8 @@ pkgs.runCommand "rextile-hm-module" { } ''
 
   grep -qx 'terminal = "${terminal}/bin/my-ghostty"' $config
   grep -qx 'server = "${server}"' $config
+
+  grep -qx '"com.superlogical.viewer.file" = "my-viewer"' $config
 
   test -x ${home.config.home.path}/bin/rextile
   test -x ${home.config.home.path}/bin/rex-or

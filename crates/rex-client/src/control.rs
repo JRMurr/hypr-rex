@@ -14,8 +14,9 @@ use super::{Heartbeat, Server, Socket};
 const PROTOCOL: &str = "rex.control.v1";
 const PATH: &str = "/api/control";
 
-/// The schema revision this client was written against (`docs/schema`).
-const API_REVISION: u32 = 52;
+/// The newest API revision this client speaks: `session.open_items` needs 59. An older server
+/// picks its own.
+const API_REVISION: u32 = 59;
 const CLIENT_NAME: &str = "rextile";
 /// Calls a block's own method by its short name, whichever creator made the block.
 const BLOCK_METHOD: &str = "block.method";

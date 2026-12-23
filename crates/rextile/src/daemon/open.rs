@@ -21,7 +21,10 @@ use super::launch::quote;
 use crate::listing::ForwardEntry;
 use crate::model::LOCAL;
 use crate::wm::Wm;
-use rex_client::control::{Block, Control};
+use rex_client::{
+    control::{Block, Control},
+    cp,
+};
 
 const FILE: &str = "file://";
 const HTTP_PORT: u16 = 80;
@@ -285,12 +288,12 @@ impl Opening {
     /// Copy a file here and open the copy.
     async fn fetch(&self, path: &str) -> Result<()> {
         let name = Path::new(path).file_name().context("no file name")?;
-        let folder = download_folder()?;
+        let folder = cp::folder()?;
         let mut failure = String::new();
         for endpoint in &self.endpoints {
             let copied = Command::new(&self.rex)
                 .args(["-S", endpoint, "--autostart=false", "cp"])
-                .arg(format!(":{}", literal(path)))
+                .arg(format!(":{}", cp::literal(path)))
                 .arg(&folder)
                 .stdin(Stdio::null())
                 .output()
@@ -330,28 +333,6 @@ fn shown(file: &Path) -> Result<PathBuf> {
         "rextile: opening the folder of {name}: not a type safe to open from another machine"
     );
     Ok(file.parent().context("no folder")?.to_path_buf())
-}
-
-/// A new folder that only this user can read.
-fn download_folder() -> Result<PathBuf> {
-    use std::os::unix::fs::DirBuilderExt;
-
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
-    let folder = std::env::temp_dir().join(format!("rextile-open-{}", now.as_nanos()));
-    std::fs::DirBuilder::new().mode(0o700).create(&folder)?;
-    Ok(folder)
-}
-
-/// A path as `rex cp` takes it, without its patterns.
-fn literal(path: &str) -> String {
-    let mut escaped = String::new();
-    for c in path.chars() {
-        if matches!(c, '*' | '?' | '[' | ']' | '\\') {
-            escaped.push('\\');
-        }
-        escaped.push(c);
-    }
-    escaped
 }
 
 /// `back` is where a sign-in page returns to, on the pane's machine.

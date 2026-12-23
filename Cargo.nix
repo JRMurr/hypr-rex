@@ -2854,6 +2854,12 @@ let
         dependencies = [
           "cfg-if"
           {
+            name = "futures-util";
+            packageId = "futures-util";
+            optional = true;
+            usesDefaultFeatures = false;
+          }
+          {
             name = "wasm-bindgen";
             packageId = "wasm-bindgen";
             usesDefaultFeatures = false;
@@ -2873,6 +2879,7 @@ let
             "futures-util/std"
           ];
         };
+        resolvedDefaultFeatures = [ "std" ];
       };
       "libc" = rec {
         crateName = "libc";
@@ -4197,6 +4204,11 @@ let
           {
             name = "toml";
             packageId = "toml 0.9.12+spec-1.1.0";
+          }
+          {
+            name = "uuid";
+            packageId = "uuid";
+            features = [ "v4" ];
           }
         ];
         devDependencies = [
@@ -6760,6 +6772,103 @@ let
         };
         resolvedDefaultFeatures = [ "default" ];
       };
+      "uuid" = rec {
+        crateName = "uuid";
+        version = "1.29.3";
+        edition = "2021";
+        readme = "README.md";
+        sha256 = "0r1v5bh3xrdqgrywfmg9yqplyjm018a5gs0345qvvx52zxfv251w";
+        dependencies = [
+          {
+            name = "getrandom";
+            packageId = "getrandom 0.4.4";
+            optional = true;
+            target =
+              { target, features }:
+              (
+                !(
+                  (builtins.elem "wasm" target."family")
+                  && (("unknown" == target."os" or null) || ("none" == target."os" or null))
+                )
+              );
+          }
+          {
+            name = "js-sys";
+            packageId = "js-sys";
+            optional = true;
+            usesDefaultFeatures = false;
+            target =
+              { target, features }:
+              (
+                (builtins.elem "wasm" target."family")
+                && (("unknown" == target."os" or null) || ("none" == target."os" or null))
+                && (builtins.elem "atomics" targetFeatures)
+              );
+          }
+          {
+            name = "wasm-bindgen";
+            packageId = "wasm-bindgen";
+            optional = true;
+            usesDefaultFeatures = false;
+            target =
+              { target, features }:
+              (
+                (builtins.elem "wasm" target."family")
+                && (("unknown" == target."os" or null) || ("none" == target."os" or null))
+              );
+          }
+        ];
+        features = {
+          "arbitrary" = [ "dep:arbitrary" ];
+          "borsh" = [
+            "dep:borsh"
+            "dep:borsh-derive"
+          ];
+          "bytemuck" = [ "dep:bytemuck" ];
+          "default" = [ "std" ];
+          "fast-rng" = [
+            "rng"
+            "dep:rand"
+          ];
+          "js" = [
+            "dep:wasm-bindgen"
+            "dep:js-sys"
+          ];
+          "md5" = [ "dep:md-5" ];
+          "rng" = [ "dep:getrandom" ];
+          "rng-getrandom" = [
+            "rng"
+            "dep:getrandom"
+            "uuid-rng-internal-lib"
+            "uuid-rng-internal-lib/getrandom"
+          ];
+          "rng-rand" = [
+            "rng"
+            "dep:rand"
+            "uuid-rng-internal-lib"
+            "uuid-rng-internal-lib/rand"
+          ];
+          "serde" = [ "dep:serde_core" ];
+          "sha1" = [ "dep:sha1_smol" ];
+          "slog" = [ "dep:slog" ];
+          "std" = [
+            "wasm-bindgen?/std"
+            "js-sys?/std"
+          ];
+          "uuid-rng-internal-lib" = [ "dep:uuid-rng-internal-lib" ];
+          "v3" = [ "md5" ];
+          "v4" = [ "rng" ];
+          "v5" = [ "sha1" ];
+          "v7" = [ "rng" ];
+          "zerocopy" = [ "dep:zerocopy" ];
+        };
+        resolvedDefaultFeatures = [
+          "default"
+          "rng"
+          "std"
+          "v4"
+        ];
+      };
       "vcpkg" = rec {
         crateName = "vcpkg";
         version = "0.2.15";
@@ -6830,6 +6939,7 @@ let
           "serde_json" = [ "dep:serde_json" ];
           "strict-macro" = [ "wasm-bindgen-macro/strict-macro" ];
         };
+        resolvedDefaultFeatures = [ "std" ];
       };
       "wasm-bindgen-macro" = rec {
         crateName = "wasm-bindgen-macro";

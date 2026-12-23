@@ -2,6 +2,7 @@
 
 pub mod apc;
 pub mod control;
+pub mod cp;
 pub mod data;
 pub mod event;
 pub mod link;
@@ -83,6 +84,16 @@ impl Server {
             }
         }
         Self(parsed)
+    }
+
+    /// Whether it is this machine's own.
+    pub fn is_here(&self) -> bool {
+        self.0.iter().all(|e| matches!(e, Ok(Endpoint::Unix(_))))
+    }
+
+    /// Its endpoints as `rex -S` takes them.
+    pub fn addresses(&self) -> impl Iterator<Item = String> {
+        self.0.iter().flatten().map(Endpoint::to_string)
     }
 
     /// Open a WebSocket at `path` speaking `protocol` and `greet` over it, at the first endpoint

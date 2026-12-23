@@ -217,6 +217,17 @@ hook = '~/.local/bin/rextile-hook'
 "com.superlogical.fs.browser" = 'foot --app-id "$REXTILE_CLASS" my-file-browser'
 ```
 
+In [kitty](https://sw.kovidgoyal.net/kitty/), you can drag files in and out of Rex's file browser;
+Ghostty can't do that yet. Kitty garbles side-by-side splits in Neovim and tmux, so keep Ghostty for
+shells:
+
+```toml
+[programs]
+"com.superlogical.fs.browser" = 'kitty --class "$REXTILE_CLASS" rextile pane "$REX_SESSION" "$REX_BLOCK"'
+```
+
+From another machine, a drag copies at most 10 MB.
+
 A program's window must take `$REXTILE_CLASS` as its Wayland app ID: that is how rextile places it.
 `$REX_SERVER`, `$REX_SESSION` and `$REX_BLOCK` name its pane, so `rex` commands act on it and
 `rextile pane "$REX_SESSION" "$REX_BLOCK"` draws it. On a host with several addresses,

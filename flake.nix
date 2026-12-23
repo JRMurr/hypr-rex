@@ -139,6 +139,11 @@
               rex = rex.packages.${system}.rex;
               module = self.nixosModules.default;
             };
+            vm-drag = import ./nix/vm-drag-test.nix {
+              inherit pkgs;
+              rex = rex.packages.${system}.rex;
+              module = self.nixosModules.default;
+            };
             hm-module = import ./nix/hm-test.nix {
               inherit pkgs home-manager;
               module = self.homeManagerModules.default;

@@ -2,6 +2,8 @@
 //! while Rex is away it shows that it is disconnected, drops what is typed, and picks up where
 //! it left off once Rex is back.
 
+mod drag;
+
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -13,15 +15,17 @@ use rex_client::{
     event::Event as RexEvent,
     link::{Signal, Signals, link},
 };
+use rextile_vt::drag as terminal;
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt, Stdout},
     signal::unix::{SignalKind, signal},
-    sync::watch,
+    sync::{mpsc, watch},
     task::JoinHandle,
     time::{Instant, sleep_until},
 };
 
+use self::drag::{Drags, Outcome};
 use crate::{
     daemon::ipc::{self, Open, Request},
     input::Utf8Chunks,
@@ -82,8 +86,10 @@ pub async fn run(server: Server, block: Block) -> Result<End> {
     let signals = link(server.clone());
     let (control, typed_to) = watch::channel(None);
     let (moved, typed_in) = watch::channel(block.clone());
+    let (drags, outcomes) = Drags::new(server.clone());
     let pane = Pane {
         server,
+        drags,
         block: block.clone(),
         moved,
         out: tokio::io::stdout(),
@@ -100,7 +106,7 @@ pub async fn run(server: Server, block: Block) -> Result<End> {
     let mut terminate = signal(SignalKind::terminate())?;
     // Beside the whole pane: whatever it is waiting for, its window is gone.
     tokio::select! {
-        end = bridge(pane, signals, typed_to, typed_in) => end,
+        end = bridge(pane, signals, outcomes, typed_to, typed_in) => end,
         _ = hangup.recv() => Ok(End::Hangup),
         _ = terminate.recv() => Ok(End::Hangup),
     }
@@ -110,6 +116,7 @@ pub async fn run(server: Server, block: Block) -> Result<End> {
 async fn bridge(
     mut pane: Pane,
     mut signals: Signals,
+    mut outcomes: mpsc::UnboundedReceiver<Outcome>,
     typed_to: watch::Receiver<Option<Control>>,
     typed_in: watch::Receiver<Block>,
 ) -> Result<End> {
@@ -118,7 +125,8 @@ async fn bridge(
     // Without a window manager there is no focus to follow.
     let mut focus = Focus::follow(&pane.block).await;
 
-    let mut input = spawn_input(tokio::io::stdin(), typed_to, typed_in);
+    let (told, mut events) = mpsc::unbounded_channel();
+    let mut input = spawn_input(tokio::io::stdin(), told, typed_to, typed_in);
     let mut winch = signal(SignalKind::window_change())?;
     // When to tell the daemon of the window's new size.
     let mut tell_at = None;
@@ -148,6 +156,11 @@ async fn bridge(
                 tokio::spawn(async { ipc::send(&Request::Resized).await });
             }
             _ = focus.gained() => pane.claim().await?,
+            Some(event) = events.recv() => pane.dragged(event).await?,
+            Some(outcome) = outcomes.recv() => {
+                let out = pane.drags.outcome(outcome);
+                pane.write(&out).await?;
+            }
         }
     }
 }
@@ -166,6 +179,7 @@ struct Pane {
     splitter: Splitter,
     filter: Filter,
     title: Title,
+    drags: Drags,
     /// When to try for a stream next.
     retry_at: Instant,
     delay: Duration,
@@ -213,6 +227,7 @@ impl Pane {
         if let Ok(program) = program_title(control, &self.block).await {
             self.title.program = program;
         }
+        let _ = self.drags.look(control, &self.block).await;
         Ok(())
     }
 
@@ -245,6 +260,22 @@ impl Pane {
             Some(Change::Program(program)) => self.title.program = program,
             None => {}
         }
+    }
+
+    /// Act on what the local terminal tells of a drag.
+    async fn dragged(&mut self, event: terminal::Event) -> Result<()> {
+        // Without Rex there is nothing to drag, and nowhere to drop.
+        let Ok(control) = self.rex() else {
+            return Ok(());
+        };
+        let answer = self.drags.event(event, &control, &self.block);
+        self.write(&answer).await
+    }
+
+    async fn write(&mut self, bytes: &[u8]) -> Result<()> {
+        self.out.write_all(bytes).await?;
+        self.out.flush().await?;
+        Ok(())
     }
 
     /// Act on what the stream gave. `Some` when the pane is done.
@@ -315,6 +346,7 @@ impl Pane {
         self.splitter = paint(&mut stream, &mut self.out).await?;
         self.filter = Filter::default();
         self.stream = Some(stream);
+        self.out.write_all(&self.drags.setup()).await?;
         self.title.rewrite(&mut self.out).await
     }
 
@@ -589,23 +621,40 @@ async fn program_title(control: &Control, block: &Block) -> Result<String> {
     Ok(answer["title"].as_str().unwrap_or_default().to_string())
 }
 
-/// Type stdin into the block, in order, until stdin closes. What is typed while Rex is away is
+/// Type stdin into the block, in order, until stdin closes, and pass on what the terminal tells of
+/// drags. What is typed while Rex is away is
 /// dropped: held, it would land in whatever runs once Rex is back.
 fn spawn_input(
     mut stdin: impl AsyncRead + Unpin + Send + 'static,
+    told: mpsc::UnboundedSender<terminal::Event>,
     control: watch::Receiver<Option<Control>>,
     mut block: watch::Receiver<Block>,
 ) -> JoinHandle<Result<()>> {
     tokio::spawn(async move {
         let mut buffer = vec![0; STDIN_BUFFER];
         let mut chunks = Utf8Chunks::default();
+        let mut splitter = terminal::Splitter::default();
+        let mut pressed = None;
         loop {
             let read = stdin.read(&mut buffer).await?;
             if read == 0 {
                 return Ok(());
             }
 
-            let text = chunks.push(&buffer[..read]);
+            let (typed, events) = splitter.split(&buffer[..read]);
+            let text = chunks.push(&typed);
+            pressed = terminal::pressed(&text).or(pressed);
+            for event in events {
+                let event = match event {
+                    // The terminal tells where the pointer was once it had moved a bit.
+                    terminal::Event::Grabbed(at) => {
+                        terminal::Event::Grabbed(pressed.take().unwrap_or(at))
+                    }
+                    other => other,
+                };
+                // Fails only once the pane is done.
+                let _ = told.send(event);
+            }
             if text.is_empty() {
                 continue;
             }
@@ -735,7 +784,7 @@ mod tests {
         let (mut keyboard, stdin) = tokio::io::duplex(64);
         let (_control, typed_to) = watch::channel(Some(control));
         let (moved, typed_in) = watch::channel(block());
-        let input = spawn_input(stdin, typed_to, typed_in);
+        let input = spawn_input(stdin, mpsc::unbounded_channel().0, typed_to, typed_in);
 
         keyboard.write_all(b"echo ").await.unwrap();
         tokio::time::sleep(Duration::from_millis(200)).await;

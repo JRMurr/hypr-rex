@@ -5,9 +5,10 @@ use std::io::Write;
 use anyhow::Result;
 
 /// Puts back what a remote program may have left set: main screen, plain style, visible cursor,
-/// no mouse reporting, no bracketed paste, normal cursor and keypad keys, no Kitty keyboard flags.
+/// no mouse reporting, no bracketed paste, normal cursor and keypad keys, no Kitty keyboard flags,
+/// no drags.
 const RESTORE: &[u8] = b"\x1b[?1049l\x1b[0m\x1b[?25h\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\
-\x1b[?2004l\x1b[?1l\x1b>\x1b[<8u\r\n";
+\x1b[?2004l\x1b[?1l\x1b>\x1b[<8u\x1b]72;t=o:x=2\x1b\\\x1b]72;t=A\x1b\\\r\n";
 
 /// Raw mode for as long as this lives, including through a panic.
 pub struct RawMode;
