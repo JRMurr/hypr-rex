@@ -16,8 +16,8 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufRead
 use tokio::net::UnixStream;
 use tokio::net::unix::OwnedReadHalf;
 
-use crate::model::Tree;
-use crate::wm::{self, Event, Placed, Wm, answers, newest};
+use crate::model::{Area, Tree};
+use crate::wm::{self, Event, Manner, Placed, Wm, answers, newest};
 
 /// Holds a directory for each instance.
 const INSTANCES: &str = "hypr";
@@ -41,6 +41,8 @@ pub struct Hypr {
 struct Client {
     address: String,
     class: String,
+    /// The monitor it is on, or was last if hidden.
+    monitor: i64,
     workspace: WorkspaceRef,
 }
 
@@ -51,10 +53,51 @@ struct WorkspaceRef {
 
 #[derive(Debug, Deserialize)]
 struct Monitor {
+    id: i64,
     name: String,
+    x: f64,
+    y: f64,
+    /// In its own pixels, before `scale` and `transform`.
+    width: f64,
+    height: f64,
+    scale: f64,
+    /// Odd where it is turned on its side.
+    transform: u8,
+    /// What bars take: left, top, right and bottom.
+    reserved: [f64; 4],
     focused: bool,
     #[serde(rename = "specialWorkspace")]
     special: WorkspaceRef,
+}
+
+/// A window's place on the screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Rect {
+    x: i64,
+    y: i64,
+    width: i64,
+    height: i64,
+}
+
+impl Monitor {
+    /// Where `area` of a tab on it is.
+    fn place(&self, area: Area) -> Rect {
+        let (width, height) = match self.transform % 2 {
+            0 => (self.width, self.height),
+            _ => (self.height, self.width),
+        };
+        let [left, top, right, bottom] = self.reserved;
+        let width = width / self.scale - left - right;
+        let height = height / self.scale - top - bottom;
+
+        let whole = |n: f64| n.round() as i64;
+        Rect {
+            x: whole(self.x + left + area.x * width),
+            y: whole(self.y + top + area.y * height),
+            width: whole(area.width * width),
+            height: whole(area.height * height),
+        }
+    }
 }
 
 impl Hypr {
@@ -123,6 +166,23 @@ impl Hypr {
         Ok(monitors.find(|m| special_name(&m.special.name).as_deref() == Some(tab)))
     }
 
+    /// The monitor that a window is on.
+    async fn monitor_of(&self, address: &str) -> Result<Monitor> {
+        let mut clients = self.clients().await?.into_iter();
+        let client = clients
+            .find(|c| c.address == address)
+            .with_context(|| format!("no window {address}"))?;
+        let mut monitors = self.monitors().await?.into_iter();
+        monitors
+            .find(|m| m.id == client.monitor)
+            .with_context(|| format!("no monitor has {address}"))
+    }
+
+    async fn clients(&self) -> Result<Vec<Client>> {
+        let answer = self.request("j/clients").await?;
+        serde_json::from_str(&answer).context("reading clients")
+    }
+
     async fn monitors(&self) -> Result<Vec<Monitor>> {
         let answer = self.request("j/monitors").await?;
         serde_json::from_str(&answer).context("reading monitors")
@@ -151,8 +211,27 @@ impl Wm for Hypr {
         self.dispatch(&exec(command)).await
     }
 
-    async fn spawn(&self, command: &str, _class: &str, tab: &str) -> Result<()> {
-        self.dispatch(&exec_silent(command, tab)).await
+    async fn spawn(&self, command: &str, _class: &str, tab: &str, manner: Manner) -> Result<()> {
+        self.dispatch(&exec_silent(command, tab, manner)).await
+    }
+
+    async fn float(&self, address: &str, _tab: &str, area: Area) -> Result<()> {
+        let of = self.monitor_of(address).await?;
+        for dispatcher in float(address, of.place(area)) {
+            self.dispatch(&dispatcher).await?;
+        }
+        Ok(())
+    }
+
+    async fn tile(&self, address: &str) -> Result<()> {
+        self.dispatch(&set_floating(address, "disable")).await
+    }
+
+    async fn stack(&self, _tab: &str, addresses: &[String]) -> Result<()> {
+        for address in addresses {
+            self.dispatch(&raise(address)).await?;
+        }
+        Ok(())
     }
 
     async fn popup(&self, command: &str, _class: &str) -> Result<()> {
@@ -184,9 +263,7 @@ impl Wm for Hypr {
     }
 
     async fn windows(&self) -> Result<Vec<Placed>> {
-        let answer = self.request("j/clients").await?;
-        let clients: Vec<Client> = serde_json::from_str(&answer).context("reading clients")?;
-        let placed = clients.into_iter().map(|client| Placed {
+        let placed = self.clients().await?.into_iter().map(|client| Placed {
             address: client.address,
             class: client.class,
             hidden: special_name(&client.workspace.name),
@@ -310,10 +387,14 @@ fn exec(command: &str) -> String {
     format!("hl.dsp.exec_cmd({})", lua_string(command))
 }
 
-fn exec_silent(command: &str, workspace: &str) -> String {
+fn exec_silent(command: &str, workspace: &str, manner: Manner) -> String {
     let rule = lua_string(&format!("{} silent", special(workspace)));
+    let float = match manner {
+        Manner::Tiled => "",
+        Manner::Floating => ", float = true",
+    };
     format!(
-        "hl.dsp.exec_cmd({}, {{ workspace = {rule} }})",
+        "hl.dsp.exec_cmd({}, {{ workspace = {rule}{float} }})",
         lua_string(command)
     )
 }
@@ -348,6 +429,36 @@ fn move_silent(address: &str, workspace: &str) -> String {
     let workspace = lua_string(&special(workspace));
     format!(
         "hl.dsp.window.move({{ workspace = {workspace}, follow = false, window = {} }})",
+        window(address)
+    )
+}
+
+fn set_floating(address: &str, action: &str) -> String {
+    format!(
+        "hl.dsp.window.float({{ action = \"{action}\", window = {} }})",
+        window(address)
+    )
+}
+
+/// The dispatchers that float a window at `rect`.
+fn float(address: &str, rect: Rect) -> [String; 3] {
+    let window = window(address);
+    let Rect {
+        x,
+        y,
+        width,
+        height,
+    } = rect;
+    [
+        set_floating(address, "enable"),
+        format!("hl.dsp.window.resize({{ x = {width}, y = {height}, window = {window} }})"),
+        format!("hl.dsp.window.move({{ x = {x}, y = {y}, window = {window} }})"),
+    ]
+}
+
+fn raise(address: &str) -> String {
+    format!(
+        "hl.dsp.window.alter_zorder({{ mode = \"top\", window = {} }})",
         window(address)
     )
 }
@@ -448,8 +559,12 @@ mod tests {
     #[test]
     fn builds_dispatchers() {
         assert_eq!(
-            exec_silent("ghostty -e x", "rex-a"),
+            exec_silent("ghostty -e x", "rex-a", Manner::Tiled),
             r#"hl.dsp.exec_cmd("ghostty -e x", { workspace = "special:rex-a silent" })"#
+        );
+        assert_eq!(
+            exec_silent("ghostty -e x", "rex-a", Manner::Floating),
+            r#"hl.dsp.exec_cmd("ghostty -e x", { workspace = "special:rex-a silent", float = true })"#
         );
         assert_eq!(
             exec_floating("ghostty -e x"),
@@ -474,6 +589,37 @@ mod tests {
         assert_eq!(
             move_silent("0x55e6", "rex-a"),
             r#"hl.dsp.window.move({ workspace = "special:rex-a", follow = false, window = "address:0x55e6" })"#
+        );
+    }
+
+    /// A 1000x600 px screen at `scale` 2, turned on its side, with a 20 px bar on top.
+    #[test]
+    fn places_an_area_within_what_bars_leave() {
+        let monitor: Monitor = serde_json::from_value(serde_json::json!({
+            "id": 1, "name": "DP-1", "x": 100, "y": 50, "width": 1000, "height": 600,
+            "scale": 2.0, "transform": 1, "reserved": [0, 20, 0, 0], "focused": true,
+            "specialWorkspace": {"name": ""},
+        }))
+        .unwrap();
+
+        // It is 300x500 to its windows.
+        assert_eq!(
+            monitor.place([0.0, 0.0, 1.0, 1.0].into()),
+            Rect {
+                x: 100,
+                y: 70,
+                width: 300,
+                height: 480
+            }
+        );
+        assert_eq!(
+            monitor.place([0.5, 0.25, 0.25, 0.5].into()),
+            Rect {
+                x: 250,
+                y: 190,
+                width: 75,
+                height: 240
+            }
         );
     }
 

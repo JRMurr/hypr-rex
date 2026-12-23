@@ -132,6 +132,7 @@ in
     print(f"timeouts scaled by {SLOW}")
 
     MONITOR_WIDTH = 1280
+    MONITOR_HEIGHT = 800
     QEMU_LEFT_BUTTON = 1
     QEMU_RIGHT_BUTTON = 2
 

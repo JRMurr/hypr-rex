@@ -3,8 +3,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::Node;
-use crate::model::{Direction, Split, Tree, class_block, workspace};
+use super::{Node, Rect};
+use crate::model::{Area, Direction, Split, Tree, class_block, workspace};
 
 /// Marks where the next pane goes. Sway shows no mark that starts with `_`.
 const MARK: &str = "_rextile";
@@ -222,6 +222,45 @@ pub fn build(tab: &str, tree: &Tree, panes: &BTreeMap<&str, &Node>) -> String {
 
     let focused = panes.values().find(|pane| pane.focused);
     commands.extend(focused.map(|pane| format!("[con_id={}] focus", pane.id)));
+    commands.join("; ")
+}
+
+/// The commands that float a window of a tab in `area` of it; the tab is at `rect`.
+pub fn float(window: i64, tab: &str, rect: &Rect, area: Area) -> String {
+    let whole = |share: f64, length: f64| (share * length).round();
+    let resize = format!(
+        "[con_id={window}] floating enable, resize set {} px {} px",
+        whole(area.width, rect.width),
+        whole(area.height, rect.height),
+    );
+    let x = rect.x + whole(area.x, rect.width);
+    let y = rect.y + whole(area.y, rect.height);
+    format!("{resize}; {}", put(window, tab, x, y))
+}
+
+/// The commands that move a floating window of a tab. Sway takes one it moves to the workspace on
+/// screen there: it goes back, in front of the others.
+fn put(window: i64, tab: &str, x: f64, y: f64) -> String {
+    let back = to_workspace(window, tab);
+    format!("[con_id={window}] move absolute position {x} px {y} px; {back}")
+}
+
+/// The commands that put a tab's floating windows over one another, from back to front. Sway
+/// puts one that comes to a workspace in front; focusing would too, but shows the workspace.
+pub fn stack(tab: &str, windows: &[&Node]) -> String {
+    let room = waiting_room();
+    let mut commands = Vec::new();
+    for window in windows {
+        let (x, y) = (window.rect.x, window.rect.y - window.deco_rect.height);
+        commands.extend([
+            to_workspace(window.id, &room),
+            to_workspace(window.id, tab),
+            // Sway centers one that comes from another output.
+            put(window.id, tab, x, y),
+        ]);
+    }
+    let focused = windows.iter().find(|window| window.focused);
+    commands.extend(focused.map(|window| format!("[con_id={}] focus", window.id)));
     commands.join("; ")
 }
 

@@ -18,8 +18,8 @@ use serde_json::{Value, json};
 use tokio::io::AsyncRead;
 use tokio::net::UnixStream;
 
-use crate::model::{Tree, is_workspace};
-use crate::wm::{self, Event, Placed, Rearranged, Wm, answers, newest};
+use crate::model::{Area, Tree, is_workspace};
+use crate::wm::{self, Event, Manner, Placed, Rearranged, Wm, answers, newest};
 use layout::{Held, Size};
 use wire::{Kind, Reader};
 
@@ -100,6 +100,8 @@ struct Node {
 
 #[derive(Debug, Default, Deserialize)]
 struct Rect {
+    x: f64,
+    y: f64,
     width: f64,
     height: f64,
 }
@@ -220,7 +222,7 @@ impl Sway {
         let screen = self.tree().await?;
         let workspace = screen.workspace(tab);
         let held = workspace.and_then(|w| Held::of(w, &tree));
-        let held = held.with_context(|| format!("{tab} is gone"))?;
+        let held = held.with_context(|| gone(tab))?;
         self.size(&held, &tree).await?;
         Ok(Some(tree))
     }
@@ -252,9 +254,38 @@ impl Wm for Sway {
         self.run(&exec(command)).await
     }
 
-    async fn spawn(&self, command: &str, class: &str, tab: &str) -> Result<()> {
+    /// One to float is tiled until it gets its place: a rule for its class would outlast this
+    /// window, and float a later one too.
+    async fn spawn(&self, command: &str, class: &str, tab: &str, _: Manner) -> Result<()> {
         let assign = format!("assign {} workspace {tab}", of_class(class));
         self.run(&format!("{assign}; {}", exec(command))).await
+    }
+
+    async fn float(&self, address: &str, tab: &str, area: Area) -> Result<()> {
+        let screen = self.tree().await?;
+        let workspace = screen.workspace(tab).with_context(|| gone(tab))?;
+        let window = address.parse().context("a window's address")?;
+        self.run(&layout::float(window, tab, &workspace.rect, area))
+            .await
+    }
+
+    async fn tile(&self, address: &str) -> Result<()> {
+        self.run(&format!("[con_id={address}] floating disable"))
+            .await
+    }
+
+    async fn stack(&self, tab: &str, addresses: &[String]) -> Result<()> {
+        let screen = self.tree().await?;
+        let workspace = screen.workspace(tab).with_context(|| gone(tab))?;
+        let floating = |address: &String| {
+            let mut nodes = workspace.floating_nodes.iter();
+            nodes.find(|node| node.id.to_string() == *address)
+        };
+        let nodes: Vec<&Node> = addresses.iter().filter_map(floating).collect();
+        if nodes.len() < 2 {
+            return Ok(());
+        }
+        self.run(&layout::stack(tab, &nodes)).await
     }
 
     async fn popup(&self, command: &str, class: &str) -> Result<()> {
@@ -542,6 +573,10 @@ fn exec(command: &str) -> String {
         }
     }
     format!("exec eval \"$(printf '{encoded}')\"")
+}
+
+fn gone(tab: &str) -> String {
+    format!("{tab} is gone")
 }
 
 /// Sway's criteria for windows of a class.

@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::model::{Session, class_block, is_workspace, workspace};
-use crate::wm::Placed;
+use crate::wm::{Manner, Placed};
 
 /// Whether every host's sessions have been read since the daemon started.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -42,17 +42,20 @@ pub struct Pane {
     pub workspace: String,
     /// The user's command that shows it, in place of the terminal.
     pub program: Option<String>,
+    pub manner: Manner,
 }
 
 pub fn plan(world: &World) -> Vec<Action> {
     // Where each block's window belongs.
     let mut homes: BTreeMap<String, (&Session, String)> = BTreeMap::new();
+    let mut floating = BTreeSet::new();
     for session in world.sessions {
         for window in &session.windows {
             let home = workspace(&session.id, &window.id);
-            for block in &window.blocks {
+            for block in window.drawn() {
                 homes.insert(block.clone(), (session, home.clone()));
             }
+            floating.extend(window.floats.iter().map(|float| &float.block));
         }
     }
 
@@ -101,6 +104,10 @@ pub fn plan(world: &World) -> Vec<Action> {
             host: session.host.clone(),
             session: session.id.clone(),
             program: session.programs.get(&block).cloned(),
+            manner: match floating.contains(&block) {
+                true => Manner::Floating,
+                false => Manner::Tiled,
+            },
             block,
             workspace: home,
         }));
@@ -142,6 +149,8 @@ mod tests {
                 label: String::new(),
                 blocks: blocks.iter().map(|&n| block(n)).collect(),
                 tree: None,
+                floats: vec![],
+                minimized: BTreeSet::new(),
             })
             .collect();
         Session {
@@ -209,6 +218,7 @@ mod tests {
             block: block(n),
             workspace: ws(tab),
             program: None,
+            manner: Manner::Tiled,
         })
     }
 
@@ -216,6 +226,24 @@ mod tests {
     fn spawns_every_block_of_an_opened_tab() {
         let actions = run(&[session(&[(TAB_1, &[1, 2])])], &[], &[ws(TAB_1)], &[]);
         assert_eq!(actions, [spawn(1, TAB_1), spawn(2, TAB_1)]);
+    }
+
+    #[test]
+    fn a_minimized_block_loses_its_window_and_gets_none() {
+        let mut session = session(&[(TAB_1, &[1, 2])]);
+        session.windows[0].minimized = BTreeSet::from([block(1), block(2)]);
+        let actions = run(
+            &[session],
+            &[pane_window("0x1", 1, TAB_1)],
+            &[ws(TAB_1)],
+            &[],
+        );
+        assert_eq!(
+            actions,
+            [Action::Close {
+                address: "0x1".into()
+            }]
+        );
     }
 
     #[test]

@@ -84,6 +84,7 @@ pub(super) fn quote(word: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wm::Manner;
 
     #[test]
     fn launches_the_pane_bridge_in_a_tagged_terminal() {
@@ -99,6 +100,7 @@ mod tests {
             "studio.tail1234.ts.net".to_string(),
         ];
         let pane = Pane {
+            manner: Manner::Tiled,
             host: "host:studio".into(),
             session: "session:a".into(),
             block: "block:01a2-b".into(),
@@ -145,6 +147,7 @@ mod tests {
             programs: Arc::default(),
         };
         let pane = Pane {
+            manner: Manner::Tiled,
             host: "host:studio".into(),
             session: "session:a".into(),
             block: "block:01a2-b".into(),

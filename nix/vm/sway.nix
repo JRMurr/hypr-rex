@@ -238,6 +238,77 @@ pkgs.testers.runNixOSTest {
             print("Rex:", rex_tree(label), "sway:", asked("get_tree"))
             raise
 
+    with subtest("a block floated in Rex floats where Rex has it, and tiles again"):
+        shell = json.loads("""${builtins.toJSON shellBlock}""")
+
+        def node_of(block):
+            def find(node):
+                if node.get("app_id") == block_class(block):
+                    return node
+                children = node["nodes"] + node["floating_nodes"]
+                return next((found for child in children if (found := find(child))), None)
+
+            return find(asked("get_tree"))
+
+        def floats_at(block, area):
+            node = node_of(block)
+            if node is None or node["type"] != "floating_con":
+                return False
+            title = node["deco_rect"]["height"]
+            rect = node["rect"]
+            [of] = [w["rect"] for w in asked("get_workspaces") if w["name"] == floats]
+            is_ = [
+                (rect["x"] - of["x"]) / of["width"], (rect["y"] - title - of["y"]) / of["height"],
+                rect["width"] / of["width"], (rect["height"] + title) / of["height"],
+            ]
+            return all(abs(a - b) < 0.02 for a, b in zip(is_, area))
+
+        halves = {"split": {"direction": "horizontal", "before": shell, "after": shell}}
+        rex_call("session.create", {"label": "floats", "initial_windows": [{"layout": halves}]})
+        machine.wait_until_succeeds("as-user rextile ls | grep -q floats", timeout=10 * SLOW)
+        before = len(panes())
+        rextile("show floats")
+        wait_panes(before + 2)
+        laid_out("floats")
+        ids = {"session_id": session_id("floats")}
+        floats = tab("floats")["workspace"]
+        [stays, floated] = blocks("floats")
+        rex_call("session.float_block", ids | {"block_id": floated, "bounds": [0.2, 0.2, 0.5, 0.5]})
+        wait_for(lambda: floats_at(floated, [0.2, 0.2, 0.5, 0.5]), "the block to float")
+        layer = rex_call("session.new_layer", ids | {"bounds": [0.4, 0.4, 0.5, 0.4], "layout": shell})
+        [front] = layer["block_ids"]
+        wait_for(lambda: floats_at(front, [0.4, 0.4, 0.5, 0.4]), "the new layer", 60)
+        wait_for(lambda: node_of(stays)["rect"]["width"] > 1200, "the tiled pane to fill the tab")
+        time.sleep(1 * SLOW)  # For Ghostty to draw.
+        machine.screenshot("floats")
+
+        # A hidden tab follows too, and stays hidden.
+        rextile("hide floats")
+        screen = visible()
+        rex_call("session.resize_layer", ids | {"layer_id": layer["layer_id"], "bounds": [0.0, 0.5, 0.5, 0.4]})
+        wait_for(lambda: floats_at(front, [0.0, 0.5, 0.5, 0.4]), "the layer to move, hidden")
+        assert panes()[block_class(front)][0] == floats, panes()
+        assert visible() == screen, visible()
+        rextile("show floats")
+        rex_call("session.set_layer_state", ids | {"layer_id": layer["layer_id"], "state": "minimized"})
+        wait_for(lambda: node_of(front) is None, "the layer to minimize")
+        rex_call("session.close_layer", ids | {"layer_id": layer["layer_id"]})
+
+        rex_call("session.move_block", ids | {
+            "block_id": floated, "anchor_block_id": stays, "direction": "vertical", "side": "after",
+        })
+        wait_for(lambda: node_of(floated)["type"] == "con", "the block to tile")
+        laid_out("floats")
+
+        # The tab is kept when all of it floats.
+        for block in (stays, floated):
+            rex_call("session.float_block", ids | {"block_id": block, "bounds": [0.0, 0.0, 0.5, 0.5]})
+            wait_for(lambda: floats_at(block, [0.0, 0.0, 0.5, 0.5]), "a last block to float")
+        assert on_screen() == floats, visible()
+        rextile("kill floats")
+        wait_panes(before)
+        rextile("show work")
+
     with subtest("a session opens in Rex's arrangement, and follows it"):
         laid_out("work")
         rex_call("session.create", json.loads(machine.succeed("cat ${mirroredSession}")))

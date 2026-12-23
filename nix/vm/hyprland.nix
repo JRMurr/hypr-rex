@@ -167,6 +167,8 @@ pkgs.testers.runNixOSTest {
               timeout=10 * SLOW,
           )
 
+      SHELL = json.loads("""${builtins.toJSON shellBlock}""")
+
       def shown_special():
           monitors = json.loads(machine.succeed("as-user hyprctl monitors -j"))
           return monitors[0]["specialWorkspace"]["name"]
@@ -403,6 +405,87 @@ pkgs.testers.runNixOSTest {
           new = next(b for b in rects if b not in (left, top_right, bottom_right))
           (lx, ly, lw, lh), (nx, ny, nw, nh) = rects[left], rects[new]
           assert nx == lx and ny > ly, rects
+
+      with subtest("a block floated in Rex floats where Rex has it, and tiles again"):
+          rex_call("session.create", {"label": "floats", "initial_windows": [{"layout": {
+              "split": {"direction": "horizontal", "before": SHELL, "after": SHELL},
+          }}]})
+          machine.wait_until_succeeds("as-user rextile ls | grep -q floats", timeout=10 * SLOW)
+          stays, floated = tab("floats")["blocks"]
+          before = len(panes())
+          rextile("show floats")
+          wait_panes(before + 2, timeout=60)
+          ids = {"session_id": session_id("floats")}
+
+          def client(block):
+              clients = json.loads(machine.succeed("as-user hyprctl clients -j"))
+              return next((c for c in clients if c["class"] == block_class(block)), None)
+
+          def floats_at(block, area):
+              """Whether the block's window floats in this part of the monitor, which has no bar."""
+              c = client(block)
+              if not (c and c["floating"]):
+                  return False
+              size = (MONITOR_WIDTH, MONITOR_HEIGHT) * 2
+              return all(abs(is_ / of - want) < 0.02 for is_, of, want in zip(c["at"] + c["size"], size, area))
+
+          floated_at = [0.2, 0.2, 0.5, 0.5]
+          address = client(floated)["address"]
+          rex_call("session.float_block", ids | {"block_id": floated, "bounds": floated_at})
+          wait_for(lambda: floats_at(floated, floated_at), "the block to float")
+          assert client(floated)["address"] == address, "in another window"
+          assert not client(stays)["floating"] and client(stays)["size"][0] > MONITOR_WIDTH * 0.9, client(stays)
+
+          # A layer of two, in front of it.
+          layer = rex_call("session.new_layer", ids | {"bounds": [0.4, 0.4, 0.6, 0.4], "layout": {
+              "split": {"direction": "horizontal", "ratio": 0.5, "before": SHELL, "after": SHELL},
+          }})
+          left_half, right_half = layer["block_ids"]
+          wait_for(lambda: floats_at(left_half, [0.4, 0.4, 0.3, 0.4]), "the layer's left half", 60)
+          wait_for(lambda: floats_at(right_half, [0.7, 0.4, 0.3, 0.4]), "the layer's right half", 60)
+          time.sleep(1 * SLOW)  # For Ghostty to draw.
+          machine.screenshot("floats")
+
+          def order():
+              """The floating windows' classes, from back to front."""
+              clients = json.loads(machine.succeed("as-user hyprctl clients -j"))
+              return [c["class"] for c in clients if c["floating"]]
+
+          low, *halves = [block_class(b) for b in (floated, left_half, right_half)]
+          wait_for(lambda: order() == [low, *halves], "the layer to be in front")
+          rex_call("session.lower_layer", ids | {"layer_id": layer["layer_id"]})
+          wait_for(lambda: order() == [*halves, low], "the layer to be behind")
+
+          # A hidden tab follows too, and stays hidden.
+          rextile("hide floats")
+          rex_call("session.resize_layer", ids | {"layer_id": layer["layer_id"], "bounds": [0.0, 0.5, 0.6, 0.4]})
+          wait_for(lambda: floats_at(left_half, [0.0, 0.5, 0.3, 0.4]), "the layer to move, hidden")
+          assert client(left_half)["workspace"]["name"] == "special:" + tab("floats")["workspace"], client(left_half)
+          assert shown_special() == "", shown_special()
+          rextile("show floats")
+          rex_call("session.resize_layer", ids | {"layer_id": layer["layer_id"], "bounds": [0.4, 0.4, 0.6, 0.4]})
+          wait_for(lambda: floats_at(left_half, [0.4, 0.4, 0.3, 0.4]), "the layer to move back")
+
+          rex_call("session.set_layer_state", ids | {"layer_id": layer["layer_id"], "state": "minimized"})
+          wait_for(lambda: client(left_half) is None and client(right_half) is None, "the layer to minimize")
+          assert left_half in tab("floats")["blocks"], tab("floats")
+          rex_call("session.set_layer_state", ids | {"layer_id": layer["layer_id"], "state": "normal"})
+          wait_for(lambda: floats_at(left_half, [0.4, 0.4, 0.3, 0.4]), "the layer to be back", 60)
+
+          rex_call("session.move_block", ids | {
+              "block_id": floated, "anchor_block_id": stays, "direction": "vertical", "side": "after",
+          })
+          wait_for(lambda: client(floated)["floating"] is False, "the block to tile")
+          wait_for(lambda: client(floated)["at"][1] > client(stays)["at"][1], "it to be below")
+
+          # The tab is kept when all of it floats.
+          for block in (stays, floated):
+              rex_call("session.float_block", ids | {"block_id": block, "bounds": [0.0, 0.0, 0.5, 0.5]})
+              wait_for(lambda: floats_at(block, [0.0, 0.0, 0.5, 0.5]), "a last block to float")
+          assert shown_special() == "special:" + tab("floats")["workspace"], shown_special()
+          rextile("kill floats")
+          wait_panes(before)
+          rextile("show mirrored")
 
       with subtest("a resize in Rex moves the border in Hyprland"):
           rex_call("session.resize_pane", {

@@ -1,6 +1,6 @@
 use super::*;
 use crate::changes::{changes, tests::follow};
-use crate::model::{Direction, PROMPT_CLASS, block_class, class_block};
+use crate::model::{Area, Direction, PROMPT_CLASS, block_class, class_block};
 use crate::testing::{PATIENCE, draw_parts, draw_tree, read_parts, scratch};
 
 const TREE: &str = include_str!("../../../../fixtures/sway-tree.json");
@@ -316,7 +316,9 @@ async fn shows_tabs() {
     // An empty workspace, which sway forgets, comes back too.
     sway.show(SHOWN).await.unwrap();
     sway.show(SHOWN).await.unwrap();
-    sway.spawn(&foot(PANE), PANE, SHOWN).await.unwrap();
+    sway.spawn(&foot(PANE), PANE, SHOWN, Manner::Tiled)
+        .await
+        .unwrap();
     assert_eq!(opened(PANE).await.hidden.as_deref(), Some(SHOWN));
     assert_eq!(visible(&sway).await, [on(SHOWN, true)]);
     sway.hide(SHOWN).await.unwrap();
@@ -324,7 +326,9 @@ async fn shows_tabs() {
     assert_eq!(visible(&sway).await, [on(MINE, true)]);
 
     // A window for a hidden tab opens there, and leaves the screen be.
-    sway.spawn(&foot(LATE), LATE, HIDDEN).await.unwrap();
+    sway.spawn(&foot(LATE), LATE, HIDDEN, Manner::Tiled)
+        .await
+        .unwrap();
     let late = opened(LATE).await;
     assert_eq!(late.hidden.as_deref(), Some(HIDDEN));
     assert_eq!(visible(&sway).await, [on(MINE, true)]);
@@ -385,6 +389,91 @@ async fn shows_tabs() {
     }
 }
 
+/// Windows float where asked and in the order asked, in a hidden tab too, and go back in the
+/// layout.
+#[tokio::test]
+#[ignore = "needs a sway of its own; the sway-client check starts one"]
+async fn floats_windows_in_order() {
+    const TAB: &str = "rex-0000000c-0000000d";
+    const OTHER: &str = "rex-0000000e-0000000f";
+    let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap();
+    let sway = Sway::running(Path::new(&runtime)).unwrap();
+    let blocks = ["tiled", "low", "high"].map(|name| format!("block:{name}"));
+    open_panes(&sway, &blocks, TAB).await;
+    let mut addresses = BTreeMap::new();
+    for window in sway.windows().await.unwrap() {
+        addresses.insert(window.class, window.address);
+    }
+    let [_, low, high] = blocks
+        .each_ref()
+        .map(|block| addresses[&block_class(block)].clone());
+
+    for shown in [TAB, OTHER] {
+        sway.run(&switch(shown)).await.unwrap();
+        let areas = [
+            (&low, Area::from([0.1, 0.2, 0.5, 0.5])),
+            (&high, Area::from([0.3, 0.3, 0.6, 0.6])),
+        ];
+        for (address, area) in &areas {
+            sway.float(address, TAB, *area).await.unwrap();
+        }
+        for order in [[&low, &high], [&high, &low]] {
+            let order = order.map(String::clone);
+            sway.stack(TAB, &order).await.unwrap();
+
+            let screen = sway.tree().await.unwrap();
+            let workspace = screen.workspace(TAB).unwrap();
+            let floating = workspace.floating_nodes.iter();
+            let stacked: Vec<String> = floating.map(|node| node.id.to_string()).collect();
+            assert_eq!(stacked, order, "back to front");
+            // A window takes its new size once its program has drawn it.
+            let placing = async {
+                let [(low, under), (high, over)] = areas;
+                while !(floats_in(&sway, low, TAB, under).await
+                    && floats_in(&sway, high, TAB, over).await)
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            };
+            let placed = tokio::time::timeout(PATIENCE, placing).await;
+            assert!(placed.is_ok(), "{:?}", sway.tree().await.unwrap());
+            let visible = sway.shown_tabs().await.unwrap();
+            assert_eq!(visible, BTreeSet::from([shown.to_string()]));
+        }
+
+        for address in [&low, &high] {
+            sway.tile(address).await.unwrap();
+        }
+        let screen = sway.tree().await.unwrap();
+        let tiled = layout::tiled(screen.workspace(TAB).unwrap());
+        assert_eq!(tiled, BTreeSet::from(blocks.clone()));
+    }
+
+    for address in addresses.values() {
+        sway.close(address).await.unwrap();
+    }
+}
+
+/// Whether a window floats in `area` of the tab, title bar included.
+async fn floats_in(sway: &Sway, address: &str, tab: &str, area: Area) -> bool {
+    let screen = sway.tree().await.unwrap();
+    let workspace = screen.workspace(tab).unwrap();
+    let mut nodes = workspace.floating_nodes.iter();
+    let Some(node) = nodes.find(|n| n.id.to_string() == address) else {
+        return false;
+    };
+    let (at, of) = (&node.rect, &workspace.rect);
+    let title = node.deco_rect.height;
+    let is = [
+        (at.x - of.x) / of.width,
+        (at.y - title - of.y) / of.height,
+        at.width / of.width,
+        (at.height + title) / of.height,
+    ];
+    let wanted = [area.x, area.y, area.width, area.height];
+    is.iter().zip(wanted).all(|(is, w)| (is - w).abs() < 0.01)
+}
+
 /// Whether the window of `class` floats, in sway's tree.
 fn floats(node: &serde_json::Value, class: &str) -> bool {
     if node["app_id"] == class {
@@ -431,8 +520,9 @@ async fn open_panes(sway: &Sway, blocks: &[String], tab: &str) {
         if open(&class).await {
             continue;
         }
-        let foot = format!("foot --app-id {class} sleep 600");
-        sway.spawn(&foot, &class, tab).await.unwrap();
+        // Else foot takes only a whole number of rows when it floats.
+        let foot = format!("foot -o resize-by-cells=no --app-id {class} sleep 600");
+        sway.spawn(&foot, &class, tab, Manner::Tiled).await.unwrap();
         while !open(&class).await {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
@@ -650,6 +740,7 @@ fn a_pane_too_small_to_size_is_left_alone() {
         rect: Rect {
             width: 500.0,
             height,
+            ..Default::default()
         },
         pid: Some(1),
         app_id: Some(block_class(block)),
@@ -661,6 +752,7 @@ fn a_pane_too_small_to_size_is_left_alone() {
         rect: Rect {
             width: 500.0,
             height: 320.0,
+            ..Default::default()
         },
         nodes: vec![pane("block:a", 35.0), pane("block:b", 285.0)],
         ..Node::default()

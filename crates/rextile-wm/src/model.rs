@@ -1,6 +1,6 @@
 //! Rex sessions as the daemon sees them, and the names that tie them to their windows.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 
@@ -11,6 +11,7 @@ pub const TERMINAL_CREATOR: &str = "com.superlogical.terminal";
 /// The kind of interface that rextile can draw.
 const TERMINAL_UI: &str = "terminal";
 const TILED: &str = "tiled";
+const MINIMIZED: &str = "minimized";
 const BLOCK_PREFIX: &str = "block:";
 /// Ghostty's `--class` for a pane: a GTK application id, so no colon. Each block gets its own.
 const CLASS_PREFIX: &str = "dev.rextile.b";
@@ -45,10 +46,49 @@ pub struct Session {
 pub struct Window {
     pub id: String,
     pub label: String,
-    /// Terminal blocks in its tiled layout, in layout order.
+    /// Its terminal blocks: the tiled ones in layout order, then the floating ones.
     pub blocks: Vec<String>,
     /// The tiled layout of its terminal blocks.
     pub tree: Option<Tree>,
+    /// The terminal blocks shown over the layout, from back to front.
+    pub floats: Vec<Float>,
+    /// The terminal blocks that run on without a window.
+    pub minimized: BTreeSet<String>,
+}
+
+/// A block over a tab's layout.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Float {
+    pub block: String,
+    pub area: Area,
+}
+
+/// Part of a tab, in shares of its width and height.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(from = "[f64; 4]")]
+pub struct Area {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl From<[f64; 4]> for Area {
+    fn from([x, y, width, height]: [f64; 4]) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+}
+
+impl Window {
+    /// The blocks that get a window.
+    pub fn drawn(&self) -> impl Iterator<Item = &String> {
+        self.blocks.iter().filter(|b| !self.minimized.contains(*b))
+    }
 }
 
 /// A tab's split tree, holding terminal blocks only.
@@ -206,15 +246,26 @@ impl Session {
             .iter()
             .map(|window| {
                 let tree = shown_tree(window, programs);
-                let blocks = tree
-                    .as_ref()
-                    .map(|t| t.leaves().into_iter().map(str::to_string).collect())
-                    .unwrap_or_default();
+                let tiled = tree.iter().flat_map(Tree::leaves).map(str::to_string);
+                let mut blocks: Vec<String> = tiled.collect();
+                let mut floats = Vec::new();
+                let mut minimized = BTreeSet::new();
+                // A kind of layer yet to come floats too.
+                for layer in window.layers.iter().filter(|layer| layer.kind != TILED) {
+                    let shown = layer.floats(programs);
+                    blocks.extend(shown.iter().map(|float| float.block.clone()));
+                    match layer.is_minimized() {
+                        true => minimized.extend(shown.into_iter().map(|float| float.block)),
+                        false => floats.extend(shown),
+                    }
+                }
                 Window {
                     id: window.window_id.clone(),
                     label: window.label.clone(),
                     blocks,
                     tree,
+                    floats,
+                    minimized,
                 }
             })
             .collect::<Vec<Window>>();
@@ -270,15 +321,7 @@ fn shown_tree(window: &ViewWindow, programs: &Programs) -> Option<Tree> {
         .layers
         .iter()
         .filter(|layer| layer.kind == TILED)
-        .find_map(|layer| {
-            let shown = |id: &str| {
-                layer
-                    .blocks
-                    .iter()
-                    .any(|b| b.block_id == id && (b.is_terminal() || b.program(programs).is_some()))
-            };
-            Tree::prune(layer.layout.as_ref()?, &shown)
-        })
+        .find_map(|layer| Tree::prune(layer.layout.as_ref()?, &|id| layer.shows(id, programs)))
 }
 
 /// What a block's window title names.
@@ -367,6 +410,9 @@ pub struct ViewWindow {
 #[derive(Debug, Deserialize)]
 pub struct Layer {
     pub kind: String,
+    /// Left out for a normal one.
+    #[serde(default)]
+    pub state: Option<String>,
     pub layout: Option<Node>,
     #[serde(default)]
     pub blocks: Vec<BlockInfo>,
@@ -374,8 +420,41 @@ pub struct Layer {
 
 #[derive(Debug, Deserialize)]
 pub struct Node {
+    /// Its part of the tab.
+    pub rect: Option<Area>,
     pub block_id: Option<String>,
     pub split: Option<Box<ViewSplit>>,
+}
+
+impl Layer {
+    /// Whether a block in it can be shown.
+    fn shows(&self, id: &str, programs: &Programs) -> bool {
+        let mut blocks = self.blocks.iter();
+        blocks.any(|b| b.block_id == id && (b.is_terminal() || b.program(programs).is_some()))
+    }
+
+    /// Its blocks that can be shown, each where the layer has it.
+    fn floats(&self, programs: &Programs) -> Vec<Float> {
+        let mut floats = Vec::new();
+        let mut left: Vec<&Node> = self.layout.iter().collect();
+        while let Some(node) = left.pop() {
+            if let Some(split) = &node.split {
+                left.extend([&split.after, &split.before]);
+            }
+            let (Some(block), Some(area)) = (&node.block_id, node.rect) else {
+                continue;
+            };
+            if self.shows(block, programs) {
+                let block = block.clone();
+                floats.push(Float { block, area });
+            }
+        }
+        floats
+    }
+
+    fn is_minimized(&self) -> bool {
+        self.state.as_deref() == Some(MINIMIZED)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -498,6 +577,46 @@ mod tests {
         let session = Session::from_view(&view, &Programs::new());
         let kept = session.windows[0].blocks[0].clone();
         assert_eq!(session.windows[0].tree, Some(Tree::Leaf(kept)));
+    }
+
+    /// `view-floats` has, over a tiled A: B and C side by side, D minimized, and E in front.
+    #[test]
+    fn from_view_floats_the_blocks_of_other_layers() {
+        let session = Session::from_view(&fixture("view-floats"), &Programs::new());
+        let window = &session.windows[0];
+        let [a, b, c, d, e] = &window.blocks[..] else {
+            panic!("{:?}", window.blocks);
+        };
+
+        assert_eq!(window.tree, Some(Tree::Leaf(a.clone())));
+        let float = |block: &String, area: [f64; 4]| Float {
+            block: block.clone(),
+            area: area.into(),
+        };
+        assert_eq!(
+            window.floats,
+            [
+                float(b, [0.1, 0.2, 0.25, 0.5]),
+                float(c, [0.35, 0.2, 0.25, 0.5]),
+                float(e, [0.3, 0.3, 0.6, 0.6]),
+            ]
+        );
+        assert_eq!(window.minimized, BTreeSet::from([d.clone()]));
+        assert_eq!(window.drawn().collect::<Vec<_>>(), [a, b, c, e]);
+    }
+
+    #[test]
+    fn from_view_floats_no_other_block_kinds() {
+        let mut view = fixture("view-floats");
+        let blocks = &mut view.windows[0].layers[1].blocks;
+        blocks[0].ui = Some(vec!["web".into()]);
+        let (skipped, kept) = (blocks[0].block_id.clone(), blocks[1].block_id.clone());
+
+        let window = &Session::from_view(&view, &Programs::new()).windows[0];
+        assert!(!window.blocks.contains(&skipped));
+        // Not grown into the other's space, unlike a tiled one.
+        assert_eq!(window.floats[0].block, kept);
+        assert_eq!(window.floats[0].area, [0.35, 0.2, 0.25, 0.5].into());
     }
 
     /// A block says how to draw it; one from a Rex that doesn't say goes by its creator.

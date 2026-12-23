@@ -601,3 +601,170 @@ async fn the_configured_server_asks_once() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(rig.wm.popups().len(), 1);
 }
+
+const FLOATED: &str = "block:00000000-0000-0000-0000-00000000dddd";
+const OVER: &str = "block:00000000-0000-0000-0000-00000000eeee";
+
+/// Something a Rex client does to the one tab.
+type Change = fn(&mut Value);
+
+/// A layer that holds one block over the tab.
+fn floating(block: &str, bounds: [f64; 4]) -> Value {
+    json!({
+        "kind": "floating", "bounds": bounds,
+        "layout": {"rect": bounds, "block_id": block},
+        "blocks": [{"block_id": block, "label": "shell", "creator_name": TERMINAL_CREATOR}],
+    })
+}
+
+/// A daemon that shows a tab of a Rex, starting as `first`; each rename of the session makes the
+/// next of `changes` to the tab's layers.
+async fn changing(name: &str, first: Value, changes: Vec<Change>) -> Rig {
+    let state = Mutex::new((first, changes.into_iter()));
+    let rig = Rig::start(name, move |method, payload| {
+        let (view, changes) = &mut *state.lock().unwrap();
+        if method == "session.set_label" {
+            changes.next().expect("a change")(&mut view["windows"][0]["layers"]);
+            view["revision"] = json!(view["revision"].as_u64().unwrap() + 1);
+        }
+        match method {
+            "session.view" => Answer::Ok(view.clone()),
+            _ => one_session(method, payload),
+        }
+    })
+    .await;
+    rig.until(|listing| listing.contains(SESSION)).await;
+    send(&Request::Show(TAB.into())).await.unwrap();
+    rig
+}
+
+/// Make the next change, and wait until the daemon has followed it.
+async fn next_change() {
+    let rename = Rename {
+        target: SESSION.into(),
+        label: "work".into(),
+    };
+    send(&Request::Rename(rename)).await.unwrap();
+}
+
+/// A block floated in Rex floats here, where Rex has it, and is tiled again when Rex does so.
+#[tokio::test]
+async fn a_floated_block_floats_until_it_is_tiled_again() {
+    let start = view(SESSION, TAB, &[BLOCK, FLOATED]);
+    let rig = changing(
+        "floated",
+        start,
+        vec![
+            |layers| {
+                *layers = view(SESSION, TAB, &[BLOCK])["windows"][0]["layers"].clone();
+                let layer = floating(FLOATED, [0.2, 0.2, 0.5, 0.5]);
+                layers.as_array_mut().unwrap().push(layer);
+            },
+            |layers| layers[1] = floating(FLOATED, [0.1, 0.1, 0.5, 0.5]),
+            |layers| {
+                *layers = view(SESSION, TAB, &[BLOCK, FLOATED])["windows"][0]["layers"].clone()
+            },
+        ],
+    )
+    .await;
+    let class = block_class(FLOATED);
+    assert_eq!(rig.wm.floats(), []);
+
+    next_change().await;
+    let at = |area: [f64; 4]| [(class.clone(), area.into())];
+    eventually("the block to float", || {
+        rig.wm.floats() == at([0.2, 0.2, 0.5, 0.5])
+    })
+    .await;
+    assert_eq!(rig.wm.arranged().last(), Some(&Tree::Leaf(BLOCK.into())));
+    next_change().await;
+    eventually("the block to move", || {
+        rig.wm.floats() == at([0.1, 0.1, 0.5, 0.5])
+    })
+    .await;
+    next_change().await;
+    eventually("the block to be tiled", || rig.wm.floats().is_empty()).await;
+    assert_eq!(rig.wm.spawns(&class), 1, "in the window it had");
+}
+
+/// Blocks float in Rex's order, and only what Rex moves is moved: the user may have moved others.
+#[tokio::test]
+async fn floating_blocks_follow_rexs_order() {
+    let mut start = view(SESSION, TAB, &[BLOCK]);
+    let layers = start["windows"][0]["layers"].as_array_mut().unwrap();
+    layers.push(floating(FLOATED, [0.2, 0.2, 0.5, 0.5]));
+    layers.push(floating(OVER, [0.3, 0.3, 0.5, 0.5]));
+    let rig = changing(
+        "float-order",
+        start,
+        vec![|layers| layers.as_array_mut().unwrap().swap(1, 2)],
+    )
+    .await;
+    let [low, high] = [
+        (block_class(FLOATED), [0.2, 0.2, 0.5, 0.5].into()),
+        (block_class(OVER), [0.3, 0.3, 0.5, 0.5].into()),
+    ];
+
+    eventually("both to float", || {
+        rig.wm.floats() == [low.clone(), high.clone()]
+    })
+    .await;
+    let placed = rig.wm.floated();
+    next_change().await;
+    eventually("the other to be in front", || {
+        rig.wm.floats() == [high.clone(), low.clone()]
+    })
+    .await;
+    assert_eq!(rig.wm.floated(), placed, "moved for nothing");
+}
+
+/// A minimized block runs on without a window, stays listed, and gets a new window when Rex
+/// brings it back.
+#[tokio::test]
+async fn a_minimized_block_has_no_window_until_it_is_back() {
+    let mut start = view(SESSION, TAB, &[BLOCK]);
+    let layers = start["windows"][0]["layers"].as_array_mut().unwrap();
+    layers.push(floating(FLOATED, [0.2, 0.2, 0.5, 0.5]));
+    let rig = changing(
+        "minimized",
+        start,
+        vec![|layers| layers[1]["state"] = json!("minimized"), |layers| {
+            layers[1]["state"] = json!("normal")
+        }],
+    )
+    .await;
+    let (tab, class) = (workspace(SESSION, TAB), block_class(FLOATED));
+    eventually("the block to float", || rig.wm.floats().len() == 1).await;
+
+    next_change().await;
+    eventually("its window to close", || {
+        !rig.wm.classes(&tab).contains(&class)
+    })
+    .await;
+    rig.until(|listing| listing.contains(FLOATED)).await;
+    next_change().await;
+    eventually("it to float again", || {
+        rig.wm.spawns(&class) == 2 && rig.wm.floats().len() == 1
+    })
+    .await;
+}
+
+/// The tab stays, with nothing in its layout.
+#[tokio::test]
+async fn a_tab_of_floating_blocks_only_is_kept() {
+    let rig = changing(
+        "only-floats",
+        view(SESSION, TAB, &[BLOCK]),
+        vec![|layers| {
+            layers[0]["layout"] = Value::Null;
+            layers[0]["blocks"] = json!([]);
+            let layer = floating(BLOCK, [0.2, 0.2, 0.5, 0.5]);
+            layers.as_array_mut().unwrap().push(layer);
+        }],
+    )
+    .await;
+
+    next_change().await;
+    eventually("the block to float", || rig.wm.floats().len() == 1).await;
+    assert_eq!(rig.wm.forgotten(), 0, "the tab was left");
+}

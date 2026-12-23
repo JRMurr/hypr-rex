@@ -3,6 +3,7 @@
 
 mod arrange;
 mod customs;
+mod float;
 mod forwards;
 mod hosts;
 pub mod ipc;
@@ -33,6 +34,7 @@ use crate::model::{LOCAL, PROMPT_CLASS, Session, Tree, block_class, class_block,
 use crate::prompt::Question;
 use crate::status::{Report, Reports, Sight};
 use crate::wm::{self, Event, Placed, Wm};
+use float::Floated;
 use forwards::Forwards;
 use hosts::{Hosts, Listed};
 use last::Last;
@@ -65,6 +67,7 @@ struct Daemon {
     /// What programs report, by block.
     reports: BTreeMap<String, Reports>,
     windows: Vec<Placed>,
+    floated: Floated,
     opened: BTreeSet<String>,
     spawning: BTreeMap<String, Spawn>,
     /// Blocks whose program ran since their tab was last shown. A program that quit, or whose
@@ -132,6 +135,7 @@ async fn run_in(
         sessions: Sessions::default(),
         reports: BTreeMap::new(),
         windows: Vec::new(),
+        floated: Floated::default(),
         opened: BTreeSet::new(),
         spawning: BTreeMap::new(),
         ran: BTreeSet::new(),
@@ -433,7 +437,7 @@ impl Daemon {
         self.sessions
             .tabs()
             .filter(|(s, w)| self.shown.contains(&workspace(&s.id, &w.id)))
-            .flat_map(|(_, w)| w.blocks.iter().cloned())
+            .flat_map(|(_, w)| w.drawn().cloned())
             .collect()
     }
 
@@ -487,6 +491,10 @@ impl Daemon {
                 .filter(|block| open.contains(*block))
                 .cloned(),
         );
+        // Its program is to run again once it is back.
+        for window in sessions.iter().flat_map(|s| &s.windows) {
+            self.ran.retain(|block| !window.minimized.contains(block));
+        }
         let spawning: BTreeSet<String> = self.spawning.keys().chain(&self.ran).cloned().collect();
         let known = if self.hosts.hosts.values().all(|h| h.loaded) {
             Known::All
@@ -501,6 +509,8 @@ impl Daemon {
             spawning: &spawning,
         });
 
+        // Before the trees, which are of what is left tiled.
+        self.float().await;
         // Trees first, so that each window lands in place as it opens.
         self.push().await;
         for action in actions {
@@ -581,7 +591,12 @@ impl Daemon {
             .filter_map(|(s, w)| {
                 let tab = workspace(&s.id, &w.id);
                 let open = open.get(tab.as_str()).unwrap_or(&none);
-                let tree = self.wm.arrangeable(w.tree.as_ref()?, open);
+                // One with floating blocks only is a tab still.
+                if w.blocks.is_empty() {
+                    return None;
+                }
+                let tree = w.tree.as_ref();
+                let tree = tree.and_then(|tree| self.wm.arrangeable(tree, open));
                 Some((tab, tree))
             })
             .collect()
@@ -606,7 +621,12 @@ impl Daemon {
             .unwrap_or_default();
         let command = self.launcher.command(&pane, &endpoints);
         self.wm
-            .spawn(&command, &block_class(&pane.block), &pane.workspace)
+            .spawn(
+                &command,
+                &block_class(&pane.block),
+                &pane.workspace,
+                pane.manner,
+            )
             .await?;
         if pane.program.is_some() {
             self.ran.insert(pane.block.clone());

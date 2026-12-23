@@ -10,7 +10,7 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 
 use crate::hypr::Hypr;
-use crate::model::{Intent, Tree};
+use crate::model::{Area, Intent, Tree};
 use crate::sway::Sway;
 
 /// A window on the screen or in a tab.
@@ -20,6 +20,13 @@ pub struct Placed {
     pub class: String,
     /// The hidden workspace it sits in, by name; `None` on one the user sees as usual.
     pub hidden: Option<String>,
+}
+
+/// How a window sits in its tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Manner {
+    Tiled,
+    Floating,
 }
 
 /// A tab whose windows the user laid out anew.
@@ -94,8 +101,17 @@ pub trait Wm: Send + Sync {
     async fn exec(&self, command: &str) -> Result<()>;
 
     /// Run `command` through the shell; its window, of `class`, opens in `tab`, and takes focus
-    /// only if the tab has it.
-    async fn spawn(&self, command: &str, class: &str, tab: &str) -> Result<()>;
+    /// only if the tab has it. One that floats is yet to get its place by [`Self::float`].
+    async fn spawn(&self, command: &str, class: &str, tab: &str, manner: Manner) -> Result<()>;
+
+    /// Float a window of a tab over its layout, in `area`.
+    async fn float(&self, address: &str, tab: &str, area: Area) -> Result<()>;
+
+    /// Put a floating window back in its tab's layout.
+    async fn tile(&self, address: &str) -> Result<()>;
+
+    /// Put floating windows of a tab over one another, from back to front.
+    async fn stack(&self, tab: &str, addresses: &[String]) -> Result<()>;
 
     /// Run `command` through the shell; its window, of `class`, floats over what is on screen, and
     /// takes focus.

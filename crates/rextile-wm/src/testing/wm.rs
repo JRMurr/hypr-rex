@@ -1,15 +1,15 @@
 //! A stand-in for a window manager. It holds windows and tabs as a real one would, and tells what
 //! changes in them.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::{Result, ensure};
 use async_trait::async_trait;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-use crate::model::Tree;
-use crate::wm::{Event, Events, Placed, Rearranged, Wm};
+use crate::model::{Area, Tree};
+use crate::wm::{Event, Events, Manner, Placed, Rearranged, Wm};
 
 /// Clones share one state: a test keeps one and gives the daemon another.
 #[derive(Clone, Default)]
@@ -24,9 +24,17 @@ struct State {
     spawned: Vec<String>,
     /// The commands of the floating windows opened, oldest first.
     popups: Vec<String>,
+    /// Where each floating window is, by address.
+    floating: BTreeMap<String, Area>,
+    /// The addresses of floating windows, from back to front.
+    stack: Vec<String>,
+    /// How often windows were floated or moved so.
+    floated: usize,
     shown: Option<String>,
     /// Each tab laid out and the tree given, oldest first.
     arranged: Vec<(String, Tree)>,
+    /// How many tabs were left.
+    forgotten: usize,
     rearranged: Vec<Rearranged>,
     listeners: Vec<UnboundedSender<Event>>,
 }
@@ -74,6 +82,26 @@ impl FakeWm {
         self.state().popups.clone()
     }
 
+    /// The classes and places of the floating windows, from back to front.
+    pub fn floats(&self) -> Vec<(String, Area)> {
+        let state = self.state();
+        let placed = state.stack.iter().filter_map(|address| {
+            let window = state.windows.iter().find(|w| w.address == *address)?;
+            Some((window.class.clone(), *state.floating.get(address)?))
+        });
+        placed.collect()
+    }
+
+    /// How many tabs were left so far.
+    pub fn forgotten(&self) -> usize {
+        self.state().forgotten
+    }
+
+    /// How often windows were given a place to float in.
+    pub fn floated(&self) -> usize {
+        self.state().floated
+    }
+
     /// How many windows of `class` were opened so far.
     pub fn spawns(&self, class: &str) -> usize {
         self.state().spawned.iter().filter(|c| *c == class).count()
@@ -110,6 +138,7 @@ impl Wm for FakeWm {
     }
 
     async fn forget(&self, _tab: &str) -> Result<()> {
+        self.state().forgotten += 1;
         Ok(())
     }
 
@@ -117,7 +146,7 @@ impl Wm for FakeWm {
         Ok(())
     }
 
-    async fn spawn(&self, _command: &str, class: &str, tab: &str) -> Result<()> {
+    async fn spawn(&self, _command: &str, class: &str, tab: &str, _manner: Manner) -> Result<()> {
         let mut state = self.state();
         state.opened += 1;
         state.spawned.push(class.into());
@@ -131,6 +160,33 @@ impl Wm for FakeWm {
             address,
             class: class.into(),
         });
+        Ok(())
+    }
+
+    async fn float(&self, address: &str, _tab: &str, area: Area) -> Result<()> {
+        let mut state = self.state();
+        state.window(address)?;
+        state.floated += 1;
+        if state.floating.insert(address.into(), area).is_none() {
+            state.stack.push(address.into());
+        }
+        Ok(())
+    }
+
+    async fn tile(&self, address: &str) -> Result<()> {
+        let mut state = self.state();
+        ensure!(
+            state.floating.remove(address).is_some(),
+            "{address} is tiled"
+        );
+        state.stack.retain(|a| a != address);
+        Ok(())
+    }
+
+    async fn stack(&self, _tab: &str, addresses: &[String]) -> Result<()> {
+        let mut state = self.state();
+        state.stack.retain(|a| !addresses.contains(a));
+        state.stack.extend_from_slice(addresses);
         Ok(())
     }
 

@@ -1,5 +1,13 @@
 # Layout
 
+## Floating panes
+
+A pane floated in Rex (`session.float_block`, `session.new_layer`) floats here too, at the same
+place in its tab. Minimizing it closes its window and leaves its program running; restoring it opens
+a new one.
+
+This goes one way: floating, moving or resizing a window here stays here, until Rex moves the pane.
+
 ## Hyprland
 
 The daemon loads a Lua layout into Hyprland (0.57, Lua config) and gives it each tab's split

@@ -78,6 +78,8 @@ mod tests {
                     label: String::new(),
                     blocks: vec![],
                     tree: None,
+                    floats: vec![],
+                    minimized: Default::default(),
                 })
                 .collect(),
             relayed: Default::default(),
