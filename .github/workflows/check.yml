@@ -1,0 +1,63 @@
+# Runs every flake check: the VM tests in a job each, the rest in one.
+name: check
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CHECKS: .#checks.x86_64-linux
+
+jobs:
+  list:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      vms: ${{ steps.vms.outputs.names }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - id: vms
+        run: |
+          names=$(nix eval "$CHECKS" --json --apply \
+            'checks: builtins.filter (name: builtins.match "vm(-.*)?" name != null) (builtins.attrNames checks)')
+          echo "names=$names" >> "$GITHUB_OUTPUT"
+
+  rest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - run: |
+          mapfile -t checks < <(nix eval "$CHECKS" --raw --apply \
+            'checks: builtins.concatStringsSep "\n" (builtins.filter (name: builtins.match "vm(-.*)?" name == null) (builtins.attrNames checks))')
+          nix build --no-link --print-build-logs --keep-going "${checks[@]/#/$CHECKS.}"
+
+  vm:
+    needs: list
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        check: ${{ fromJSON(needs.list.outputs.vms) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - run: nix build --no-link --print-build-logs "$CHECKS.$CHECK"
+        env:
+          CHECK: ${{ matrix.check }}
