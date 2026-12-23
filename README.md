@@ -192,11 +192,23 @@ If nothing opens, run `rextile daemon` in a terminal to see its errors, or
 | `rextile split [left\|right\|up\|down]` | Opens a shell beside the focused pane, right by default |
 | `rextile back` | Returns the focused pane to its tab, if its window was moved elsewhere, and shows the tab |
 | `rextile undo-close` | Brings back the pane `rextile close` closed last, up to 5 minutes later |
+| `rextile run <action> [--host H]` | Runs an action that Rex's config defines with `rex.action`, on the focused pane if there is one |
 | `rextile menu` | Picks a session or tab in rofi, or one of `rextile actions` |
 
 `rextile --help` lists the rest, such as `close`, `ports` and `add-host`.
 
 A session is named by ID, label or `label @ host`; a label several share is refused.
+
+## Custom actions
+
+Actions you define with [`rex.action`](https://www.superlogical.com/rex/docs/customize/actions) in
+Rex's config are in `rextile menu` and the DankMaterialShell launcher. When one
+[asks you something](https://www.superlogical.com/rex/docs/customize/custom-ui), rextile opens a
+floating window: type to answer or filter, Enter to confirm, Tab to tick one of several, Escape to
+cancel. Item icons aren't shown, and `rex.server` finds no other servers.
+
+rextile doesn't run keys bound with `rex.bind`. Bind `rextile run <action>` in your window manager
+instead.
 
 ## Config
 

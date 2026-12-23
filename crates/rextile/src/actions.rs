@@ -36,6 +36,15 @@ pub struct Action {
     pub listed: bool,
 }
 
+/// An action of a server's configuration file.
+#[derive(Clone, Debug)]
+pub struct CustomAction {
+    pub name: String,
+    pub title: String,
+    /// The host that has it; `None` for the configured server.
+    pub host: Option<String>,
+}
+
 /// Whether a session is the listing's focused one.
 #[derive(Clone, Copy, PartialEq)]
 enum Focus {
@@ -63,7 +72,7 @@ pub enum Input {
 }
 
 /// Every action, those on nothing in particular first.
-pub fn of(listing: &Listing, ports: &[ListedPort]) -> Vec<Action> {
+pub fn of(listing: &Listing, ports: &[ListedPort], customs: &[CustomAction]) -> Vec<Action> {
     let mut actions = vec![new_session(None)];
     let reachable = listing.hosts.iter().filter(|h| h.connected);
     actions.extend(reachable.map(|h| new_session(Some(&h.label))));
@@ -73,6 +82,8 @@ pub fn of(listing: &Listing, ports: &[ListedPort]) -> Vec<Action> {
         },
         ..Action::new("add-host", "Add host", "add", args(["add-host", "--"]))
     });
+
+    actions.extend(customs.iter().map(custom));
 
     for session in &listing.sessions {
         let focus = if listing.overview.focused.as_ref() == Some(&session.session_id) {
@@ -218,6 +229,20 @@ fn new_session(host: Option<&str>) -> Action {
         },
         shows: true,
         ..Action::new("new-session", "New session", "add", command)
+    }
+}
+
+fn custom(custom: &CustomAction) -> Action {
+    let host = custom.host.as_ref();
+    let mut command = args(["run"]);
+    command.extend(host.map(|h| format!("--host={h}")));
+    command.extend(args(["--", &custom.name]));
+    Action {
+        label: custom.title.clone(),
+        detail: host.map(|h| format!("on {h}")),
+        // It may ask something, in a window.
+        shows: true,
+        ..Action::new("run", "Run", "bolt", command)
     }
 }
 

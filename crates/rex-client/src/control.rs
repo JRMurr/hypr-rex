@@ -23,6 +23,25 @@ const BLOCK_METHOD: &str = "block.method";
 
 type Reply = oneshot::Sender<Result<Value>>;
 
+/// What a client connects as.
+#[derive(Clone, Copy, Debug)]
+pub enum Role {
+    /// Stands for the user: Rex sends it what its actions ask, and `rex open` where no other
+    /// client owns the block. One per user and machine, or each shows the same question.
+    App,
+    Other,
+}
+
+impl Role {
+    /// The `kind` of a hello.
+    fn kind(self) -> &'static str {
+        match self {
+            Role::App => "app",
+            Role::Other => "other",
+        }
+    }
+}
+
 /// Server events, each `{type, payload}`. Ends when the connection closes.
 pub type Events = mpsc::UnboundedReceiver<Value>;
 
@@ -41,13 +60,18 @@ pub struct Control {
 
 impl Control {
     /// Connect, and also receive the events the connection's attachments start.
-    pub async fn subscribe(server: &Server) -> Result<(Self, Events)> {
+    pub async fn subscribe(server: &Server, role: Role) -> Result<(Self, Events)> {
         let (sender, events) = mpsc::unbounded_channel();
-        let control = Self::open(server, Some(sender)).await?;
+        let control = Self::open(server, role, Some(sender)).await?;
         Ok((control, events))
     }
 
-    async fn open(server: &Server, events: Option<mpsc::UnboundedSender<Value>>) -> Result<Self> {
+    async fn open(
+        server: &Server,
+        role: Role,
+        events: Option<mpsc::UnboundedSender<Value>>,
+    ) -> Result<Self> {
+        let greet = |websocket| greet(websocket, role);
         let mut websocket = server.reach(PATH, PROTOCOL, greet).await?;
 
         let (requests, mut pending_requests) = mpsc::channel::<(String, Value, Reply)>(16);
@@ -139,11 +163,11 @@ impl Control {
 }
 
 /// Say hello and wait for the welcome.
-async fn greet(mut websocket: Socket) -> Result<Socket> {
+async fn greet(mut websocket: Socket, role: Role) -> Result<Socket> {
     let hello = json!({
         "type": "hello",
         "api_revision": API_REVISION,
-        "client": {"kind": "other", "name": CLIENT_NAME},
+        "client": {"kind": role.kind(), "name": CLIENT_NAME},
     });
     websocket.send(Message::text(hello.to_string())).await?;
     let welcome: Value = match websocket

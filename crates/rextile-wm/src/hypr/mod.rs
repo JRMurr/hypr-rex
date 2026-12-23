@@ -155,6 +155,10 @@ impl Wm for Hypr {
         self.dispatch(&exec_silent(command, tab)).await
     }
 
+    async fn popup(&self, command: &str, _class: &str) -> Result<()> {
+        self.dispatch(&exec_floating(command)).await
+    }
+
     async fn show(&self, tab: &str) -> Result<()> {
         match self.showing(tab).await? {
             None => self.dispatch(&toggle_special(tab)).await,
@@ -314,6 +318,13 @@ fn exec_silent(command: &str, workspace: &str) -> String {
     )
 }
 
+fn exec_floating(command: &str) -> String {
+    format!(
+        "hl.dsp.exec_cmd({}, {{ float = true }})",
+        lua_string(command)
+    )
+}
+
 fn toggle_special(name: &str) -> String {
     format!("hl.dsp.workspace.toggle_special({})", lua_string(name))
 }
@@ -439,6 +450,10 @@ mod tests {
         assert_eq!(
             exec_silent("ghostty -e x", "rex-a"),
             r#"hl.dsp.exec_cmd("ghostty -e x", { workspace = "special:rex-a silent" })"#
+        );
+        assert_eq!(
+            exec_floating("ghostty -e x"),
+            r#"hl.dsp.exec_cmd("ghostty -e x", { float = true })"#
         );
         assert_eq!(
             toggle_special("rex-a"),

@@ -1,6 +1,6 @@
 use super::*;
 use crate::changes::{changes, tests::follow};
-use crate::model::{Direction, block_class, class_block};
+use crate::model::{Direction, PROMPT_CLASS, block_class, class_block};
 use crate::testing::{PATIENCE, draw_parts, draw_tree, read_parts, scratch};
 
 const TREE: &str = include_str!("../../../../fixtures/sway-tree.json");
@@ -360,9 +360,40 @@ async fn shows_tabs() {
     })
     .await;
 
+    // A question's window floats over what is on screen, focused, each time it opens.
+    for _ in 0..2 {
+        sway.popup(&foot(PROMPT_CLASS), PROMPT_CLASS).await.unwrap();
+        let prompt = opened(PROMPT_CLASS).await;
+        assert_eq!(prompt.hidden, None);
+        assert_eq!(sway.focused().await.unwrap().as_deref(), Some(PROMPT_CLASS));
+        let tree: serde_json::Value = sway.ask(Kind::GetTree, "").await.unwrap();
+        assert!(floats(&tree, PROMPT_CLASS), "{tree}");
+        sway.close(&prompt.address).await.unwrap();
+        while sway
+            .windows()
+            .await
+            .unwrap()
+            .iter()
+            .any(|w| w.class == PROMPT_CLASS)
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
     for class in [PANE, LATE] {
         sway.close(&opened(class).await.address).await.unwrap();
     }
+}
+
+/// Whether the window of `class` floats, in sway's tree.
+fn floats(node: &serde_json::Value, class: &str) -> bool {
+    if node["app_id"] == class {
+        return node["type"] == "floating_con";
+    }
+    let within = |nodes: &str| node[nodes].as_array().into_iter().flatten();
+    within("nodes")
+        .chain(within("floating_nodes"))
+        .any(|node| floats(node, class))
 }
 
 /// The panes' boxes as `tree` divides the screen, or `None` if one is too small for sway.

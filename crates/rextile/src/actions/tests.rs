@@ -10,7 +10,7 @@ const ATTIC: &str = "attic";
 /// Input as a person might type it.
 const TYPED: &str = "build server";
 /// What puts a tab on screen.
-const SHOWING: [&str; 4] = ["show", "new-tab", "new-session", "move-to"];
+const SHOWING: [&str; 5] = ["show", "new-tab", "new-session", "move-to", "run"];
 const ENDING: [&str; 3] = ["kill", "close-tab", "remove-host"];
 /// What changes a session or its tabs.
 const CHANGING: [&str; 8] = [
@@ -92,7 +92,7 @@ fn every_action_runs_as_a_command_the_cli_takes(tc: hegel::TestCase) {
 
     // Once: building it takes far longer than parsing.
     let mut cli = crate::Cli::command();
-    for action in of(&listing, &ports) {
+    for action in of(&listing, &ports, &[]) {
         let argv = argv(&action);
         let parsed = cli
             .try_get_matches_from_mut(&argv)
@@ -106,7 +106,7 @@ fn every_action_runs_as_a_command_the_cli_takes(tc: hegel::TestCase) {
 #[hegel::test]
 fn every_session_and_tab_can_be_renamed_and_ended(tc: hegel::TestCase) {
     let listing = draw_listing(&tc);
-    let actions = of(&listing, &[]);
+    let actions = of(&listing, &[], &[]);
     let has = |id: &str, target: &str| {
         actions
             .iter()
@@ -128,7 +128,7 @@ fn every_session_and_tab_can_be_renamed_and_ended(tc: hegel::TestCase) {
 #[hegel::test]
 fn only_what_ends_or_forgets_asks_first(tc: hegel::TestCase) {
     let listing = draw_listing(&tc);
-    for action in of(&listing, &[]) {
+    for action in of(&listing, &[], &[]) {
         assert_eq!(
             action.confirm.is_some(),
             ENDING.contains(&action.id.as_str()),
@@ -141,7 +141,7 @@ fn only_what_ends_or_forgets_asks_first(tc: hegel::TestCase) {
 fn only_a_new_session_runs_without_the_input_it_asks_for(tc: hegel::TestCase) {
     let blank = tc.draw(sampled_from(vec!["", " ", "\t "]));
     let listing = draw_listing(&tc);
-    for action in of(&listing, &[]) {
+    for action in of(&listing, &[], &[]) {
         let asks = action.input != Input::None;
         let runs = !asks || action.id == "new-session";
         let argv = action.argv(blank);
@@ -157,7 +157,7 @@ fn an_untouched_rename_never_runs(tc: hegel::TestCase) {
     let tabs = listing.sessions.iter_mut().flat_map(|s| &mut s.windows);
     tabs.for_each(|tab| tab.name = title.into());
 
-    for action in of(&listing, &[]) {
+    for action in of(&listing, &[], &[]) {
         let Input::Text { initial, .. } = &action.input else {
             continue;
         };
@@ -171,7 +171,7 @@ fn an_untouched_rename_never_runs(tc: hegel::TestCase) {
 #[hegel::test]
 fn says_what_puts_a_tab_on_screen(tc: hegel::TestCase) {
     let listing = draw_listing(&tc);
-    for action in of(&listing, &[]) {
+    for action in of(&listing, &[], &[]) {
         let shows = SHOWING.contains(&action.id.as_str());
         assert_eq!(action.shows, shows, "{action:?}");
     }
@@ -183,7 +183,7 @@ fn only_a_name_someone_gave_can_be_cleared() {
         tab("window:1", "Shell", vec![]),
         tab("window:2", "logs", vec![]),
     ];
-    let actions = of(&listing(vec![session("work", None, tabs)]), &[]);
+    let actions = of(&listing(vec![session("work", None, tabs)]), &[], &[]);
 
     let clear: Vec<&Action> = actions.iter().filter(|a| a.id == "clear-name").collect();
     let commands: Vec<&Vec<String>> = clear.iter().map(|a| &a.command).collect();
@@ -199,7 +199,7 @@ fn only_a_name_someone_gave_can_be_cleared() {
 #[hegel::test]
 fn no_two_actions_read_the_same(tc: hegel::TestCase) {
     let listing = draw_listing(&tc);
-    let actions = of(&listing, &[]);
+    let actions = of(&listing, &[], &[]);
     let mut read: Vec<_> = actions
         .iter()
         .map(|a| (&a.label, &a.detail, &a.subject, &a.target))
@@ -220,7 +220,7 @@ fn lists_change_the_focused_session_only(tc: hegel::TestCase) {
         .flat_map(|s| s.windows.iter().map(move |t| (&t.window_id, &s.session_id)))
         .collect();
 
-    for action in of(&listing, &[]) {
+    for action in of(&listing, &[], &[]) {
         let target = action.target.as_ref();
         let on_tab = tabs.iter().find(|(tab, _)| Some(*tab) == target);
         let session = match on_tab {
@@ -236,7 +236,11 @@ fn lists_change_the_focused_session_only(tc: hegel::TestCase) {
 #[test]
 fn a_tab_moves_beside_its_neighbours() {
     let tabs = ["window:1", "window:2", "window:3"].map(|id| tab(id, "Shell", vec![]));
-    let actions = of(&listing(vec![session("work", None, tabs.to_vec())]), &[]);
+    let actions = of(
+        &listing(vec![session("work", None, tabs.to_vec())]),
+        &[],
+        &[],
+    );
     let command = |id: &str, tab: &str| {
         let found = actions
             .iter()
@@ -274,7 +278,7 @@ fn a_tab_moves_to_sessions_on_its_server() {
         ..one("build", Some(ATTIC))
     };
     let sessions = vec![one("work", None), relayed, one("ops", Some(ATTIC))];
-    let actions = of(&listing(sessions), &[]);
+    let actions = of(&listing(sessions), &[], &[]);
 
     let moves: Vec<_> = actions.iter().filter(|a| a.id == "move-to").collect();
     let to = |tab: &str| {
@@ -293,7 +297,7 @@ fn a_tab_moves_to_sessions_on_its_server() {
 fn a_port_opens_here_through_its_block() {
     let work = session("work", Some(ATTIC), vec![tab("window:1", "Shell", vec![])]);
     let port = port(&work, &work.windows[0]);
-    let actions = of(&listing(vec![work]), &[port]);
+    let actions = of(&listing(vec![work]), &[port], &[]);
 
     let open = actions.iter().find(|a| a.id == "open-port").unwrap();
     assert_eq!(open.target.as_deref(), Some("window:1"));
@@ -312,7 +316,7 @@ fn a_rename_starts_from_the_name_shown() {
         vec![tab("window:1", "Window 0a1b2c3d", vec![])],
     );
     let name = work.windows[0].name.clone();
-    let actions = of(&listing(vec![work]), &[]);
+    let actions = of(&listing(vec![work]), &[], &[]);
 
     let rename = actions
         .iter()
@@ -339,7 +343,7 @@ fn a_port_on_two_addresses_opens_once() {
         },
         ..port(&work, &work.windows[0])
     };
-    let actions = of(&listing(vec![work]), &[v4, v6]);
+    let actions = of(&listing(vec![work]), &[v4, v6], &[]);
 
     let opens = actions.iter().filter(|a| a.id == "open-port");
     assert_eq!(opens.count(), 1);
@@ -349,7 +353,7 @@ fn a_port_on_two_addresses_opens_once() {
 fn an_away_host_takes_no_session_and_says_it_is_away() {
     let mut listing = listing(vec![]);
     listing.hosts[0].connected = false;
-    let actions = of(&listing, &[]);
+    let actions = of(&listing, &[], &[]);
 
     let on_attic = actions
         .iter()
@@ -363,7 +367,7 @@ fn an_away_host_takes_no_session_and_says_it_is_away() {
 fn a_host_named_like_an_option_is_still_a_name() {
     let mut listing = listing(vec![]);
     listing.hosts[0].label = "-den".into();
-    for action in of(&listing, &[]) {
+    for action in of(&listing, &[], &[]) {
         let argv = argv(&action);
         let cli = crate::Cli::try_parse_from(&argv);
         assert!(cli.is_ok(), "{argv:?}");
@@ -372,9 +376,32 @@ fn a_host_named_like_an_option_is_still_a_name() {
 
 #[test]
 fn a_forward_stops_by_its_port_here() {
-    let actions = of(&listing(vec![]), &[]);
+    let actions = of(&listing(vec![]), &[], &[]);
 
     let stop = actions.iter().find(|a| a.id == "stop-forward").unwrap();
     assert_eq!(stop.command, ["unforward", "5174"]);
     assert_eq!(stop.subject.as_deref(), Some("localhost:5174 → attic:5173"));
+}
+
+#[test]
+fn a_custom_action_runs_by_name_on_its_server() {
+    let custom = |title: &str, name: &str, host: Option<&str>| CustomAction {
+        name: name.into(),
+        title: title.into(),
+        host: host.map(String::from),
+    };
+    let customs = [
+        custom("Switch branch", "checkout", None),
+        custom("Deploy", "-deploy", Some(ATTIC)),
+    ];
+    let actions = of(&listing(vec![]), &[], &customs);
+
+    let run: Vec<&Action> = actions.iter().filter(|a| a.id == "run").collect();
+    assert_eq!(run[0].label, "Switch branch");
+    assert_eq!(run[0].command, ["run", "--", "checkout"]);
+    assert_eq!(run[1].detail.as_deref(), Some("on attic"));
+    for action in run {
+        let argv = argv(action);
+        assert!(crate::Cli::try_parse_from(&argv).is_ok(), "{argv:?}");
+    }
 }

@@ -34,6 +34,8 @@ pub enum News {
     Ended(String),
     /// Something a block reports, as Rex's event gives it.
     Block(Value),
+    /// Something Rex asks of this client, or no longer does, as its event gives it.
+    Asks(Value),
     /// The configured server's `hosts.list`, new or changed.
     Hosts(Vec<Listed>),
 }
@@ -167,6 +169,9 @@ impl Reader {
                 self.tell(News::Ended(id.into()))
             }
             Event::Block { .. } => self.tell(News::Block(event)),
+            Event::Perform { .. } | Event::Asked { .. } | Event::AskedNoMore(_) => {
+                self.tell(News::Asks(event))
+            }
             Event::ViewChanged { session, revision } => {
                 let held = self.held.get(session).map(|s| s.revision);
                 if held.is_some_and(|held| revision <= held) {
@@ -315,6 +320,7 @@ mod tests {
     use super::*;
     use crate::testing::{Answer, PATIENCE, fake_rex, scratch};
     use rex_client::Server;
+    use rex_client::control::Role;
 
     const OTHER: &str = "session:other";
 
@@ -335,7 +341,7 @@ mod tests {
     ) -> Vec<News> {
         let endpoint = fake_rex(&scratch(name), handler);
         let server = Server::parse(&endpoint);
-        let (control, _events) = Control::subscribe(&server).await.unwrap();
+        let (control, _events) = Control::subscribe(&server, Role::App).await.unwrap();
         let (link, signals) = mpsc::unbounded_channel();
         let events = events.into_iter().map(Signal::Event);
         for signal in std::iter::once(Signal::Up(control)).chain(events) {

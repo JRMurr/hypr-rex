@@ -6,6 +6,7 @@ pub mod cp;
 pub mod data;
 pub mod event;
 pub mod link;
+pub mod prompt;
 mod ssh;
 pub mod transport;
 pub mod wire;

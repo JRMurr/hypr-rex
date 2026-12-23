@@ -99,7 +99,7 @@ fn port(session: &SessionEntry, tab_id: &str, number: u16, block: &str) -> Liste
 /// What the daemon would give: its `ls` as the menu reads it, and its catalog.
 fn served(state: &listing::Listing, ports: &[ListedPort]) -> (Listing, Vec<Action>) {
     let listing = serde_json::from_value(serde_json::to_value(state).unwrap()).unwrap();
-    (listing, actions::of(state, ports))
+    (listing, actions::of(state, ports, &[]))
 }
 
 fn walk_with(

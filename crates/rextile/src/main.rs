@@ -1,10 +1,12 @@
 mod actions;
+mod call;
 mod config;
 mod daemon;
 mod events;
 mod listing;
 mod menu;
 mod pane;
+mod prompt;
 mod status;
 
 use std::path::PathBuf;
@@ -15,7 +17,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
 use config::Config;
-use daemon::ipc::{self, MoveTab, NewHost, NewSession, Open, Rename, Request, Side};
+use daemon::ipc::{self, MoveTab, NewHost, NewSession, Open, Rename, Request, RunAction, Side};
 use listing::ForwardEntry;
 use rex_client::{Server, control::Block};
 use rextile_vt::{input, queries, screen, title, tty};
@@ -119,6 +121,17 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Run an action that Rex's configuration file defines with `rex.action`, on the focused pane
+    /// if there is one.
+    Run {
+        name: String,
+        /// A host from `rex hosts` whose action it is; default the configured server.
+        #[arg(long)]
+        host: Option<String>,
+    },
+    /// Ask a question that an action asked; the daemon opens windows with it.
+    #[command(hide = true)]
+    Prompt { key: String },
     /// List the forwards the daemon keeps.
     Forwards {
         #[arg(long)]
@@ -187,6 +200,8 @@ async fn run(cli: Cli) -> Result<()> {
             url,
             back: None,
         }),
+        Command::Run { name, host } => Request::Run(RunAction { name, host }),
+        Command::Prompt { key } => return prompt::run(key).await,
         Command::Forwards { json } => {
             return print_forwards(ipc::send(&Request::Forwards).await?, json);
         }

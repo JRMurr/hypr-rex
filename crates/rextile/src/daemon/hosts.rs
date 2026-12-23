@@ -11,7 +11,7 @@ use super::reader::{self, News, Told};
 use crate::model::LOCAL;
 use crate::model::Programs;
 use rex_client::Server;
-use rex_client::control::Control;
+use rex_client::control::{Control, Role};
 use rex_client::link::link;
 
 /// What hosts' readers tell, by the key of the host.
@@ -81,7 +81,7 @@ impl Hosts {
 
     /// Follow a host, in place of any earlier one with this key.
     pub fn follow(&mut self, key: String, label: Option<String>, endpoints: Vec<String>) {
-        let signals = link(Server::any(endpoints.iter().map(String::as_str)));
+        let signals = link(Server::any(endpoints.iter().map(String::as_str)), Role::App);
         let reader = tokio::spawn(reader::follow(
             key.clone(),
             self.programs.clone(),

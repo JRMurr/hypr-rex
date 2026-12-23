@@ -79,6 +79,7 @@ another at each change.
   something.
 - `target` matches a row's `target`. An action with no target acts on nothing in particular,
   such as `new-session`.
+- `run` is an action from Rex's config, with its own title as `label`.
 - `icon` is a Material Symbols name.
 - A list of every action, such as a launcher, shows only those with `listed`: what changes a
   session or its tabs, only for the `focused` session. A menu on one row shows all of its own.

@@ -97,6 +97,10 @@ pub trait Wm: Send + Sync {
     /// only if the tab has it.
     async fn spawn(&self, command: &str, class: &str, tab: &str) -> Result<()>;
 
+    /// Run `command` through the shell; its window, of `class`, floats over what is on screen, and
+    /// takes focus.
+    async fn popup(&self, command: &str, class: &str) -> Result<()>;
+
     /// Show a tab on the focused monitor, or focus the one that shows it.
     async fn show(&self, tab: &str) -> Result<()>;
 

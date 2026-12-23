@@ -6,7 +6,10 @@ use std::time::Duration;
 
 use super::plan::Pane;
 use crate::model::Programs;
-use crate::model::block_class;
+use crate::model::{PROMPT_CLASS, block_class};
+
+/// The width of a question's window, in cells.
+const PROMPT_COLUMNS: u16 = 90;
 
 pub struct Launcher {
     /// The terminal command, such as `ghostty`.
@@ -28,6 +31,18 @@ impl Launcher {
             Some(program) => run(program, pane, endpoints),
             None => self.bridge(pane, endpoints),
         }
+    }
+
+    /// The shell command for the window, `height` lines high, that asks the question held under
+    /// `key`.
+    pub(super) fn prompt(&self, key: &str, height: usize) -> String {
+        format!(
+            "{} --class={PROMPT_CLASS} --title=Rex --confirm-close-surface=false \
+             --window-width={PROMPT_COLUMNS} --window-height={height} -e {} prompt {}",
+            self.terminal,
+            quote(&self.exe.to_string_lossy()),
+            quote(key)
+        )
     }
 
     fn bridge(&self, pane: &Pane, endpoints: &[String]) -> String {

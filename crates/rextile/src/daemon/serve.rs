@@ -49,7 +49,7 @@ fn shell(host: Option<&str>) -> Value {
     json!({"block": block})
 }
 
-async fn answer(client: &mut OwnedWriteHalf, result: Result<Value>) -> Result<()> {
+pub(super) async fn answer(client: &mut OwnedWriteHalf, result: Result<Value>) -> Result<()> {
     let reply = match result {
         Ok(value) => Reply::Ok(value),
         Err(err) => Reply::Error(format!("{err:#}")),
@@ -128,16 +128,33 @@ impl Daemon {
                 });
                 return Ok(());
             }
-            // So does asking every pane for its ports.
+            Ok(Request::Prompt(key)) => match self.prompts.take(&key) {
+                Some(asked) => {
+                    tokio::spawn(asked.ask(lines, write));
+                    return Ok(());
+                }
+                None => Err(anyhow!("no question {key}")),
+            },
+            // An action can wait on the user.
+            Ok(Request::Run(run)) => {
+                let running = self.running(run).await;
+                tokio::spawn(async move {
+                    let ran = async { running?.await }.await;
+                    answer(&mut write, ran).await
+                });
+                return Ok(());
+            }
+            // Asking every pane for its ports takes a while too.
             Ok(Request::Ports) => {
                 let ports = self.ports();
                 tokio::spawn(async move { answer(&mut write, Ok(json!(ports.await))).await });
                 return Ok(());
             }
             Ok(Request::Actions) => {
-                let (listing, ports) = (self.listing(), self.ports());
+                let (listing, ports, customs) = (self.listing(), self.ports(), self.customs());
                 tokio::spawn(async move {
-                    let actions = actions::of(&listing, &ports.await);
+                    let (ports, customs) = tokio::join!(ports, customs);
+                    let actions = actions::of(&listing, &ports, &customs);
                     answer(&mut write, Ok(json!(actions))).await
                 });
                 return Ok(());
@@ -172,7 +189,11 @@ impl Daemon {
                 unless_lost(self.rearranged().await)?;
                 Ok(Value::Null)
             }
-            Request::Open(_) | Request::Ports | Request::Actions => {
+            Request::Open(_)
+            | Request::Prompt(_)
+            | Request::Run(_)
+            | Request::Ports
+            | Request::Actions => {
                 unreachable!("serve does these apart")
             }
             Request::Picker => Ok(json!(self.picker)),
@@ -442,7 +463,7 @@ impl Daemon {
     }
 
     /// The focused window's block, and the session holding it.
-    async fn focused_block(&self) -> Result<(String, String)> {
+    pub(super) async fn focused_block(&self) -> Result<(String, String)> {
         let class = self.wm.focused().await?.context("no focused window")?;
         let block = class_block(&class).context("the focused window isn't a Rex pane")?;
         let (session, _) = self

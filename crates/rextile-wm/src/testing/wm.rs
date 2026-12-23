@@ -22,6 +22,8 @@ struct State {
     opened: usize,
     /// The class of each window opened, oldest first.
     spawned: Vec<String>,
+    /// The commands of the floating windows opened, oldest first.
+    popups: Vec<String>,
     shown: Option<String>,
     /// Each tab laid out and the tree given, oldest first.
     arranged: Vec<(String, Tree)>,
@@ -65,6 +67,11 @@ impl FakeWm {
             .iter()
             .map(|(_, tree)| tree.clone())
             .collect()
+    }
+
+    /// The commands floating windows were opened with, oldest first.
+    pub fn popups(&self) -> Vec<String> {
+        self.state().popups.clone()
     }
 
     /// How many windows of `class` were opened so far.
@@ -124,6 +131,11 @@ impl Wm for FakeWm {
             address,
             class: class.into(),
         });
+        Ok(())
+    }
+
+    async fn popup(&self, command: &str, _class: &str) -> Result<()> {
+        self.state().popups.push(command.into());
         Ok(())
     }
 

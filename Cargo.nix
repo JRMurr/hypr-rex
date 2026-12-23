@@ -4248,6 +4248,7 @@ let
               "env"
             ];
           }
+          "crossterm"
           "futures-util"
           "percent-encoding"
           "rex-client"

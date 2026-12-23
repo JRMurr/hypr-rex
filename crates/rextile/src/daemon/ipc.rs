@@ -37,6 +37,11 @@ pub enum Request {
     Rename(Rename),
     /// Open what a program in a pane asked to, with `rex open`.
     Open(Open),
+    /// Ask the user what the action behind this question wants to know: the question, then the
+    /// answer as a line back. The daemon hangs up once it is no longer wanted.
+    Prompt(String),
+    /// Run an action of Rex's configuration file, on the focused pane if there is one.
+    Run(RunAction),
     /// The ports every pane's programs listen on.
     Ports,
     /// What can be done, and to what.
@@ -87,6 +92,14 @@ pub struct Rename {
     pub target: String,
     /// Empty for Rex's own.
     pub label: String,
+}
+
+/// An action of a server's configuration file, by name.
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
+pub struct RunAction {
+    pub name: String,
+    /// The host that has it, by label; `None` for the configured server.
+    pub host: Option<String>,
 }
 
 /// A link or file to open on this machine.
@@ -164,9 +177,7 @@ pub fn listen(path: &Path) -> Result<UnixListener> {
 }
 
 /// Connect to the running daemon and send one request. Dropping the write half hangs up.
-pub(super) async fn open(
-    request: &Request,
-) -> Result<(Lines<BufReader<OwnedReadHalf>>, OwnedWriteHalf)> {
+pub async fn open(request: &Request) -> Result<(Lines<BufReader<OwnedReadHalf>>, OwnedWriteHalf)> {
     let path = socket()?;
     let stream = UnixStream::connect(&path).await.with_context(|| {
         format!(
@@ -195,6 +206,11 @@ pub async fn follow(request: &Request) -> Result<()> {
 /// Send one request to the running daemon.
 pub async fn send(request: &Request) -> Result<Value> {
     let (mut answers, _write) = open(request).await?;
+    answer(&mut answers).await
+}
+
+/// The daemon's reply to a request sent.
+pub async fn answer(answers: &mut Lines<BufReader<OwnedReadHalf>>) -> Result<Value> {
     let answer = answers
         .next_line()
         .await?

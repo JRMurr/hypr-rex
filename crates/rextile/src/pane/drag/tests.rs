@@ -6,6 +6,7 @@ use tokio::time::timeout;
 
 use super::*;
 use crate::testing::{Answer, PATIENCE, fake_rex, scratch};
+use rex_client::control::Role;
 
 const AT: Cell = Cell { x: 5, y: 2 };
 const NOTES: &str = "/srv/new files/notes [1].txt";
@@ -50,7 +51,7 @@ async fn rig(name: &str, place: Place) -> Rig {
         }
     });
     let server = Server::parse(&endpoint);
-    let (control, _events) = Control::subscribe(&server).await.unwrap();
+    let (control, _events) = Control::subscribe(&server, Role::Other).await.unwrap();
     let (mut drags, outcomes) = Drags::new(server);
     drags.look(&control, &block()).await.unwrap();
     assert_eq!(drags.place, Some(Place::Here));

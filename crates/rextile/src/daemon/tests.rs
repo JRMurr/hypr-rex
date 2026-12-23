@@ -1,4 +1,4 @@
-use super::ipc::{MoveTab, NewSession, Rename, open};
+use super::ipc::{MoveTab, NewSession, Rename, RunAction, open};
 use super::ipc::{Request, send};
 use super::rig::{BLOCK, Rig, SESSION, TAB, one_session};
 use crate::model::Programs;
@@ -7,9 +7,10 @@ use crate::testing::{Answer, PATIENCE, eventually, fake_rex, scratch, view};
 use crate::wm::{Event, Rearranged, Wm};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::io::AsyncWriteExt;
 use tokio::time::timeout;
 
 /// How soon a command must be answered, whatever else is slow.
@@ -411,4 +412,192 @@ async fn a_program_that_quit_runs_again_when_its_tab_is_shown() {
     rig.wm.show(&tab).await.unwrap();
     eventually("the program again", || rig.wm.classes(&tab) == both).await;
     assert_eq!(rig.wm.spawns(&page), 2);
+}
+
+/// The arguments of each `client.reply`.
+type Replies = Arc<Mutex<Vec<Value>>>;
+
+/// A Rex whose action asks a question once the daemon follows it. Notes each reply.
+fn asking(
+    prompt: Value,
+    then: Vec<Value>,
+) -> (
+    impl Fn(&str, &Value) -> Answer + Send + Sync + 'static,
+    Replies,
+) {
+    let replies = Replies::default();
+    let noted = replies.clone();
+    let asks = json!({"type": "client_prompt_requested", "payload": {
+        "call_id": "1", "action": "checkout", "prompt": prompt, "timeout_ms": 300_000,
+    }});
+    let handler = move |method: &str, payload: &Value| match method {
+        "client.reply" => {
+            noted.lock().unwrap().push(payload.clone());
+            Answer::Ok(json!({}))
+        }
+        // The last thing the daemon reads of a host.
+        "hosts.list" => {
+            let events = std::iter::once(asks.clone()).chain(then.clone());
+            Answer::Then(json!({"hosts": []}), events.collect())
+        }
+        _ => one_session(method, payload),
+    };
+    (handler, replies)
+}
+
+fn branch() -> Value {
+    json!({"kind": "input", "title": "Branch", "value": "main"})
+}
+
+/// The question the window opened last was opened for.
+async fn asked(rig: &Rig) -> String {
+    eventually("a prompt window", || !rig.wm.popups().is_empty()).await;
+    let command = rig.wm.popups().pop().unwrap();
+    command.rsplit('\'').nth(1).unwrap().to_string()
+}
+
+#[tokio::test]
+async fn an_action_s_question_is_answered_from_its_window() {
+    let (handler, replies) = asking(branch(), vec![]);
+    let rig = Rig::start("prompt-answer", handler).await;
+
+    let (mut lines, mut window) = open(&Request::Prompt(asked(&rig).await)).await.unwrap();
+    let question = lines.next_line().await.unwrap().unwrap();
+    assert!(
+        question.contains("checkout") && question.contains("main"),
+        "{question}"
+    );
+    window.write_all(b"{\"text\":\"dev\"}\n").await.unwrap();
+
+    eventually("the reply", || !replies.lock().unwrap().is_empty()).await;
+    let expected = json!({"call_id": "1", "result": {"text": "dev"}});
+    assert_eq!(*replies.lock().unwrap(), [expected]);
+}
+
+#[tokio::test]
+async fn closing_a_question_s_window_cancels_it() {
+    let (handler, replies) = asking(branch(), vec![]);
+    let rig = Rig::start("prompt-cancel", handler).await;
+
+    let (mut lines, window) = open(&Request::Prompt(asked(&rig).await)).await.unwrap();
+    lines.next_line().await.unwrap().unwrap();
+    drop((lines, window));
+
+    eventually("the reply", || !replies.lock().unwrap().is_empty()).await;
+    let expected = json!({"call_id": "1", "result": {"cancelled": true}});
+    assert_eq!(*replies.lock().unwrap(), [expected]);
+}
+
+/// Such as when it's answered on another device.
+#[tokio::test]
+async fn a_question_that_ends_elsewhere_closes_its_window_unanswered() {
+    let (ask, replies) = asking(branch(), vec![]);
+    let rig = Rig::start("prompt-ended", move |method, payload| match method {
+        "session.set_label" => {
+            let ended = json!({"type": "client_prompt_ended", "payload": {
+                "call_id": "1", "reason": "answered",
+            }});
+            Answer::Then(json!({}), vec![ended])
+        }
+        _ => ask(method, payload),
+    })
+    .await;
+
+    let (mut lines, _window) = open(&Request::Prompt(asked(&rig).await)).await.unwrap();
+    lines.next_line().await.unwrap().unwrap();
+    let rename = Rename {
+        target: SESSION.into(),
+        label: "ends the question".into(),
+    };
+    send(&Request::Rename(rename)).await.unwrap();
+
+    let closed = timeout(PATIENCE, lines.next_line()).await;
+    assert_eq!(closed.expect("the window to be let go").unwrap(), None);
+    assert!(replies.lock().unwrap().is_empty());
+}
+
+/// From a later Rex: another client may know how.
+#[tokio::test]
+async fn a_question_of_an_unknown_kind_is_turned_down() {
+    let (handler, replies) = asking(json!({"kind": "colour", "title": "Paint"}), vec![]);
+    let rig = Rig::start("prompt-unknown", handler).await;
+
+    eventually("the reply", || !replies.lock().unwrap().is_empty()).await;
+    assert_eq!(replies.lock().unwrap()[0]["error"]["code"], "not_supported");
+    assert!(rig.wm.popups().is_empty());
+}
+
+/// Rex asks the daemon where no pane owns the block: its tab was never shown.
+#[tokio::test]
+async fn the_daemon_answers_what_it_cant_do() {
+    let event = json!({"type": "client_perform_requested", "payload": {
+        "call_id": "2", "action": "client.window.zoom", "block_id": BLOCK,
+    }});
+    let (handler, replies) = asking(branch(), vec![event]);
+    let _rig = Rig::start("perform-unknown", handler).await;
+
+    eventually("the reply", || !replies.lock().unwrap().is_empty()).await;
+    let reply = replies.lock().unwrap()[0].clone();
+    assert_eq!(
+        (&reply["call_id"], &reply["error"]["code"]),
+        (&json!("2"), &json!("refused"))
+    );
+}
+
+/// Its question can stay open for minutes.
+#[tokio::test]
+async fn a_running_action_holds_up_no_other_command() {
+    let rig = Rig::start("run-action", |method, payload| match method {
+        "client.keymap" => Answer::Ok(json!({"bindings": [], "actions": [
+            {"name": "checkout", "kind": "lua", "title": "Switch branch"},
+        ]})),
+        "client.action" if payload["action"] == "checkout" => Answer::Silence,
+        "client.action" => Answer::Refuse("not_found"),
+        _ => one_session(method, payload),
+    })
+    .await;
+    rig.until(|listing| listing.contains(SESSION)).await;
+
+    let actions = send(&Request::Actions).await.unwrap().to_string();
+    assert!(actions.contains("Switch branch"), "{actions}");
+
+    let run = |name: &str| {
+        Request::Run(RunAction {
+            name: name.into(),
+            host: None,
+        })
+    };
+    let _running = open(&run("checkout")).await.unwrap();
+    let listed = timeout(PROMPTLY, send(&Request::Ls)).await;
+    assert!(listed.expect("a prompt answer").is_ok());
+
+    let missing = send(&run("chekout")).await.unwrap_err().to_string();
+    assert!(missing.contains("not_found"), "{missing}");
+}
+
+/// A list of hosts that names the configured server has the daemon connect to it twice.
+#[tokio::test]
+async fn the_configured_server_asks_once() {
+    let itself = scratch("twin-prompt").join("rex.sock");
+    let itself = format!("unix://{}", itself.display());
+    let rig = Rig::start("twin-prompt", move |method, payload| match method {
+        "server.status" => Answer::Ok(json!({"host_id": "eb5e47f5"})),
+        "hosts.list" => Answer::Ok(json!({"hosts": [
+            {"id": "host:desk", "label": "desk", "endpoints": [itself]},
+        ]})),
+        "session.attach_all" => {
+            let asks = json!({"type": "client_prompt_requested", "payload": {
+                "call_id": "1", "action": "checkout", "prompt": branch(),
+            }});
+            Answer::Then(json!({"sessions": [{"session_id": SESSION}]}), vec![asks])
+        }
+        _ => one_session(method, payload),
+    })
+    .await;
+
+    rig.until(|listing| listing.contains(r#"{"connected":true,"label":"desk"}"#))
+        .await;
+    // The second would have come right after the host did.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(rig.wm.popups().len(), 1);
 }

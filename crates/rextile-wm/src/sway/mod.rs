@@ -253,9 +253,13 @@ impl Wm for Sway {
     }
 
     async fn spawn(&self, command: &str, class: &str, tab: &str) -> Result<()> {
-        let class = class.replace('.', r"\.");
-        let assign = format!(r#"assign [app_id="^{class}$"] workspace {tab}"#);
+        let assign = format!("assign {} workspace {tab}", of_class(class));
         self.run(&format!("{assign}; {}", exec(command))).await
+    }
+
+    async fn popup(&self, command: &str, class: &str) -> Result<()> {
+        let float = format!("for_window {} floating enable", of_class(class));
+        self.run(&format!("{float}; {}", exec(command))).await
     }
 
     async fn show(&self, tab: &str) -> Result<()> {
@@ -538,6 +542,11 @@ fn exec(command: &str) -> String {
         }
     }
     format!("exec eval \"$(printf '{encoded}')\"")
+}
+
+/// Sway's criteria for windows of a class.
+fn of_class(class: &str) -> String {
+    format!(r#"[app_id="^{}$"]"#, class.replace('.', r"\."))
 }
 
 /// Switch to a workspace, also if it is the current one: sway can be set to go back then.

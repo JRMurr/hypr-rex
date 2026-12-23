@@ -1,5 +1,5 @@
-# NixOS VM test: `rex open` in panes of this machine and of another, and the menu's forwards and
-# hosts. Run with
+# NixOS VM test: `rex open` in panes of this machine and of another, the menu's forwards and hosts,
+# and the questions Rex's actions ask. Run with
 # `nix build .#checks.x86_64-linux.vm-open -L`.
 {
   pkgs,
@@ -9,6 +9,30 @@
 let
   base = import ./base.nix { inherit pkgs rex module; };
   inherit (base) atticSocket;
+  # Actions that ask, each failing unless the answer is the one the test gives.
+  actions = pkgs.writeText "init.lua" ''
+    rex.action {
+      name = "branch", title = "New branch",
+      run = function(ctx)
+        local name, reason = rex.ui.input { title = "Branch name", value = "fix/", confirm = "Create" }
+        if name ~= "fix/login" then error("got " .. tostring(name) .. ", " .. tostring(reason)) end
+        if not ctx.block_id then error("no focused pane") end
+      end,
+    }
+    rex.action {
+      name = "stage", title = "Stage files",
+      run = function()
+        return rex.ui.pick {
+          title = "Files to stage", placeholder = "Filter files", confirm = "Stage", multiple = true,
+          items = {
+            { id = "a", title = "src/main.rs", subtitle = "crates/rextile", detail = "M", selected = true },
+            { id = "b", title = "README.md", detail = "M" },
+            { id = "c", title = "docs/ipc.md", detail = "??" },
+          },
+        }
+      end,
+    }
+  '';
 in
 pkgs.testers.runNixOSTest {
   name = "rextile-vm-open";
@@ -49,10 +73,10 @@ pkgs.testers.runNixOSTest {
     def type_in(server, block, command):
         server(f"send -b {block} --submit {shlex.quote(command)}")
 
-    def rex_open(server, socket, block, target):
+    def rex_open(server, socket, block, target, reach="rex -S {}"):
         """`rex open` in a pane: its exit code and what it said, and what opened here."""
         machine.succeed("rm -f /tmp/opened /tmp/said /tmp/code")
-        command = f"rex -S {socket} open {shlex.quote(target)} > /tmp/said 2>&1; echo $? > /tmp/code"
+        command = f"{reach.format(socket)} open {shlex.quote(target)} > /tmp/said 2>&1; echo $? > /tmp/code"
         type_in(server, block, command)
         machine.wait_until_succeeds("test -s /tmp/code", timeout=30 * SLOW)
         code, said = machine.succeed("cat /tmp/code").strip(), machine.succeed("cat /tmp/said")
@@ -81,6 +105,73 @@ pkgs.testers.runNixOSTest {
         block = show("downstairs")
         for target in ["https://example.com/a?b='c'&d=$(id)", "http://localhost:3000/"]:
             assert rex_open(rex, "${base.rexSocket}", block, target) == ("0", "", target), target
+
+    with subtest("a link in a tab never shown opens here"):
+        rex("new unseen")
+        wait_for(lambda: listed("unseen") is not None, "the unseen session", 30)
+        unseen = listed("unseen")["windows"][0]["blocks"][0]["block_id"]
+        target = "https://example.com/unseen"
+        # As in a pane of the default server: with -S, Rex can't tell which pane asks.
+        reach = "REX_SERVER={} rex"
+        assert rex_open(rex, "${base.rexSocket}", unseen, target, reach) == ("0", "", target)
+
+    def start(name, command):
+        """Runs a command as the user meanwhile; its output and exit code go to files."""
+        script = f"{command} > /tmp/{name}.out 2>&1; echo $? > /tmp/{name}.code"
+        machine.succeed(f"as-user sh -c {shlex.quote(f'({script}) > /dev/null 2>&1 &')}")
+
+    def ended(name):
+        machine.wait_until_succeeds(f"test -s /tmp/{name}.code", timeout=30 * SLOW)
+        return machine.succeed(f"cat /tmp/{name}.code").strip(), machine.succeed(f"cat /tmp/{name}.out")
+
+    def prompts():
+        clients = json.loads(machine.succeed("as-user hyprctl clients -j"))
+        return [c for c in clients if c["class"] == "dev.rextile.prompt"]
+
+    def asked(name):
+        """Waits for a question's window, floating and focused."""
+        def focused():
+            active = json.loads(machine.succeed("as-user hyprctl activewindow -j"))
+            return active.get("class") == "dev.rextile.prompt" and active["floating"]
+
+        wait_for(focused, "the prompt", 30)
+        time.sleep(2 * SLOW)  # Ghostty takes keys once it has drawn.
+        machine.screenshot(name)
+
+    with subtest("an action asks for text in a floating window, from the menu"):
+        machine.succeed("cp ${actions} /tmp/rex/init.lua")
+        rex("api call server.config_reload '{}'")
+        machine.succeed("as-user sh -c 'echo \"New branch\" > /tmp/picks'")
+        start("branch", "rextile menu")
+        asked("prompt-input")
+        machine.send_chars("login\n")
+        assert ended("branch") == ("0", ""), ended("branch")
+        assert "New branch" in machine.succeed("cat /tmp/menu-entries")
+        # A failure would have been shown in the picker.
+        assert "got " not in machine.succeed("cat /tmp/menu-entries")
+        wait_for(lambda: not prompts(), "the prompt to close")
+
+    STAGE = "rex -S ${base.rexSocket} do stage --json"
+
+    with subtest("several items are ticked with the keyboard"):
+        start("stage", STAGE)
+        asked("prompt-pick")
+        machine.send_chars("ipc")
+        machine.send_key("tab")
+        machine.send_key("ret")
+        code, said = ended("stage")
+        assert code == "0" and json.loads(said) == ["a", "c"], said
+
+    with subtest("escape and closing the window both cancel"):
+        for name, leave in [
+            ("escape", lambda: machine.send_key("esc")),
+            ("closed", lambda: dispatch("hl.dsp.window.close()")),
+        ]:
+            start(name, "rextile run branch")
+            asked(name)
+            leave()
+            code, said = ended(name)
+            assert code == "1" and "got nil, cancelled" in said, (code, said)
 
     machine.succeed("as-user systemd-run --user --unit=attic attic-isolated")
     machine.wait_until_succeeds("test -S ${base.runtimeDir}/attic.sock", timeout=30 * SLOW)

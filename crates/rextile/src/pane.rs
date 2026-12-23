@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail};
 use rex_client::{
     Server,
     apc::{Piece, Splitter},
-    control::{Block, Control, Lost, Refusal, unless_lost},
+    control::{Block, Control, Lost, Refusal, Role, unless_lost},
     data::{Next, Resume, Stream},
     event::Event as RexEvent,
     link::{Signal, Signals, link},
@@ -27,7 +27,8 @@ use tokio::{
 
 use self::drag::{Drags, Outcome};
 use crate::{
-    daemon::ipc::{self, Open, Request},
+    call::Call,
+    daemon::ipc::{self, Request},
     input::Utf8Chunks,
     model::{Labels, View, block_class},
     queries, screen, title, tty,
@@ -38,8 +39,6 @@ use crate::{
 const RESET: &[u8] = b"\x1bc";
 const STDIN_BUFFER: usize = 4096;
 const TITLE_CHANGED: &str = "title_changed";
-/// What `rex open` asks of a client.
-const OPEN_URL: &str = "client.url.open";
 
 /// A damaged snapshot can claim to be longer than any real one; scrollback takes 10 MB by default.
 const LONGEST_SNAPSHOT: usize = 64 << 20;
@@ -83,7 +82,7 @@ impl std::fmt::Display for Unreadable {
 /// Show `block` here until it closes or the pane is told to stop.
 pub async fn run(server: Server, block: Block) -> Result<End> {
     let _raw = tty::RawMode::enable()?;
-    let signals = link(server.clone());
+    let signals = link(server.clone(), Role::Other);
     let (control, typed_to) = watch::channel(None);
     let (moved, typed_in) = watch::channel(block.clone());
     let (drags, outcomes) = Drags::new(server.clone());
@@ -246,8 +245,16 @@ impl Pane {
         let Ok(control) = self.rex() else {
             return;
         };
-        if let Some(call) = Call::of(event) {
-            tokio::spawn(call.answer(control, self.block.id.clone()));
+        if let Some(call) = Call::of(&RexEvent::of(event)) {
+            let block = self.block.id.clone();
+            tokio::spawn(async move {
+                let opened = async {
+                    let open = call.open(Some(&block))?;
+                    ipc::send(&Request::Open(open)).await.map(drop)
+                };
+                let opened = opened.await;
+                call.reply(&control, opened).await;
+            });
             return;
         }
         match change(event, &self.block) {
@@ -687,53 +694,6 @@ fn refusal(err: &anyhow::Error) -> bool {
     err.downcast_ref::<Refusal>().is_some()
 }
 
-/// Something a program asks the client that owns its block to do, such as `rex open`.
-#[derive(Debug, PartialEq)]
-struct Call {
-    id: String,
-    action: String,
-    args: Value,
-}
-
-impl Call {
-    fn of(event: &Value) -> Option<Self> {
-        let RexEvent::Perform {
-            call_id,
-            action,
-            args,
-        } = RexEvent::of(event)
-        else {
-            return None;
-        };
-        Some(Call {
-            id: call_id.into(),
-            action: action.into(),
-            args: args.clone(),
-        })
-    }
-
-    /// Do it, and tell Rex how it went: the program waits for that.
-    async fn answer(self, control: Control, block: String) {
-        let reply = match self.perform(block).await {
-            Ok(()) => json!({"call_id": self.id, "result": null}),
-            Err(err) => json!({
-                "call_id": self.id,
-                "error": {"code": "refused", "message": format!("{err:#}")},
-            }),
-        };
-        // Without a connection, nobody waits for it anymore.
-        let _ = control.call::<Value>("client.reply", reply).await;
-    }
-
-    async fn perform(&self, block: String) -> Result<()> {
-        anyhow::ensure!(self.action == OPEN_URL, "rextile has no {}", self.action);
-        let url = self.args["url"].as_str().context("no url")?.to_string();
-        let back = serde_json::from_value(self.args["forward"].clone())?;
-        ipc::send(&Request::Open(Open { block, url, back })).await?;
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -779,7 +739,9 @@ mod tests {
                 .push_str(payload["args"]["data"].as_str().unwrap());
             Answer::Ok(json!({}))
         });
-        let (control, _events) = Control::subscribe(&Server::parse(&endpoint)).await.unwrap();
+        let (control, _events) = Control::subscribe(&Server::parse(&endpoint), Role::Other)
+            .await
+            .unwrap();
 
         let (mut keyboard, stdin) = tokio::io::duplex(64);
         let (_control, typed_to) = watch::channel(Some(control));
@@ -829,20 +791,5 @@ mod tests {
         );
         assert_eq!(change(&event, &block()), Some(Change::Labels));
         assert_eq!(change(&json!({"type": "server_shutdown"}), &block()), None);
-    }
-
-    #[test]
-    fn a_program_can_ask_the_pane_to_open_a_link() {
-        let args = json!({"url": "https://example.com"});
-        let event = json!({"type": "client_perform_requested", "payload": {
-            "call_id": "7", "action": "client.url.open", "args": args, "origin": "cli",
-        }});
-        let expected = Call {
-            id: "7".into(),
-            action: OPEN_URL.into(),
-            args,
-        };
-        assert_eq!(Call::of(&event), Some(expected));
-        assert_eq!(Call::of(&json!({"type": "server_shutdown"})), None);
     }
 }

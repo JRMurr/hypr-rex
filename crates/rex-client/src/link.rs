@@ -5,7 +5,10 @@ use std::time::Duration;
 use serde_json::Value;
 use tokio::{sync::mpsc, time::sleep};
 
-use super::{Server, control::Control};
+use super::{
+    Server,
+    control::{Control, Role},
+};
 
 const FIRST_RETRY: Duration = Duration::from_millis(100);
 const LONGEST_RETRY: Duration = Duration::from_secs(5);
@@ -26,13 +29,13 @@ pub enum Signal {
 pub type Signals = mpsc::UnboundedReceiver<Signal>;
 
 /// Keep a control connection to `server` until the signals are dropped.
-pub fn link(server: Server) -> Signals {
+pub fn link(server: Server, role: Role) -> Signals {
     let (sender, signals) = mpsc::unbounded_channel();
     tokio::spawn(async move {
         let mut delay = FIRST_RETRY;
         let mut said = String::new();
         loop {
-            let (control, mut events) = match Control::subscribe(&server).await {
+            let (control, mut events) = match Control::subscribe(&server, role).await {
                 Ok(connected) => connected,
                 Err(err) => {
                     let reason = format!("{err:#}");
@@ -160,7 +163,7 @@ mod tests {
     async fn connects_once_rex_is_up_and_again_after_it_drops() {
         let path = socket("reconnect");
         // Nothing listens yet: the link keeps trying.
-        let mut signals = link(server(&path));
+        let mut signals = link(server(&path), Role::Other);
         sleep(FIRST_RETRY * 3).await;
         while let Ok(signal) = signals.try_recv() {
             assert!(matches!(signal, Signal::Unreachable(_)));
@@ -186,7 +189,7 @@ mod tests {
         let listener = UnixListener::bind(&path).unwrap();
 
         let server = Server::any([dead.to_str().unwrap(), path.to_str().unwrap()]);
-        let mut signals = link(server);
+        let mut signals = link(server, Role::Other);
         let ((), up) = tokio::join!(serve_once(&listener, "hello"), next_change(&mut signals));
         assert!(matches!(up, Signal::Up(_)));
     }
@@ -218,7 +221,7 @@ mod tests {
         let listener = UnixListener::bind(&path).unwrap();
 
         let server = Server::any([dead.to_str().unwrap(), path.to_str().unwrap()]);
-        let mut signals = link(server);
+        let mut signals = link(server, Role::Other);
         let ((), up) = tokio::join!(
             async {
                 timeout(PATIENCE, serve_once(&listener, "hello"))
@@ -265,7 +268,7 @@ mod tests {
                 }
             });
 
-            let mut signals = link(Server::parse(&bare));
+            let mut signals = link(Server::parse(&bare), Role::Other);
             let up = next_change(&mut signals).await;
             assert!(matches!(up, Signal::Up(_)), "{bare}");
         }
@@ -274,7 +277,7 @@ mod tests {
     #[tokio::test]
     async fn says_why_rex_is_unreachable_once_per_reason() {
         let path = socket("unreachable");
-        let mut signals = link(server(&path));
+        let mut signals = link(server(&path), Role::Other);
         match next(&mut signals).await {
             Signal::Unreachable(reason) => assert!(reason.contains("rex.sock"), "{reason}"),
             _ => panic!("expected the reason"),

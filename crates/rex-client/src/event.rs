@@ -24,7 +24,17 @@ pub enum Event<'a> {
         call_id: &'a str,
         action: &'a str,
         args: &'a Value,
+        /// The program's block, if it named one.
+        block: Option<&'a str>,
     },
+    /// An action asks the user something: a [`crate::prompt::Prompt`], or one of a later Rex.
+    Asked {
+        call_id: &'a str,
+        action: &'a str,
+        prompt: &'a Value,
+    },
+    /// A question asked needs no answer anymore, by its call.
+    AskedNoMore(&'a str),
     Other,
 }
 
@@ -57,7 +67,14 @@ impl<'a> Event<'a> {
                 call_id: payload["call_id"].as_str()?,
                 action: payload["action"].as_str()?,
                 args: &payload["args"],
+                block: payload["block_id"].as_str(),
             },
+            "client_prompt_requested" => Event::Asked {
+                call_id: payload["call_id"].as_str()?,
+                action: payload["action"].as_str().unwrap_or_default(),
+                prompt: &payload["prompt"],
+            },
+            "client_prompt_ended" => Event::AskedNoMore(payload["call_id"].as_str()?),
             _ => return None,
         };
         Some(read)
@@ -156,17 +173,20 @@ mod tests {
     fn a_perform_request_names_its_call() {
         let event = json!({"type": "client_perform_requested", "payload": {
             "call_id": "call:1", "action": "client.url.open", "args": {"url": "https://example.com"},
+            "block_id": "block:1",
         }});
         let Event::Perform {
             call_id,
             action,
             args,
+            block,
         } = Event::of(&event)
         else {
             panic!("not a perform request");
         };
         assert_eq!((call_id, action), ("call:1", "client.url.open"));
         assert_eq!(args["url"], "https://example.com");
+        assert_eq!(block, Some("block:1"));
     }
 
     #[test]

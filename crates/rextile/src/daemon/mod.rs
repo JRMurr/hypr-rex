@@ -2,6 +2,7 @@
 //! them out, and serves the CLI.
 
 mod arrange;
+mod customs;
 mod forwards;
 mod hosts;
 pub mod ipc;
@@ -10,6 +11,7 @@ mod last;
 mod launch;
 mod open;
 mod plan;
+mod prompts;
 mod reader;
 #[cfg(test)]
 pub mod rig;
@@ -26,7 +28,9 @@ use serde_json::Value;
 use tokio::net::UnixListener;
 use tokio::sync::{broadcast, watch};
 
-use crate::model::{LOCAL, Session, Tree, block_class, class_block, workspace};
+use crate::call::Call;
+use crate::model::{LOCAL, PROMPT_CLASS, Session, Tree, block_class, class_block, workspace};
+use crate::prompt::Question;
 use crate::status::{Report, Reports, Sight};
 use crate::wm::{self, Event, Placed, Wm};
 use forwards::Forwards;
@@ -34,6 +38,7 @@ use hosts::{Hosts, Listed};
 use last::Last;
 pub use launch::Launcher;
 use plan::{Action, Known, Pane, World, adopted, plan};
+use prompts::{Prompts, Reply};
 use reader::{News, Read, Up};
 use rex_client::control::{Control, Lost, unless_lost};
 use rex_client::event::Event as RexEvent;
@@ -65,6 +70,7 @@ struct Daemon {
     /// Blocks whose program ran since their tab was last shown. A program that quit, or whose
     /// window can't be told for its block's, isn't run again until then.
     ran: BTreeSet<String>,
+    prompts: Prompts,
     /// Tabs on screen now, by workspace.
     shown: BTreeSet<String>,
     /// The state as a JSON line, for the clients that follow it.
@@ -129,6 +135,7 @@ async fn run_in(
         opened: BTreeSet::new(),
         spawning: BTreeMap::new(),
         ran: BTreeSet::new(),
+        prompts: Prompts::default(),
         shown: BTreeSet::new(),
         state: watch::Sender::default(),
         told: None,
@@ -162,6 +169,7 @@ async fn run_in(
             // Published below.
             _ = daemon.forwards.changed() => {}
             _ = tick.tick() => {
+                daemon.decline_late();
                 if daemon.expire() {
                     logged(daemon.sync().await);
                 }
@@ -220,6 +228,7 @@ impl Daemon {
                 if let Some(followed) = self.hosts.hosts.get_mut(host) {
                     followed.control = None;
                 }
+                self.prompts.forget(host);
                 return Ok(());
             }
             News::Unreachable(reason) => {
@@ -232,6 +241,10 @@ impl Daemon {
                 }
                 return Ok(());
             }
+            News::Asks(event) => {
+                self.asks(host, &event).await;
+                return Ok(());
+            }
             News::Session(_) | News::Ended(_) if self.hosts.is_local(host) => return Ok(()),
             News::Session(read) => self.hold(read),
             News::Ended(id) => {
@@ -240,6 +253,71 @@ impl Daemon {
             News::Hosts(listed) => self.follow(&listed),
         }
         self.sync().await
+    }
+
+    /// Take in what a host asks of this client.
+    async fn asks(&mut self, host: &str, event: &Value) {
+        let Ok(control) = self.rex(host).cloned() else {
+            return;
+        };
+        let event = RexEvent::of(event);
+        if let Some(call) = Call::of(&event) {
+            let opening = call.open(None).and_then(|open| self.opening(open));
+            tokio::spawn(async move {
+                let done = async { opening?.run().await }.await;
+                call.reply(&control, done).await;
+            });
+            return;
+        }
+
+        match event {
+            RexEvent::AskedNoMore(call_id) => self.prompts.end(host, call_id),
+            // The configured server asks on its own connection too.
+            RexEvent::Asked { .. } if self.hosts.is_local(host) => {}
+            RexEvent::Asked {
+                call_id,
+                action,
+                prompt,
+            } => {
+                let reply = Reply {
+                    control,
+                    call_id: call_id.into(),
+                };
+                self.ask(host, action, prompt, reply).await;
+            }
+            _ => {}
+        }
+    }
+
+    /// Open a window that asks an action's question.
+    async fn ask(&mut self, host: &str, action: &str, prompt: &Value, reply: Reply) {
+        let prompt = match serde_json::from_value(prompt.clone()) {
+            Ok(prompt) => prompt,
+            Err(err) => {
+                tokio::spawn(reply.decline(format!("unknown kind of prompt: {err}")));
+                return;
+            }
+        };
+        let question = Question {
+            action: action.into(),
+            prompt,
+        };
+        let height = question.height();
+        let key = self.prompts.hold(host, question, reply);
+        let command = self.launcher.prompt(&key, height);
+        // Declined once it is late.
+        if let Err(err) = self.wm.popup(&command, PROMPT_CLASS).await {
+            eprintln!("rextile: opening a prompt: {err:#}");
+        }
+    }
+
+    /// Decline the questions whose window didn't open.
+    fn decline_late(&mut self) {
+        let timeout = self.launcher.spawn_timeout;
+        for reply in self.prompts.untaken(timeout) {
+            let why = format!("its window didn't open in {}s", timeout.as_secs());
+            tokio::spawn(reply.decline(why));
+        }
     }
 
     /// A host is back, or here for the first time: hold what it has now. Sessions that ended

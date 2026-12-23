@@ -28,4 +28,6 @@ taken; the forward lasts until the daemon stops), forwards a sign-in's return po
 program stops listening on it, and copies a file to a new folder in `/tmp` before opening the
 copy. Other hosts can open only `http`, `https` and `mailto` links.
 
-`rex open` fails in a tab you haven't shown in rextile yet, unless the Rex app is connected.
+In a tab you haven't shown yet, the daemon answers. It can't if you run `rex -S … open`, since Rex
+then doesn't say which pane asked, or if the Rex app is connected too, since Rex can't choose
+between them.

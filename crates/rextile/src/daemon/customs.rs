@@ -1,0 +1,89 @@
+//! The actions that servers' configuration files define, with `rex.action`.
+
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use futures_util::future::join_all;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::time::timeout;
+
+use super::Daemon;
+use super::ipc::RunAction;
+use crate::actions::CustomAction;
+use crate::model::LOCAL;
+use rex_client::control::Control;
+
+/// How long a host may take to list its actions.
+const PATIENCE: Duration = Duration::from_secs(2);
+
+impl Daemon {
+    /// Asks every host for its actions, apart from the daemon. One that doesn't answer in time is
+    /// left out.
+    pub(super) fn customs(&self) -> impl Future<Output = Vec<CustomAction>> + 'static {
+        let hosts = self.hosts.hosts.iter();
+        let own = hosts.filter(|(key, _)| !self.hosts.is_local(key));
+        let asked = own.filter_map(|(key, host)| {
+            let label = (key != LOCAL).then(|| self.name(key));
+            Some(timeout(PATIENCE, listed(host.control.clone()?, label)))
+        });
+        let asked: Vec<_> = asked.collect();
+        async {
+            join_all(asked)
+                .await
+                .into_iter()
+                .flatten()
+                .flatten()
+                .collect()
+        }
+    }
+
+    /// Runs an action on the focused pane, if its server has that, apart from the daemon.
+    pub(super) async fn running(
+        &self,
+        RunAction { name, host }: RunAction,
+    ) -> Result<impl Future<Output = Result<Value>> + 'static> {
+        let host = match &host {
+            None => LOCAL,
+            Some(label) => {
+                let found = self.hosts.find(label);
+                found.with_context(|| format!("no host {label}"))?
+            }
+        };
+        let away = || format!("{} is away", self.name(host));
+        let control = self.rex(host).with_context(away)?.clone();
+
+        let mut args = json!({"action": name});
+        // Without one, it runs on nothing in particular.
+        let focused = self.focused_block().await.ok();
+        if let Some((session, block)) = focused.filter(|(s, _)| self.host_of(s) == host) {
+            args["session_id"] = json!(session);
+            args["block_id"] = json!(block);
+        }
+        Ok(async move { control.call("client.action", args).await })
+    }
+}
+
+async fn listed(control: Control, host: Option<String>) -> Vec<CustomAction> {
+    #[derive(Deserialize)]
+    struct Keymap {
+        actions: Option<Vec<Listed>>,
+    }
+    #[derive(Deserialize)]
+    struct Listed {
+        name: String,
+        title: String,
+    }
+
+    let configured = json!({"server_actions": "configured"});
+    let Ok(keymap) = control.call::<Keymap>("client.keymap", configured).await else {
+        return Vec::new();
+    };
+    let listed = keymap.actions.unwrap_or_default().into_iter();
+    let customs = listed.map(|action| CustomAction {
+        name: action.name,
+        title: action.title,
+        host: host.clone(),
+    });
+    customs.collect()
+}
