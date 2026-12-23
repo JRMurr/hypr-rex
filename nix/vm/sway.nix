@@ -32,6 +32,18 @@ let
       ];
     }
   );
+
+  # An action that asks, and fails unless a pane is focused and the answer is the test's.
+  asks = pkgs.writeText "init.lua" ''
+    rex.action {
+      name = "branch", title = "New branch",
+      run = function(ctx)
+        local name = rex.ui.input { title = "Branch name", value = "fix/" }
+        if name ~= "fix/login" then error("got " .. tostring(name)) end
+        if not ctx.block_id then error("no focused pane") end
+      end,
+    }
+  '';
 in
 pkgs.testers.runNixOSTest {
   name = "rextile-vm-sway";
@@ -300,12 +312,75 @@ pkgs.testers.runNixOSTest {
         wait_for(lambda: node_of(floated)["type"] == "con", "the block to tile")
         laid_out("floats")
 
+        was = rex_tree("floats")
+        sway(f'[app_id="{block_class(floated)}"] focus')
+        machine.send_key("f7")
+        wait_for(lambda: floats_at(floated, [0.2, 0.2, 0.6, 0.6]), "the key to float it")
+        rextile("minimize")
+        wait_for(lambda: node_of(floated) is None, "it to minimize")
+        rextile("restore")
+        wait_for(lambda: floats_at(floated, [0.2, 0.2, 0.6, 0.6]), "it to be restored", 60)
+        wait_for(lambda: panes()[block_class(floated)][1], "it to take focus")
+        machine.send_key("f7")
+        wait_for(lambda: node_of(floated)["type"] == "con", "the key to tile it")
+        assert rex_tree("floats") == was, rex_tree("floats")
+        laid_out("floats")
+
         # The tab is kept when all of it floats.
         for block in (stays, floated):
             rex_call("session.float_block", ids | {"block_id": block, "bounds": [0.0, 0.0, 0.5, 0.5]})
             wait_for(lambda: floats_at(block, [0.0, 0.0, 0.5, 0.5]), "a last block to float")
         assert on_screen() == floats, visible()
         rextile("kill floats")
+        wait_panes(before)
+        rextile("show work")
+
+    with subtest("a question stays in front of the floating panes"):
+        PROMPT = "dev.rextile.prompt"
+        machine.succeed("cp ${asks} /tmp/rex/init.lua")
+        rex("api call server.config_reload '{}'")
+        new("quiz")
+        before = len(panes())
+        rextile("show quiz")
+        wait_panes(before + 1)
+        ids = {"session_id": session_id("quiz")}
+
+        def order():
+            """The floating windows' app IDs in the tab, from back to front."""
+            home = tab("quiz")["workspace"]
+
+            def find(node):
+                if node["type"] == "workspace" and node["name"] == home:
+                    return node
+                return next((found for child in node["nodes"] if (found := find(child))), None)
+
+            return [node["app_id"] for node in find(asked("get_tree"))["floating_nodes"]]
+
+        def floating(bounds):
+            layer = rex_call("session.new_layer", ids | {"bounds": bounds, "layout": shell})
+            app = block_class(layer["block_ids"][0])
+            wait_for(lambda: app in order(), "the floating pane", 60)
+            return layer["layer_id"], app
+
+        low_layer, low = floating([0.1, 0.1, 0.8, 0.8])
+        _, high = floating([0.2, 0.2, 0.6, 0.6])
+        sway(f'[app_id="{high}"] focus')
+        machine.succeed("as-user sh -c '(rextile run branch > /tmp/asked.out 2>&1; echo $? > /tmp/asked.code) > /dev/null 2>&1 &'")
+        wait_for(lambda: windows().get(PROMPT, (None, False))[1], "the question, focused", 30)
+        assert order() == [low, high, PROMPT], order()
+
+        rex_call("session.raise_layer", ids | {"layer_id": low_layer})
+        wait_for(lambda: order() == [high, low, PROMPT], "the question to stay in front")
+        assert windows()[PROMPT][1], windows()
+        machine.fail("as-user rextile float")
+
+        time.sleep(2 * SLOW)  # Ghostty takes keys once it has drawn.
+        machine.screenshot("prompt-over-floats")
+        machine.send_chars("login\n")
+        machine.wait_until_succeeds("test -s /tmp/asked.code", timeout=30 * SLOW)
+        assert machine.succeed("cat /tmp/asked.code").strip() == "0", machine.succeed("cat /tmp/asked.out")
+        wait_for(lambda: PROMPT not in windows(), "the question to close")
+        rextile("kill quiz")
         wait_panes(before)
         rextile("show work")
 

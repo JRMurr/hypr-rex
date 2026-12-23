@@ -9,6 +9,7 @@ mod wire;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
@@ -28,6 +29,9 @@ const SOCKET_PREFIX: &str = "sway-ipc.";
 /// What the daemon follows.
 const EVENTS: [&str; 3] = ["window", "workspace", "binding"];
 
+/// The waits before each look at a floating window's size: a program can take a while to draw.
+const SIZE_CHECKS_MS: [u64; 5] = [50, 100, 200, 400, 800];
+
 /// The running sway.
 #[derive(Clone, Debug)]
 pub struct Sway {
@@ -37,6 +41,10 @@ pub struct Sway {
     /// Each tab as sway had it once arranged. Sizes differ from those asked where sway refused
     /// them, which isn't the user's doing.
     settled: Arc<Mutex<BTreeMap<String, Settled>>>,
+    /// The classes whose windows sway was told to float. It forgets no rule, but a later one wins.
+    floating: Arc<Mutex<BTreeSet<String>>>,
+    /// Where each floating window was last asked to be, by its container.
+    areas: Arc<Mutex<BTreeMap<i64, Area>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -156,6 +164,8 @@ impl Sway {
             socket,
             replaced: Arc::default(),
             settled: Arc::default(),
+            floating: Arc::default(),
+            areas: Arc::default(),
         }
     }
 
@@ -231,6 +241,44 @@ impl Sway {
         self.settled.lock().expect("no panic holds it")
     }
 
+    fn areas(&self) -> MutexGuard<'_, BTreeMap<i64, Area>> {
+        self.areas.lock().expect("no panic holds it")
+    }
+
+    /// See that a window that floats anew gets its size. Sway takes on the size of a floating
+    /// window's next frame, which may be one from before.
+    async fn hold_size(&self, window: i64, tab: &str, area: Area) -> Result<()> {
+        for wait in SIZE_CHECKS_MS {
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            let screen = self.tree().await?;
+            // Another place was asked for since, or none.
+            if self.areas().get(&window) != Some(&area) {
+                return Ok(());
+            }
+            let workspace = screen.workspace(tab).with_context(|| gone(tab))?;
+            let mut floating = workspace.floating_nodes.iter();
+            let Some(node) = floating.find(|node| node.id == window) else {
+                return Ok(());
+            };
+            if let Some(grow) = layout::grow(node, &workspace.rect, area) {
+                self.run(&grow).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The rule that opens the next window of `class` as asked, if sway needs one.
+    fn rule(&self, class: &str, manner: Manner) -> Option<String> {
+        let mut floats = self.floating.lock().expect("no panic holds it");
+        match manner {
+            Manner::Floating => {
+                floats.insert(class.into());
+                Some(floating(class, "enable"))
+            }
+            Manner::Tiled => floats.remove(class).then(|| floating(class, "disable")),
+        }
+    }
+
     async fn size(&self, held: &Held<'_>, tree: &Tree) -> Result<()> {
         let commands = layout::resize(held, tree);
         if commands.is_empty() {
@@ -254,22 +302,35 @@ impl Wm for Sway {
         self.run(&exec(command)).await
     }
 
-    /// One to float is tiled until it gets its place: a rule for its class would outlast this
-    /// window, and float a later one too.
-    async fn spawn(&self, command: &str, class: &str, tab: &str, _: Manner) -> Result<()> {
-        let assign = format!("assign {} workspace {tab}", of_class(class));
-        self.run(&format!("{assign}; {}", exec(command))).await
+    /// One to float does so from the start: tiled first, Ghostty would take its own default size
+    /// once it floats.
+    async fn spawn(&self, command: &str, class: &str, tab: &str, manner: Manner) -> Result<()> {
+        let mut commands = vec![format!("assign {} workspace {tab}", of_class(class))];
+        commands.extend(self.rule(class, manner));
+        commands.push(exec(command));
+        self.run(&commands.join("; ")).await
     }
 
     async fn float(&self, address: &str, tab: &str, area: Area) -> Result<()> {
         let screen = self.tree().await?;
         let workspace = screen.workspace(tab).with_context(|| gone(tab))?;
         let window = address.parse().context("a window's address")?;
+        self.areas().insert(window, area);
         self.run(&layout::float(window, tab, &workspace.rect, area))
-            .await
+            .await?;
+
+        let sway = self.clone();
+        let tab = tab.to_string();
+        tokio::spawn(async move {
+            // It may have closed, or sway quit.
+            let _ = sway.hold_size(window, &tab, area).await;
+        });
+        Ok(())
     }
 
     async fn tile(&self, address: &str) -> Result<()> {
+        self.areas()
+            .remove(&address.parse().context("a window's address")?);
         self.run(&format!("[con_id={address}] floating disable"))
             .await
     }
@@ -289,7 +350,7 @@ impl Wm for Sway {
     }
 
     async fn popup(&self, command: &str, class: &str) -> Result<()> {
-        let float = format!("for_window {} floating enable", of_class(class));
+        let float = floating(class, "enable");
         self.run(&format!("{float}; {}", exec(command))).await
     }
 
@@ -573,6 +634,11 @@ fn exec(command: &str) -> String {
         }
     }
     format!("exec eval \"$(printf '{encoded}')\"")
+}
+
+/// The rule that makes windows of a class float, or not.
+fn floating(class: &str, action: &str) -> String {
+    format!("for_window {} floating {action}", of_class(class))
 }
 
 fn gone(tab: &str) -> String {

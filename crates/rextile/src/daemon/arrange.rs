@@ -19,7 +19,7 @@ pub(super) fn direction_name(direction: Direction) -> &'static str {
 }
 
 /// The Rex method that makes a change, and its arguments.
-fn request(intent: &Intent, session: &str) -> (&'static str, Value) {
+pub(super) fn request(intent: &Intent, session: &str) -> (&'static str, Value) {
     match intent {
         Intent::Swap { block, other } => (
             "session.swap_blocks",

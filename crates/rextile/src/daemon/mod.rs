@@ -493,7 +493,7 @@ impl Daemon {
         );
         // Its program is to run again once it is back.
         for window in sessions.iter().flat_map(|s| &s.windows) {
-            self.ran.retain(|block| !window.minimized.contains(block));
+            self.ran.retain(|block| !window.is_minimized(block));
         }
         let spawning: BTreeSet<String> = self.spawning.keys().chain(&self.ran).cloned().collect();
         let known = if self.hosts.hosts.values().all(|h| h.loaded) {

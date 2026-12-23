@@ -131,7 +131,7 @@ mod tests {
     use hegel::generators as gs;
 
     use super::*;
-    use crate::model::{Window, block_class};
+    use crate::model::{Float, Window, block_class};
 
     const SESSION: &str = "session:00000000-0000-0000-0000-00000000000a";
     const TAB_1: &str = "window:00000000-0000-0000-0000-000000000001";
@@ -150,7 +150,7 @@ mod tests {
                 blocks: blocks.iter().map(|&n| block(n)).collect(),
                 tree: None,
                 floats: vec![],
-                minimized: BTreeSet::new(),
+                minimized: vec![],
             })
             .collect();
         Session {
@@ -231,7 +231,13 @@ mod tests {
     #[test]
     fn a_minimized_block_loses_its_window_and_gets_none() {
         let mut session = session(&[(TAB_1, &[1, 2])]);
-        session.windows[0].minimized = BTreeSet::from([block(1), block(2)]);
+        session.windows[0].minimized = [1, 2]
+            .map(|n| Float {
+                block: block(n),
+                area: [0.0, 0.0, 1.0, 1.0].into(),
+                layer: String::new(),
+            })
+            .into();
         let actions = run(
             &[session],
             &[pane_window("0x1", 1, TAB_1)],

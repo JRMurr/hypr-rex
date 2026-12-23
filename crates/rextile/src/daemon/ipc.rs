@@ -64,6 +64,12 @@ pub enum Request {
     Close,
     /// Bring back the block closed last.
     UndoClose,
+    /// Float the focused window's block, or tile it if it floats.
+    Float,
+    /// Minimize the floating layer that holds the focused window's block.
+    Minimize,
+    /// Bring back the layer minimized last in the focused tab, else in the last shown one.
+    Restore,
     /// A pane's window has another size, which its window manager doesn't tell.
     Resized,
 }

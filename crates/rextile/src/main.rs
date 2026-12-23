@@ -105,6 +105,12 @@ enum Command {
     Close,
     /// Bring back the pane that `close` closed last.
     UndoClose,
+    /// Float the focused pane over its tab, or put it back in the layout if it floats.
+    Float,
+    /// Hide the focused floating pane. Its program runs on until `restore` brings it back.
+    Minimize,
+    /// Bring back the pane minimized last in the focused tab, or in the one shown last.
+    Restore,
     /// List the ports panes' programs listen on.
     Ports {
         #[arg(long)]
@@ -194,6 +200,9 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Back => Request::Back,
         Command::Close => Request::Close,
         Command::UndoClose => Request::UndoClose,
+        Command::Float => Request::Float,
+        Command::Minimize => Request::Minimize,
+        Command::Restore => Request::Restore,
         Command::Ports { json } => return print_ports(ipc::send(&Request::Ports).await?, json),
         Command::Open { block, url } => Request::Open(Open {
             block,

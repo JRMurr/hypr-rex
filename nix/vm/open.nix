@@ -173,6 +173,69 @@ pkgs.testers.runNixOSTest {
             code, said = ended(name)
             assert code == "1" and "got nil, cancelled" in said, (code, said)
 
+    with subtest("a question asked from a floating pane stays in front of the floating panes"):
+        PROMPT = "dev.rextile.prompt"
+        rex("new floats")
+        base = show("floats")
+        ids = {"session_id": session_id("floats")}
+        shell = {"block": {"flavor": "com.superlogical.terminal.shell"}}
+
+        def layer(bounds):
+            """A floating pane, once it is shown: its layer and its block."""
+            new = rex_call("session.new_layer", ids | {"bounds": bounds, "layout": shell})
+            [block] = new["block_ids"]
+            wait_for(lambda: block_class(block) in order(), "the floating pane", 60)
+            return new["layer_id"], block
+
+        def order():
+            """The floating windows' classes, from back to front."""
+            clients = json.loads(machine.succeed("as-user hyprctl clients -j"))
+            return [c["class"] for c in clients if c["floating"]]
+
+        def active():
+            return json.loads(machine.succeed("as-user hyprctl activewindow -j")).get("class")
+
+        def focus(block):
+            dispatch(f'hl.dsp.focus({{ window = "class:{block_class(block)}" }})')
+            wait_for(lambda: active() == block_class(block), "the focus")
+
+        low_layer, low = layer([0.1, 0.1, 0.8, 0.8])
+        _, high = layer([0.2, 0.2, 0.6, 0.6])
+        focus(high)
+        # Fails unless a pane is focused, and here it floats.
+        start("float", "rextile run branch")
+        asked("prompt-over-floats")
+        assert order() == [block_class(low), block_class(high), PROMPT], order()
+
+        rex_call("session.raise_layer", ids | {"layer_id": low_layer})
+        wait_for(lambda: order() == [block_class(high), block_class(low), PROMPT], "the question to stay in front")
+        assert active() == PROMPT, active()
+
+        # Keys for floating panes leave the question be.
+        machine.fail("as-user rextile float")
+        machine.fail("as-user rextile minimize")
+        assert order() == [block_class(high), block_class(low), PROMPT], order()
+
+        machine.send_chars("login\n")
+        assert ended("float") == ("0", ""), ended("float")
+        wait_for(lambda: not prompts(), "the question to close")
+
+    with subtest("a question outlives the floating pane it was asked from"):
+        focus(high)
+        start("minimized", "rextile run branch")
+        asked("prompt-minimized")
+        [high_layer] = [
+            l["layer_id"]
+            for l in rex_call("session.view", ids)["windows"][0]["layers"]
+            if l["blocks"][0]["block_id"] == high
+        ]
+        rex_call("session.set_layer_state", ids | {"layer_id": high_layer, "state": "minimized"})
+        wait_for(lambda: block_class(high) not in order(), "the pane to minimize")
+        wait_for(lambda: active() == PROMPT, "the question to keep the focus")
+        machine.send_chars("login\n")
+        assert ended("minimized") == ("0", ""), ended("minimized")
+        rextile("kill floats")
+
     machine.succeed("as-user systemd-run --user --unit=attic attic-isolated")
     machine.wait_until_succeeds("test -S ${base.runtimeDir}/attic.sock", timeout=30 * SLOW)
     put = json.dumps({"host": {"label": "attic", "endpoints": ["${atticSocket}"]}})

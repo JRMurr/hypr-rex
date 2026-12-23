@@ -185,6 +185,9 @@ impl Daemon {
             Request::Back => self.back().await,
             Request::Close => self.close().await,
             Request::UndoClose => self.undo_close().await,
+            Request::Float => self.toggle_float().await,
+            Request::Minimize => self.minimize().await,
+            Request::Restore => self.restore().await,
             Request::Resized => {
                 unless_lost(self.rearranged().await)?;
                 Ok(Value::Null)
@@ -244,7 +247,7 @@ impl Daemon {
     }
 
     /// Change a session on Rex, and take in the outcome.
-    async fn change<T: DeserializeOwned>(
+    pub(super) async fn change<T: DeserializeOwned>(
         &mut self,
         session: &str,
         method: &str,
@@ -264,7 +267,12 @@ impl Daemon {
     }
 
     /// Take in changed sessions, and show a tab of one before its windows open.
-    async fn reveal(&mut self, host: &str, changed: &[&str], tab: String) -> Result<Value> {
+    pub(super) async fn reveal(
+        &mut self,
+        host: &str,
+        changed: &[&str],
+        tab: String,
+    ) -> Result<Value> {
         for session in changed {
             self.refresh(host, session).await?;
         }

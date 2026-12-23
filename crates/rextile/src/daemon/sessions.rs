@@ -79,7 +79,7 @@ mod tests {
                     blocks: vec![],
                     tree: None,
                     floats: vec![],
-                    minimized: Default::default(),
+                    minimized: vec![],
                 })
                 .collect(),
             relayed: Default::default(),

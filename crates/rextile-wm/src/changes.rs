@@ -192,6 +192,44 @@ pub mod tests {
         assert_eq!(follow(rex.clone(), &changes(&rex, &rex, &now)), now);
     }
 
+    /// A block taken out goes back where it was, if it was beside one block; beside several, it
+    /// goes next to one, in the same order.
+    #[hegel::test]
+    fn a_block_taken_out_goes_home(tc: hegel::TestCase) {
+        use hegel::generators::sampled_from;
+
+        fn sibling<'a>(tree: &'a Tree, block: &str) -> Option<&'a Tree> {
+            let Tree::Split(split) = tree else {
+                return None;
+            };
+            let is = |side: &Tree| *side == Tree::Leaf(block.into());
+            match (is(&split.before), is(&split.after)) {
+                (true, _) => Some(&split.after),
+                (_, true) => Some(&split.before),
+                _ => sibling(&split.before, block).or_else(|| sibling(&split.after, block)),
+            }
+        }
+
+        let names = blocks(
+            tc.draw(
+                hegel::generators::integers::<usize>()
+                    .min_value(2)
+                    .max_value(7),
+            ),
+        );
+        let tree = draw_tree(&tc, &names);
+        let block = tc.draw(sampled_from(names));
+        let home = tree.home(&block).expect("a neighbour");
+        let rest = tree.only(&|leaf| leaf != block).expect("the others");
+
+        let back = apply(rest, &home);
+        assert_eq!(back.leaves(), tree.leaves());
+        if let Some(Tree::Leaf(_)) = sibling(&tree, &block) {
+            assert_eq!(back, tree);
+        }
+        assert_eq!(Tree::Leaf(block.clone()).home(&block), None);
+    }
+
     /// Windows that only trade places are swapped: nothing else moves.
     #[hegel::test]
     fn trading_places_is_a_swap(tc: hegel::TestCase) {

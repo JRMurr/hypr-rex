@@ -238,6 +238,25 @@ pub fn float(window: i64, tab: &str, rect: &Rect, area: Area) -> String {
     format!("{resize}; {}", put(window, tab, x, y))
 }
 
+/// The command that gives a floating window its size in a workspace at `rect`, its top left corner
+/// staying; `None` if it has it.
+pub fn grow(window: &Node, rect: &Rect, area: Area) -> Option<String> {
+    let is = Size::of(window);
+    let missing = [
+        ("right", area.width * rect.width - is.width),
+        ("down", area.height * rect.height - is.height),
+    ];
+    let steps: Vec<String> = missing
+        .into_iter()
+        .filter(|(_, by)| by.abs() > ROUNDING)
+        .map(|(side, by)| {
+            let verb = if by > 0.0 { "grow" } else { "shrink" };
+            format!("resize {verb} {side} {} px", by.abs().round())
+        })
+        .collect();
+    (!steps.is_empty()).then(|| format!("[con_id={}] {}", window.id, steps.join(", ")))
+}
+
 /// The commands that move a floating window of a tab. Sway takes one it moves to the workspace on
 /// screen there: it goes back, in front of the others.
 fn put(window: i64, tab: &str, x: f64, y: f64) -> String {

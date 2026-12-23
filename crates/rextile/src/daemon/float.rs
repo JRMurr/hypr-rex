@@ -2,8 +2,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use anyhow::{Context, Result};
+use serde_json::{Value, json};
+
 use super::Daemon;
-use crate::model::{Area, class_block, workspace};
+use super::arrange::request;
+use crate::model::{
+    Area, Direction, Half, Intent, PROMPT_CLASS, Session, Window, class_block, workspace,
+};
+
+/// Where a block floats at first, in shares of its tab: x, y, width and height.
+const CENTER: [f64; 4] = [0.2, 0.2, 0.6, 0.6];
 
 /// The windows floated, as Rex last had them. One is placed again only once Rex moves it: the
 /// user may have put it elsewhere since.
@@ -13,6 +22,30 @@ pub(super) struct Floated {
     placed: BTreeMap<String, (String, Area)>,
     /// The addresses of each tab's floating windows, from back to front.
     stacked: BTreeMap<String, Vec<String>>,
+    /// How to tile each block floated from here, as it was.
+    homes: BTreeMap<String, Intent>,
+    /// The layers minimized from here, the newest last.
+    minimized: Vec<String>,
+}
+
+impl Floated {
+    /// How to tile a tab's floating block: where it was, while its neighbour is there, else
+    /// beside the last tiled one.
+    fn home(&self, tab: &Window, block: &str) -> Result<Intent> {
+        let tree = tab.tree.as_ref();
+        let tree = tree.context("no tiled pane to put it beside")?;
+        let there = |home: &&Intent| matches!(home, Intent::Move { anchor, .. } if tree.leaves().contains(&anchor.as_str()));
+        if let Some(home) = self.homes.get(block).filter(there) {
+            return Ok(home.clone());
+        }
+        Ok(Intent::Move {
+            block: block.into(),
+            anchor: tree.last().into(),
+            direction: Direction::Horizontal,
+            half: Half::After,
+            ratio: None,
+        })
+    }
 }
 
 impl Daemon {
@@ -20,6 +53,9 @@ impl Daemon {
     pub(super) async fn float(&mut self) {
         let addresses: BTreeSet<&String> = self.windows.iter().map(|w| &w.address).collect();
         self.floated.placed.retain(|a, _| addresses.contains(a));
+
+        let held: BTreeSet<&String> = self.sessions.values().flat_map(Session::blocks).collect();
+        self.floated.homes.retain(|block, _| held.contains(block));
 
         self.tile().await;
         let floats = self.floats();
@@ -31,6 +67,77 @@ impl Daemon {
             let order = floats.into_iter().map(|(address, _)| address).collect();
             self.stack(tab, order).await;
         }
+    }
+
+    /// Float the focused window's block, or tile it if it floats.
+    pub(super) async fn toggle_float(&mut self) -> Result<Value> {
+        let (session, block) = self.focused_block().await?;
+        let (_, tab) = self.sessions.holding(&block).context("its tab is gone")?;
+        if tab.floats.iter().any(|float| float.block == block) {
+            let back = self.floated.home(tab, &block)?;
+            let (method, args) = request(&back, &session);
+            let moved = self.change(&session, method, args).await?;
+            self.floated.homes.remove(&block);
+            return Ok(moved);
+        }
+
+        let home = tab.tree.as_ref().and_then(|tree| tree.home(&block));
+        let args = json!({"session_id": session, "block_id": block, "bounds": CENTER});
+        let floated = self.change(&session, "session.float_block", args).await?;
+        self.floated.homes.extend(home.map(|home| (block, home)));
+        Ok(floated)
+    }
+
+    /// Minimize the floating layer that holds the focused window's block.
+    pub(super) async fn minimize(&mut self) -> Result<Value> {
+        let (session, block) = self.focused_block().await?;
+        let (_, tab) = self.sessions.holding(&block).context("its tab is gone")?;
+        let float = tab.floats.iter().find(|float| float.block == block);
+        let layer = float
+            .context("Rex minimizes floating panes only")?
+            .layer
+            .clone();
+
+        let args = json!({"session_id": session, "layer_id": layer, "state": "minimized"});
+        let done = self
+            .change(&session, "session.set_layer_state", args)
+            .await?;
+        self.floated.minimized.retain(|l| *l != layer);
+        self.floated.minimized.push(layer);
+        Ok(done)
+    }
+
+    /// Bring back the layer minimized last in the focused tab, else in the last shown one. Those
+    /// minimized elsewhere come after, from front to back.
+    pub(super) async fn restore(&mut self) -> Result<Value> {
+        let focused = self.focused_block().await.ok();
+        let focused = focused.and_then(|(_, block)| self.sessions.holding(&block));
+        let (session, tab) = match focused {
+            Some(focused) => focused,
+            None => {
+                let last = self.sessions.last_shown(self.last.get())?;
+                self.sessions.at(&last).context("the tab is gone")?
+            }
+        };
+
+        let hidden = || tab.minimized.iter().rev().map(|float| &float.layer);
+        let mut newest = self.floated.minimized.iter().rev();
+        let layer = newest
+            .find(|layer| hidden().any(|l| l == *layer))
+            .or_else(|| hidden().next())
+            .context("no pane is minimized in this tab")?
+            .clone();
+        let (host, session) = (session.host.clone(), session.id.clone());
+        let home = workspace(&session, &tab.id);
+
+        let args = json!({
+            "session_id": session, "layer_id": layer, "state": "normal", "focus": true,
+        });
+        self.rex(&host)?
+            .call::<Value>("session.set_layer_state", args)
+            .await?;
+        self.floated.minimized.retain(|l| *l != layer);
+        self.reveal(&host, &[&session], home).await
     }
 
     async fn tile(&mut self) {
@@ -98,7 +205,14 @@ impl Daemon {
         if self.floated.stacked.get(&tab) == Some(&order) {
             return;
         }
-        match self.wm.stack(&tab, &order).await {
+        // A question stays in front.
+        let asking = self
+            .windows
+            .iter()
+            .filter(|w| w.class == PROMPT_CLASS && w.hidden.as_ref() == Some(&tab))
+            .map(|w| w.address.clone());
+        let front: Vec<String> = order.iter().cloned().chain(asking).collect();
+        match self.wm.stack(&tab, &front).await {
             Ok(()) => drop(self.floated.stacked.insert(tab, order)),
             Err(err) => eprintln!("rextile: {err:#}"),
         }

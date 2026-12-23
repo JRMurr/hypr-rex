@@ -478,6 +478,24 @@ pkgs.testers.runNixOSTest {
           wait_for(lambda: client(floated)["floating"] is False, "the block to tile")
           wait_for(lambda: client(floated)["at"][1] > client(stays)["at"][1], "it to be below")
 
+          key = 'rex.either(rex.float(), hl.dsp.exec_cmd("touch /tmp/not-rex"))()'
+          was = rex_layout("floats")["split"]
+          focus(floated)
+          hyprctl(f"eval '{key}'")
+          wait_for(lambda: floats_at(floated, [0.2, 0.2, 0.6, 0.6]), "the key to float it")
+          focus(floated)
+          rextile("minimize")
+          wait_for(lambda: client(floated) is None, "it to minimize")
+          rextile("restore")
+          wait_for(lambda: floats_at(floated, [0.2, 0.2, 0.6, 0.6]), "it to be restored", 60)
+          wait_for(lambda: json.loads(machine.succeed("as-user hyprctl activewindow -j")).get("class") == block_class(floated), "it to take focus")
+          hyprctl(f"eval '{key}'")
+          wait_for(lambda: client(floated)["floating"] is False, "the key to tile it")
+          back = rex_layout("floats")["split"]
+          assert [back[k] for k in ("direction", "ratio")] == [was[k] for k in ("direction", "ratio")], back
+          assert rex_leaves({"split": back}) == rex_leaves({"split": was}), back
+          machine.fail("test -e /tmp/not-rex")
+
           # The tab is kept when all of it floats.
           for block in (stays, floated):
               rex_call("session.float_block", ids | {"block_id": block, "bounds": [0.0, 0.0, 0.5, 0.5]})

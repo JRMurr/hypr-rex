@@ -31,6 +31,8 @@ struct State {
     /// How often windows were floated or moved so.
     floated: usize,
     shown: Option<String>,
+    /// The class of the focused window.
+    focused: Option<String>,
     /// Each tab laid out and the tree given, oldest first.
     arranged: Vec<(String, Tree)>,
     /// How many tabs were left.
@@ -92,6 +94,14 @@ impl FakeWm {
         placed.collect()
     }
 
+    /// The class of the window in front of the other floating ones.
+    pub fn front(&self) -> Option<String> {
+        let state = self.state();
+        let address = state.stack.last()?;
+        let window = state.windows.iter().find(|w| w.address == *address)?;
+        Some(window.class.clone())
+    }
+
     /// How many tabs were left so far.
     pub fn forgotten(&self) -> usize {
         self.state().forgotten
@@ -100,6 +110,11 @@ impl FakeWm {
     /// How often windows were given a place to float in.
     pub fn floated(&self) -> usize {
         self.state().floated
+    }
+
+    /// The user focuses a window, or none.
+    pub fn focus(&self, class: Option<&str>) {
+        self.state().focused = class.map(str::to_string);
     }
 
     /// How many windows of `class` were opened so far.
@@ -190,8 +205,22 @@ impl Wm for FakeWm {
         Ok(())
     }
 
-    async fn popup(&self, command: &str, _class: &str) -> Result<()> {
-        self.state().popups.push(command.into());
+    async fn popup(&self, command: &str, class: &str) -> Result<()> {
+        let mut state = self.state();
+        state.popups.push(command.into());
+        state.opened += 1;
+        let address = state.opened.to_string();
+        let hidden = state.shown.clone();
+        state.stack.push(address.clone());
+        state.windows.push(Placed {
+            address: address.clone(),
+            class: class.into(),
+            hidden,
+        });
+        state.tell(Event::WindowOpened {
+            address,
+            class: class.into(),
+        });
         Ok(())
     }
 
@@ -236,7 +265,7 @@ impl Wm for FakeWm {
     }
 
     async fn focused(&self) -> Result<Option<String>> {
-        Ok(None)
+        Ok(self.state().focused.clone())
     }
 
     async fn shown_tabs(&self) -> Result<BTreeSet<String>> {

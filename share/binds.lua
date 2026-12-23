@@ -44,6 +44,21 @@ function M.close()
     return hl.dsp.exec_cmd(M.bin .. " close")
 end
 
+-- Float the focused pane over its tab, or put it back in the layout.
+function M.float()
+    return hl.dsp.exec_cmd(M.bin .. " float")
+end
+
+-- Hide the focused floating pane; its program runs on.
+function M.minimize()
+    return hl.dsp.exec_cmd(M.bin .. " minimize")
+end
+
+-- Bring back the pane minimized last.
+function M.restore()
+    return hl.dsp.exec_cmd(M.bin .. " restore")
+end
+
 -- Move the focused pane beside its neighbour in Rex: side is l, r, u or d.
 function M.move(side)
     return hl.dsp.layout("move " .. side)

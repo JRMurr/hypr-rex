@@ -2,7 +2,9 @@ use super::ipc::{MoveTab, NewSession, Rename, RunAction, open};
 use super::ipc::{Request, send};
 use super::rig::{BLOCK, Rig, SESSION, TAB, one_session};
 use crate::model::Programs;
-use crate::model::{Direction, Intent, Split, TERMINAL_CREATOR, Tree, block_class, workspace};
+use crate::model::{
+    Direction, Intent, PROMPT_CLASS, Split, TERMINAL_CREATOR, Tree, block_class, workspace,
+};
 use crate::testing::{Answer, PATIENCE, eventually, fake_rex, scratch, view};
 use crate::wm::{Event, Rearranged, Wm};
 use serde_json::{Value, json};
@@ -611,7 +613,7 @@ type Change = fn(&mut Value);
 /// A layer that holds one block over the tab.
 fn floating(block: &str, bounds: [f64; 4]) -> Value {
     json!({
-        "kind": "floating", "bounds": bounds,
+        "kind": "floating", "bounds": bounds, "layer_id": format!("layer:{block}"),
         "layout": {"rect": bounds, "block_id": block},
         "blocks": [{"block_id": block, "label": "shell", "creator_name": TERMINAL_CREATOR}],
     })
@@ -767,4 +769,202 @@ async fn a_tab_of_floating_blocks_only_is_kept() {
     next_change().await;
     eventually("the block to float", || rig.wm.floats().len() == 1).await;
     assert_eq!(rig.wm.forgotten(), 0, "the tab was left");
+}
+
+/// The requests a fake Rex got that change its layers.
+type Asked = Arc<Mutex<Vec<(String, Value)>>>;
+
+/// The layers of a tab with `tiled` side by side, and `over` in floating layers over them.
+fn layers(tiled: &[&str], over: &[&str]) -> Value {
+    let mut layers = view(SESSION, TAB, tiled)["windows"][0]["layers"].clone();
+    let floats = over.iter().map(|b| floating(b, [0.2, 0.2, 0.6, 0.6]));
+    layers.as_array_mut().unwrap().extend(floats);
+    layers
+}
+
+/// A daemon that shows a tab, starting with `first`; its Rex changes the layers by `apply`.
+async fn layered(
+    name: &str,
+    first: Value,
+    apply: impl Fn(&str, &Value, &mut Value) + Send + Sync + 'static,
+) -> (Rig, Asked) {
+    const CHANGES: [&str; 3] = [
+        "session.float_block",
+        "session.move_block",
+        "session.set_layer_state",
+    ];
+    let asked = Asked::default();
+    let requests = asked.clone();
+    let mut start = view(SESSION, TAB, &[BLOCK]);
+    start["windows"][0]["layers"] = first;
+    let state = Mutex::new(start);
+
+    let rig = Rig::start(name, move |method, payload| {
+        let mut view = state.lock().unwrap();
+        if CHANGES.contains(&method) {
+            let request = (method.to_string(), payload.clone());
+            requests.lock().unwrap().push(request);
+            apply(method, payload, &mut view["windows"][0]["layers"]);
+            view["revision"] = json!(view["revision"].as_u64().unwrap() + 1);
+        }
+        match method {
+            "session.view" => Answer::Ok(view.clone()),
+            _ => one_session(method, payload),
+        }
+    })
+    .await;
+    rig.until(|listing| listing.contains(SESSION)).await;
+    send(&Request::Show(TAB.into())).await.unwrap();
+    (rig, asked)
+}
+
+/// The focused pane floats, and goes back beside the neighbour it had.
+#[tokio::test]
+async fn float_floats_the_focused_pane_and_tiles_it_again() {
+    let first = layers(&[FLOATED, BLOCK, OVER], &[]);
+    let (rig, asked) = layered("float-key", first.clone(), move |method, _, now| {
+        *now = match method {
+            "session.float_block" => layers(&[BLOCK, OVER], &[FLOATED]),
+            _ => first.clone(),
+        };
+    })
+    .await;
+    assert!(send(&Request::Float).await.is_err(), "nothing is focused");
+
+    rig.wm.focus(Some(&block_class(FLOATED)));
+    send(&Request::Float).await.unwrap();
+    assert_eq!(rig.wm.floats().len(), 1);
+    send(&Request::Float).await.unwrap();
+    assert_eq!(rig.wm.floats(), []);
+    let float = json!({"session_id": SESSION, "block_id": FLOATED, "bounds": [0.2, 0.2, 0.6, 0.6]});
+    let back = json!({
+        "session_id": SESSION, "block_id": FLOATED, "anchor_block_id": BLOCK,
+        "direction": "horizontal", "side": "before", "ratio": 0.5,
+    });
+    assert_eq!(
+        asked.lock().unwrap()[..],
+        [
+            ("session.float_block".to_string(), float),
+            ("session.move_block".to_string(), back),
+        ]
+    );
+}
+
+/// One that Rex floated goes beside the last tiled pane; without any, it stays.
+#[tokio::test]
+async fn float_tiles_a_pane_that_rex_floated() {
+    let (rig, asked) = layered(
+        "float-rexs",
+        layers(&[BLOCK, OVER], &[FLOATED]),
+        |_, _, _| {},
+    )
+    .await;
+    rig.wm.focus(Some(&block_class(FLOATED)));
+    send(&Request::Float).await.unwrap();
+    let to = asked.lock().unwrap()[0].1["anchor_block_id"].clone();
+    assert_eq!(to, OVER);
+    rig.daemon.abort();
+
+    let mut alone = layers(&[BLOCK], &[FLOATED]);
+    alone[0]["layout"] = Value::Null;
+    alone[0]["blocks"] = json!([]);
+    let (rig, asked) = layered("float-alone", alone, |_, _, _| {}).await;
+    rig.wm.focus(Some(&block_class(FLOATED)));
+    assert!(send(&Request::Float).await.is_err());
+    assert!(asked.lock().unwrap().is_empty());
+}
+
+/// Panes come back in the opposite order they were minimized in; those minimized elsewhere last,
+/// from front to back.
+#[tokio::test]
+async fn restore_brings_back_the_pane_minimized_last() {
+    let mut first = layers(&[BLOCK], &["block:elsewhere", FLOATED, OVER]);
+    first[1]["state"] = json!("minimized");
+    let (rig, asked) = layered("minimize", first, |_, payload, now| {
+        let mut layers = now.as_array_mut().unwrap().iter_mut();
+        let layer = layers.find(|l| l["layer_id"] == payload["layer_id"]);
+        layer.expect("the layer")["state"] = payload["state"].clone();
+    })
+    .await;
+    let tab = workspace(SESSION, TAB);
+
+    rig.wm.focus(Some(&block_class(BLOCK)));
+    assert!(send(&Request::Minimize).await.is_err(), "it is tiled");
+    for block in [OVER, FLOATED] {
+        rig.wm.focus(Some(&block_class(block)));
+        send(&Request::Minimize).await.unwrap();
+        assert!(!rig.wm.classes(&tab).contains(&block_class(block)));
+    }
+    asked.lock().unwrap().clear();
+
+    // Hidden, and nothing focused.
+    rig.wm.focus(None);
+    send(&Request::Hide(TAB.into())).await.unwrap();
+    for block in [FLOATED, OVER, "block:elsewhere"] {
+        send(&Request::Restore).await.unwrap();
+        assert!(rig.wm.classes(&tab).contains(&block_class(block)));
+        let (method, payload) = asked.lock().unwrap().pop().unwrap();
+        assert_eq!(method, "session.set_layer_state");
+        assert_eq!(
+            payload,
+            json!({
+                "session_id": SESSION, "layer_id": format!("layer:{block}"),
+                "state": "normal", "focus": true,
+            })
+        );
+    }
+    assert!(rig.wm.shown_tabs().await.unwrap().contains(&tab));
+    assert!(send(&Request::Restore).await.is_err(), "none is left");
+}
+
+/// Whatever Rex does to the floating panes meanwhile, a question stays in front of them.
+#[tokio::test]
+async fn a_question_stays_in_front_of_floating_panes() {
+    // Each takes the place of the layers before it.
+    let changes = [
+        layers(&[BLOCK], &[OVER, FLOATED]),
+        layers(&[BLOCK], &[OVER, FLOATED, "block:new"]),
+        layers(&[BLOCK], &[FLOATED]),
+    ];
+    let mut start = view(SESSION, TAB, &[BLOCK]);
+    start["windows"][0]["layers"] = layers(&[BLOCK], &[FLOATED, OVER]);
+    let state = Mutex::new((start, changes.clone().into_iter()));
+    let rig = Rig::start("prompt-front", move |method, payload| {
+        let (view, changes) = &mut *state.lock().unwrap();
+        match method {
+            "session.view" => Answer::Ok(view.clone()),
+            "session.set_label" if payload["label"] == "ask" => Answer::Then(
+                json!({}),
+                vec![json!({"type": "client_prompt_requested", "payload": {
+                    "call_id": "1", "action": "checkout", "prompt": branch(), "timeout_ms": 300_000,
+                }})],
+            ),
+            "session.set_label" => {
+                view["windows"][0]["layers"] = changes.next().expect("a change");
+                view["revision"] = json!(view["revision"].as_u64().unwrap() + 1);
+                Answer::Ok(json!({}))
+            }
+            _ => one_session(method, payload),
+        }
+    })
+    .await;
+    rig.until(|listing| listing.contains(SESSION)).await;
+    send(&Request::Show(TAB.into())).await.unwrap();
+    eventually("both to float", || rig.wm.floats().len() == 2).await;
+
+    let ask = Rename {
+        target: SESSION.into(),
+        label: "ask".into(),
+    };
+    send(&Request::Rename(ask)).await.unwrap();
+    eventually("the question", || !rig.wm.popups().is_empty()).await;
+    for now in changes {
+        next_change().await;
+        let floats = now.as_array().unwrap().len() - 1;
+        eventually("the floats to follow", || rig.wm.floats().len() == floats).await;
+        eventually("the question to be in front", || {
+            rig.wm.front().as_deref() == Some(PROMPT_CLASS)
+        })
+        .await;
+    }
 }

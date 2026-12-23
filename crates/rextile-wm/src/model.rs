@@ -1,6 +1,6 @@
 //! Rex sessions as the daemon sees them, and the names that tie them to their windows.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
@@ -52,8 +52,8 @@ pub struct Window {
     pub tree: Option<Tree>,
     /// The terminal blocks shown over the layout, from back to front.
     pub floats: Vec<Float>,
-    /// The terminal blocks that run on without a window.
-    pub minimized: BTreeSet<String>,
+    /// The terminal blocks that run on without a window, from back to front.
+    pub minimized: Vec<Float>,
 }
 
 /// A block over a tab's layout.
@@ -61,6 +61,8 @@ pub struct Window {
 pub struct Float {
     pub block: String,
     pub area: Area,
+    /// Rex's layer that holds it, maybe with others.
+    pub layer: String,
 }
 
 /// Part of a tab, in shares of its width and height.
@@ -85,9 +87,13 @@ impl From<[f64; 4]> for Area {
 }
 
 impl Window {
+    pub fn is_minimized(&self, block: &str) -> bool {
+        self.minimized.iter().any(|float| float.block == block)
+    }
+
     /// The blocks that get a window.
     pub fn drawn(&self) -> impl Iterator<Item = &String> {
-        self.blocks.iter().filter(|b| !self.minimized.contains(*b))
+        self.blocks.iter().filter(|b| !self.is_minimized(b))
     }
 }
 
@@ -183,6 +189,14 @@ impl Tree {
         }
     }
 
+    /// Its last leaf.
+    pub fn last(&self) -> &str {
+        match self {
+            Tree::Leaf(block) => block,
+            Tree::Split(split) => split.after.last(),
+        }
+    }
+
     /// Whether both split alike, whatever their blocks and ratios.
     pub fn nested_as(&self, other: &Tree) -> bool {
         match (self, other) {
@@ -194,6 +208,30 @@ impl Tree {
             }
             _ => false,
         }
+    }
+
+    /// How to put `block` back once it is taken out of the tree. Beside several, it can go next to
+    /// one of them only. `None` if it is alone.
+    pub fn home(&self, block: &str) -> Option<Intent> {
+        let Tree::Split(split) = self else {
+            return None;
+        };
+        let is = |side: &Tree| matches!(side, Tree::Leaf(leaf) if leaf == block);
+        let (anchor, half) = if is(&split.before) {
+            (split.after.first(), Half::Before)
+        } else if is(&split.after) {
+            (split.before.last(), Half::After)
+        } else {
+            let before = split.before.home(block);
+            return before.or_else(|| split.after.home(block));
+        };
+        Some(Intent::Move {
+            block: block.into(),
+            anchor: anchor.into(),
+            direction: split.direction,
+            half,
+            ratio: Some(split.ratio),
+        })
     }
 
     /// The tree with only the blocks that `keep` accepts. A split losing a side becomes the other.
@@ -249,13 +287,13 @@ impl Session {
                 let tiled = tree.iter().flat_map(Tree::leaves).map(str::to_string);
                 let mut blocks: Vec<String> = tiled.collect();
                 let mut floats = Vec::new();
-                let mut minimized = BTreeSet::new();
+                let mut minimized = Vec::new();
                 // A kind of layer yet to come floats too.
                 for layer in window.layers.iter().filter(|layer| layer.kind != TILED) {
                     let shown = layer.floats(programs);
                     blocks.extend(shown.iter().map(|float| float.block.clone()));
                     match layer.is_minimized() {
-                        true => minimized.extend(shown.into_iter().map(|float| float.block)),
+                        true => minimized.extend(shown),
                         false => floats.extend(shown),
                     }
                 }
@@ -409,6 +447,8 @@ pub struct ViewWindow {
 
 #[derive(Debug, Deserialize)]
 pub struct Layer {
+    #[serde(default)]
+    pub layer_id: String,
     pub kind: String,
     /// Left out for a normal one.
     #[serde(default)]
@@ -446,7 +486,8 @@ impl Layer {
             };
             if self.shows(block, programs) {
                 let block = block.clone();
-                floats.push(Float { block, area });
+                let layer = self.layer_id.clone();
+                floats.push(Float { block, area, layer });
             }
         }
         floats
@@ -589,19 +630,21 @@ mod tests {
         };
 
         assert_eq!(window.tree, Some(Tree::Leaf(a.clone())));
-        let float = |block: &String, area: [f64; 4]| Float {
+        let layers = &fixture("view-floats").windows[0].layers;
+        let float = |layer: usize, block: &String, area: [f64; 4]| Float {
             block: block.clone(),
             area: area.into(),
+            layer: layers[layer].layer_id.clone(),
         };
         assert_eq!(
             window.floats,
             [
-                float(b, [0.1, 0.2, 0.25, 0.5]),
-                float(c, [0.35, 0.2, 0.25, 0.5]),
-                float(e, [0.3, 0.3, 0.6, 0.6]),
+                float(1, b, [0.1, 0.2, 0.25, 0.5]),
+                float(1, c, [0.35, 0.2, 0.25, 0.5]),
+                float(3, e, [0.3, 0.3, 0.6, 0.6]),
             ]
         );
-        assert_eq!(window.minimized, BTreeSet::from([d.clone()]));
+        assert_eq!(window.minimized, [float(2, d, [0.5, 0.5, 0.5, 0.5])]);
         assert_eq!(window.drawn().collect::<Vec<_>>(), [a, b, c, e]);
     }
 

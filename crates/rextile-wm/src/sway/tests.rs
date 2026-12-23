@@ -408,7 +408,8 @@ async fn floats_windows_in_order() {
         .each_ref()
         .map(|block| addresses[&block_class(block)].clone());
 
-    for shown in [TAB, OTHER] {
+    // More than once: a frame from before it floats can cost a window its size.
+    for shown in [TAB, OTHER].repeat(5) {
         sway.run(&switch(shown)).await.unwrap();
         let areas = [
             (&low, Area::from([0.1, 0.2, 0.5, 0.5])),
@@ -451,6 +452,55 @@ async fn floats_windows_in_order() {
 
     for address in addresses.values() {
         sway.close(address).await.unwrap();
+    }
+}
+
+/// A window opens as asked, whatever the last one of its class was.
+#[tokio::test]
+#[ignore = "needs a sway of its own; the sway-client check starts one"]
+async fn opens_windows_tiled_or_floating() {
+    const TAB: &str = "rex-00000010-00000011";
+    const PANE: &str = "dev.rextile.bmanner";
+    let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap();
+    let sway = Sway::running(Path::new(&runtime)).unwrap();
+    let find = async || {
+        let windows = sway.windows().await.unwrap();
+        windows.into_iter().find(|w| w.class == PANE)
+    };
+    let pause = || tokio::time::sleep(std::time::Duration::from_millis(20));
+
+    let manners = [
+        Manner::Tiled,
+        Manner::Floating,
+        Manner::Floating,
+        Manner::Tiled,
+    ];
+    for manner in manners {
+        let foot = format!("foot --app-id {PANE} sleep 60");
+        sway.spawn(&foot, PANE, TAB, manner).await.unwrap();
+        let opening = async {
+            loop {
+                if let Some(window) = find().await {
+                    return window;
+                }
+                pause().await;
+            }
+        };
+        let window = tokio::time::timeout(PATIENCE, opening)
+            .await
+            .expect("it opens");
+        assert_eq!(window.hidden.as_deref(), Some(TAB));
+        let tree: serde_json::Value = sway.ask(Kind::GetTree, "").await.unwrap();
+        assert_eq!(
+            floats(&tree, PANE),
+            manner == Manner::Floating,
+            "{manner:?}"
+        );
+
+        sway.close(&window.address).await.unwrap();
+        while find().await.is_some() {
+            pause().await;
+        }
     }
 }
 

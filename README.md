@@ -123,6 +123,9 @@ hl.bind("SUPER + SHIFT + RETURN", rex.either(rex.split("down"), hl.dsp.exec_cmd(
 hl.bind("SUPER + SHIFT + Q", rex.either(rex.close(), hl.dsp.window.close()))
 hl.bind("SUPER + SHIFT + B", rex.back())
 hl.bind("SUPER + SHIFT + Z", rex.undo_close())
+hl.bind("SUPER + F", rex.either(rex.float(), hl.dsp.window.float({ action = "toggle" })))
+hl.bind("SUPER + M", rex.minimize())
+hl.bind("SUPER + SHIFT + M", rex.restore())
 hl.bind("SUPER + R", hl.dsp.exec_cmd("rextile menu"))
 hl.bind("SUPER + grave", hl.dsp.exec_cmd("rextile toggle"))
 
@@ -144,6 +147,9 @@ bindsym $mod+Shift+Return exec rex-or split down -- exec foot
 bindsym $mod+Shift+q exec rex-or close -- kill
 bindsym $mod+Shift+b exec rextile back
 bindsym $mod+Shift+z exec rextile undo-close
+bindsym $mod+f exec rex-or float -- floating toggle
+bindsym $mod+m exec rextile minimize
+bindsym $mod+Shift+m exec rextile restore
 bindsym $mod+r exec rextile menu
 bindsym $mod+grave exec rextile toggle
 ```
@@ -192,6 +198,9 @@ If nothing opens, run `rextile daemon` in a terminal to see its errors, or
 | `rextile split [left\|right\|up\|down]` | Opens a shell beside the focused pane, right by default |
 | `rextile back` | Returns the focused pane to its tab, if its window was moved elsewhere, and shows the tab |
 | `rextile undo-close` | Brings back the pane `rextile close` closed last, up to 5 minutes later |
+| `rextile float` | Floats the focused pane over its tab, or puts it back in the layout |
+| `rextile minimize` | Hides the focused floating pane; its program runs on |
+| `rextile restore` | Brings back the pane minimized last in the focused tab, or in the one shown last |
 | `rextile run <action> [--host H]` | Runs an action that Rex's config defines with `rex.action`, on the focused pane if there is one |
 | `rextile menu` | Picks a session or tab in rofi, or one of `rextile actions` |
 
