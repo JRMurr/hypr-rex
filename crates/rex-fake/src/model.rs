@@ -351,7 +351,18 @@ impl Model {
                 after,
             }))
         });
+        self.show_some();
         Ok(())
+    }
+
+    /// Bring back the rearmost layer of a tab that shows nothing.
+    fn show_some(&mut self) {
+        for window in &mut self.windows {
+            if window.tiled.is_some() || window.layers.iter().any(|l| !l.minimized) {
+                continue;
+            }
+            window.layers[0].minimized = false;
+        }
     }
 
     fn swap(&mut self, block: &str, other: &str) -> Result<(), Refusal> {

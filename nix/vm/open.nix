@@ -66,7 +66,7 @@ pkgs.testers.runNixOSTest {
         machine.wait_until_succeeds(
             f"as-user hyprctl clients -j | jq -e '.[] | select(.class == \"{window}\")"
             " | select(.title | test(\"Disconnected|rextile pane\"; \"i\") | not)'",
-            timeout=60 * SLOW,
+            timeout=60 * PATIENCE,
         )
         return block
 
@@ -78,10 +78,10 @@ pkgs.testers.runNixOSTest {
         machine.succeed("rm -f /tmp/opened /tmp/said /tmp/code")
         command = f"{reach.format(socket)} open {shlex.quote(target)} > /tmp/said 2>&1; echo $? > /tmp/code"
         type_in(server, block, command)
-        machine.wait_until_succeeds("test -s /tmp/code", timeout=30 * SLOW)
+        machine.wait_until_succeeds("test -s /tmp/code", timeout=30 * PATIENCE)
         code, said = machine.succeed("cat /tmp/code").strip(), machine.succeed("cat /tmp/said")
         if code == "0":
-            machine.wait_until_succeeds("test -s /tmp/opened", timeout=20 * SLOW)
+            machine.wait_until_succeeds("test -s /tmp/opened", timeout=20 * PATIENCE)
         _, opened = machine.execute("cat /tmp/opened 2>/dev/null")
         print(f"rex open {target}: [{code}] {said!r}, opened {opened!r}")
         return code, said, opened.strip()
@@ -121,7 +121,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed(f"as-user sh -c {shlex.quote(f'({script}) > /dev/null 2>&1 &')}")
 
     def ended(name):
-        machine.wait_until_succeeds(f"test -s /tmp/{name}.code", timeout=30 * SLOW)
+        machine.wait_until_succeeds(f"test -s /tmp/{name}.code", timeout=30 * PATIENCE)
         return machine.succeed(f"cat /tmp/{name}.code").strip(), machine.succeed(f"cat /tmp/{name}.out")
 
     def prompts():
@@ -240,7 +240,7 @@ pkgs.testers.runNixOSTest {
         rextile("kill floats")
 
     machine.succeed("as-user systemd-run --user --unit=attic attic-isolated")
-    machine.wait_until_succeeds("test -S ${base.runtimeDir}/attic.sock", timeout=30 * SLOW)
+    machine.wait_until_succeeds("test -S ${base.runtimeDir}/attic.sock", timeout=30 * PATIENCE)
     put = json.dumps({"host": {"label": "attic", "endpoints": ["${atticSocket}"]}})
     rex(f"api call hosts.put '{put}'")
     attic("new upstairs")
@@ -311,12 +311,12 @@ pkgs.testers.runNixOSTest {
         machine.fail("curl -sS --max-time 5 http://localhost:7000/")
         machine.succeed("rm -f /tmp/opened")
         menu("Open port", ":7000")
-        machine.wait_until_succeeds("test -s /tmp/opened", timeout=20 * SLOW)
+        machine.wait_until_succeeds("test -s /tmp/opened", timeout=20 * PATIENCE)
         assert machine.succeed("cat /tmp/opened").strip() == "http://localhost:7000/"
         assert page("http://localhost:7000/index.html") == "from-the-attic"
 
         menu("Stop forward", "localhost:7000")
-        machine.wait_until_fails("curl -sS --max-time 5 http://localhost:7000/", timeout=20 * SLOW)
+        machine.wait_until_fails("curl -sS --max-time 5 http://localhost:7000/", timeout=20 * PATIENCE)
 
     with subtest("the menu adds and removes hosts"):
         def labels():

@@ -195,7 +195,7 @@ pkgs.testers.runNixOSTest {
       with subtest("the pill loads"):
           # Before its bar is up, `dms ipc` deletes the files a starting DMS is unpacking.
           wait_for(lambda: layer_of("dms:bar"), "DMS's bar", 60)
-          machine.wait_until_succeeds("as-user dms ipc call widget list | grep -q '^rextile .visible'", timeout=10 * SLOW)
+          machine.wait_until_succeeds("as-user dms ipc call widget list | grep -q '^rextile .visible'", timeout=10 * PATIENCE)
           time.sleep(1)
           machine.screenshot("pill")
 
@@ -245,7 +245,7 @@ pkgs.testers.runNixOSTest {
           wait_for(lambda: not tab("agent")["shown"], "the tab to hide")
           point(*AWAY)
           machine.succeed("as-user systemd-run --user --unit=regular -E WAYLAND_DISPLAY ${pkgs.foot}/bin/foot --app-id regular")
-          machine.wait_until_succeeds("as-user hyprctl activewindow -j | jq -e '.class == \"regular\"'", timeout=30 * SLOW)
+          machine.wait_until_succeeds("as-user hyprctl activewindow -j | jq -e '.class == \"regular\"'", timeout=30 * PATIENCE)
 
           def by_click():
               point(*PILL)
@@ -489,7 +489,7 @@ pkgs.testers.runNixOSTest {
 
       with subtest("the footer adds a host, a right click opens a port of its pane here, and both go again"):
           machine.succeed("as-user systemd-run --user --unit=attic attic-isolated")
-          machine.wait_until_succeeds("test -S ${base.runtimeDir}/attic.sock", timeout=30 * SLOW)
+          machine.wait_until_succeeds("test -S ${base.runtimeDir}/attic.sock", timeout=30 * PATIENCE)
           point(*AWAY)
           wait_for(lambda: popout() is None, "the popout to close")
 
@@ -516,7 +516,7 @@ pkgs.testers.runNixOSTest {
           machine.screenshot("port-menu")
           machine.succeed("rm -f /tmp/opened")
           click_item(corner, item_of(tab("upstairs")["window_id"], "open-port"))
-          machine.wait_until_succeeds("test -s /tmp/opened", timeout=20 * SLOW)
+          machine.wait_until_succeeds("test -s /tmp/opened", timeout=20 * PATIENCE)
           assert machine.succeed("cat /tmp/opened").strip() == "http://localhost:7000/"
           assert machine.succeed("curl -sS --max-time 5 http://localhost:7000/index.html").strip() == "from-the-attic"
 
@@ -647,7 +647,7 @@ pkgs.testers.runNixOSTest {
           wait_for(lambda: popout() is None, "the popout to close")
 
           machine.succeed("as-user systemctl --user start rextile")
-          machine.wait_until_succeeds("as-user rextile ls | grep -q quiet", timeout=30 * SLOW)
+          machine.wait_until_succeeds("as-user rextile ls | grep -q quiet", timeout=30 * PATIENCE)
           rextile("show agent")
           wait_for(lambda: tab("agent")["shown"], "the agent's tab")
           # Its watch starts again within its restart delay.

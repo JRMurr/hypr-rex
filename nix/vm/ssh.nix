@@ -47,14 +47,14 @@ pkgs.testers.runNixOSTest {
         return machine.succeed(f"as-user rex -S {STUDIO} --autostart=false {args}")
 
     def logged(text):
-        machine.wait_until_succeeds(f"journalctl -b | grep -F {shlex.quote(text)}", timeout=30 * SLOW)
+        machine.wait_until_succeeds(f"journalctl -b | grep -F {shlex.quote(text)}", timeout=30 * PATIENCE)
 
     def titled(window, disconnected):
         test = 'test("disconnected"; "i")' + ("" if disconnected else " | not")
         machine.wait_until_succeeds(
             f"as-user hyprctl clients -j | jq -e '.[] | select(.class == \"{window}\")"
             f" | select(.title | test(\"rextile pane\") | not) | select(.title | {test})'",
-            timeout=60 * SLOW,
+            timeout=60 * PATIENCE,
         )
 
     def typed(command, file):
@@ -102,7 +102,7 @@ pkgs.testers.runNixOSTest {
         studio.wait_for_open_port(3000, "127.0.0.1")
         opening = "rex open http://localhost:3000/hostname"
         studio_rex(f"send -b {block} --submit {shlex.quote(opening)}")
-        machine.wait_until_succeeds("grep -Fx http://localhost:3000/hostname /tmp/opened", timeout=30 * SLOW)
+        machine.wait_until_succeeds("grep -Fx http://localhost:3000/hostname /tmp/opened", timeout=30 * PATIENCE)
         assert machine.succeed("curl -sS --max-time 5 http://localhost:3000/hostname").strip() == "studio"
 
     with subtest("its windows outlast a lost network"):

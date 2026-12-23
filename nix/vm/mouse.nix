@@ -104,12 +104,29 @@ pkgs.testers.runNixOSTest {
         x, y, width, height = box(block)
         return round(x + width * across), round(y + height * down)
 
+    def floating():
+        return {c["class"]: (*c["at"], *c["size"]) for c in clients().values() if c["floating"]}
+
+    def press(at, name):
+        """Hold SUPER and the button. Now and then, on a busy machine, Hyprland starts no drag."""
+        before = floating()
+        over_float = any(x <= at[0] < x + w and y <= at[1] < y + h for x, y, w, h in before.values())
+        for _ in range(3):
+            key(SUPER, True)
+            button(name, True)
+            time.sleep(0.3)
+            if name != LEFT or over_float or floating().keys() - before.keys():
+                return
+            print("Hyprland picked nothing up; pressing again")
+            button(name, False)
+            key(SUPER, False)
+            time.sleep(1)
+        raise AssertionError("Hyprland picks nothing up")
+
     def drag(start, end, name=LEFT, first_up=None, held=lambda: None):
         point(*start)
         time.sleep(0.3)
-        key(SUPER, True)
-        button(name, True)
-        time.sleep(0.3)
+        press(start, name)
         for step in range(1, 7):
             point(*(round(a + (b - a) * step / 6) for a, b in zip(start, end)))
             time.sleep(0.1)

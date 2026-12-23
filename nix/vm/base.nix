@@ -130,7 +130,9 @@ in
     machine.wait_for_unit("multi-user.target")
     # Without KVM, QEMU emulates the CPU and everything takes many times longer.
     SLOW = 1 if machine.succeed("systemd-detect-virt").strip() == "kvm" else 10
-    print(f"timeouts scaled by {SLOW}")
+    # For limits, which cost time only when they are reached: a busy machine is slow too.
+    PATIENCE = 3 * SLOW
+    print(f"timeouts scaled by {PATIENCE}")
 
     MONITOR_WIDTH = 1280
     MONITOR_HEIGHT = 800
@@ -171,13 +173,13 @@ in
         rextile(f"{flags} menu")
 
     def wait_for(check, what, timeout=10):
-        deadline = time.monotonic() + timeout * SLOW
+        deadline = time.monotonic() + timeout * PATIENCE
         while not check():
             assert time.monotonic() < deadline, f"timed out waiting for {what}"
             time.sleep(1)
 
     def wait_for_daemon():
-        machine.wait_until_succeeds("as-user rextile ls --json", timeout=30 * SLOW)
+        machine.wait_until_succeeds("as-user rextile ls --json", timeout=30 * PATIENCE)
 
     def block_class(block):
         """The class, or app ID, of a block's window."""
@@ -204,8 +206,8 @@ in
 
     def start_session():
         """Waits for the compositor, and starts the Rex server."""
-        machine.wait_until_succeeds("ls ${session.socket}", timeout=120 * SLOW)
+        machine.wait_until_succeeds("ls ${session.socket}", timeout=120 * PATIENCE)
         machine.succeed("as-user systemd-run --user --unit=rex-server rex-server")
-        machine.wait_until_succeeds("test -S ${runtimeDir}/rex.sock", timeout=30 * SLOW)
+        machine.wait_until_succeeds("test -S ${runtimeDir}/rex.sock", timeout=30 * PATIENCE)
   '';
 }

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use hegel::generators as gs;
 use rex_client::control::{Control, Role, refused};
-use rex_fake::model::{Model, Node, Window};
+use rex_fake::model::{Layer, Model, Node, Window};
 use serde_json::{Value, json};
 
 use super::ipc::{Rename, Request, send};
@@ -532,9 +532,14 @@ fn refocus(fake: &mut Model, real: &Model, args: &Value) {
     let named = ["block_id", "other_block_id", "anchor_block_id"];
     let named: Vec<&str> = named.iter().filter_map(|key| args[key].as_str()).collect();
     for (fake, real) in fake.windows.iter_mut().zip(&real.windows) {
+        let took = |layer: &Layer| layer.tree.blocks().iter().any(|b| named.contains(b));
+        // Rex needs to bring no other back then.
+        let shown = real.layers.iter().any(|l| took(l) && !l.minimized);
+        let instead = fake.tiled.is_none() && shown;
         for (fake, real) in fake.layers.iter_mut().zip(&real.layers) {
-            let took = fake.tree.blocks().iter().any(|b| named.contains(b));
-            fake.minimized &= real.minimized || !took;
+            if instead || took(fake) && !real.minimized {
+                fake.minimized = real.minimized;
+            }
         }
     }
 }

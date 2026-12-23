@@ -112,7 +112,7 @@ pkgs.testers.runNixOSTest {
 
     def new(label):
         rex(f"new {label}")
-        machine.wait_until_succeeds(f"as-user rextile ls | grep -q {label}", timeout=10 * SLOW)
+        machine.wait_until_succeeds(f"as-user rextile ls | grep -q {label}", timeout=10 * PATIENCE)
 
     start_session()
 
@@ -151,7 +151,7 @@ pkgs.testers.runNixOSTest {
 
     with subtest("a restarted daemon adopts windows instead of spawning more"):
         machine.succeed("as-user systemctl --user restart rextile")
-        machine.wait_until_succeeds("as-user rextile ls | grep -q work", timeout=30 * SLOW)
+        machine.wait_until_succeeds("as-user rextile ls | grep -q work", timeout=30 * PATIENCE)
         time.sleep(3 * SLOW)
         assert len(panes()) == 2, panes()
 
@@ -179,7 +179,7 @@ pkgs.testers.runNixOSTest {
             "as-user systemd-run --user --unit=holder python3 ${./hold-blocks.py} "
             f"${base.runtimeDir}/rex.sock {session_id('work')} /tmp/holder-id"
         )
-        machine.wait_until_succeeds("test -s /tmp/holder-id", timeout=10 * SLOW)
+        machine.wait_until_succeeds("test -s /tmp/holder-id", timeout=10 * PATIENCE)
         holder = machine.succeed("cat /tmp/holder-id")
         assert owner(first) == holder and owner(second) == holder, (owner(first), owner(second))
 
@@ -279,7 +279,7 @@ pkgs.testers.runNixOSTest {
 
         halves = {"split": {"direction": "horizontal", "before": shell, "after": shell}}
         rex_call("session.create", {"label": "floats", "initial_windows": [{"layout": halves}]})
-        machine.wait_until_succeeds("as-user rextile ls | grep -q floats", timeout=10 * SLOW)
+        machine.wait_until_succeeds("as-user rextile ls | grep -q floats", timeout=10 * PATIENCE)
         before = len(panes())
         rextile("show floats")
         wait_panes(before + 2)
@@ -387,7 +387,7 @@ pkgs.testers.runNixOSTest {
         time.sleep(2 * SLOW)  # Ghostty takes keys once it has drawn.
         machine.screenshot("prompt-over-floats")
         machine.send_chars("login\n")
-        machine.wait_until_succeeds("test -s /tmp/asked.code", timeout=30 * SLOW)
+        machine.wait_until_succeeds("test -s /tmp/asked.code", timeout=30 * PATIENCE)
         assert machine.succeed("cat /tmp/asked.code").strip() == "0", machine.succeed("cat /tmp/asked.out")
         wait_for(lambda: PROMPT not in windows(), "the question to close")
         rextile("kill quiz")
@@ -397,7 +397,7 @@ pkgs.testers.runNixOSTest {
     with subtest("a session opens in Rex's arrangement, and follows it"):
         laid_out("work")
         rex_call("session.create", json.loads(machine.succeed("cat ${mirroredSession}")))
-        machine.wait_until_succeeds("as-user rextile ls | grep -q mirrored", timeout=10 * SLOW)
+        machine.wait_until_succeeds("as-user rextile ls | grep -q mirrored", timeout=10 * PATIENCE)
         before = len(panes())
         rextile("show mirrored")
         wait_panes(before + 3)
@@ -506,7 +506,7 @@ pkgs.testers.runNixOSTest {
         shell = json.loads("""${builtins.toJSON shellBlock}""")
         halves = {"split": {"direction": "horizontal", "before": shell, "after": shell}}
         rex_call("session.create", {"label": "dragged", "initial_windows": [{"layout": halves}]})
-        machine.wait_until_succeeds("as-user rextile ls | grep -q dragged", timeout=10 * SLOW)
+        machine.wait_until_succeeds("as-user rextile ls | grep -q dragged", timeout=10 * PATIENCE)
         rextile("show dragged")
         wait_panes(before + 6)
         laid_out("dragged")
@@ -567,6 +567,6 @@ pkgs.testers.runNixOSTest {
 
     with subtest("the daemon ends with sway"):
         machine.execute("as-user swaymsg exit")
-        machine.wait_until_succeeds("as-user journalctl --user -u rextile | grep -q 'lost the window manager'", timeout=30 * SLOW)
+        machine.wait_until_succeeds("as-user journalctl --user -u rextile | grep -q 'lost the window manager'", timeout=30 * PATIENCE)
   '';
 }

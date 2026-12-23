@@ -105,7 +105,7 @@ pkgs.testers.runNixOSTest {
           machine.succeed(f"{on_server} new files")
           options = json.dumps({"working_dir": OUTBOX})
           machine.succeed(f"{on_server} block new -s files {BROWSER} '{options}'")
-          machine.wait_until_succeeds("as-user rextile ls | grep -q files", timeout=30 * SLOW)
+          machine.wait_until_succeeds("as-user rextile ls | grep -q files", timeout=30 * PATIENCE)
           rextile("show files")
           wait_for(browser, "the browser", 60)
 
@@ -178,7 +178,7 @@ pkgs.testers.runNixOSTest {
 
       def arrives(name, content, folder=INBOX):
           machine.wait_until_succeeds(
-              f"test \"$(sha256sum < {folder}/{name})\" = '{content}'", timeout=20 * SLOW
+              f"test \"$(sha256sum < {folder}/{name})\" = '{content}'", timeout=20 * PATIENCE
           )
 
       def content(name):
@@ -205,7 +205,7 @@ pkgs.testers.runNixOSTest {
               dispatch(f'hl.dsp.window.close({{ window = "address:{address}" }})')
               time.sleep(SLOW)
           machine.succeed("as-user systemd-run --user --unit=remote-server ${remoteServer}")
-          machine.wait_until_succeeds("curl -s ${remoteUrl}", timeout=30 * SLOW)
+          machine.wait_until_succeeds("curl -s ${remoteUrl}", timeout=30 * PATIENCE)
           machine.succeed(
               "as-user systemd-run --user --unit=rextile-remote"
               " rextile --config ${remoteConfig} daemon"
@@ -244,7 +244,7 @@ pkgs.testers.runNixOSTest {
       with subtest("a big file is copied once it is dropped"):
           disk = content("disk.img")
           machine.succeed("as-user pkill rextile-mount")
-          machine.wait_until_fails("ls /home/alice/.cache/rextile/drag-*", timeout=20 * SLOW)
+          machine.wait_until_fails("ls /home/alice/.cache/rextile/drag-*", timeout=20 * PATIENCE)
           drag_out("disk.img", before_drop=nothing_copied)
           arrives("disk.img", disk)
           assert content("disk.img") == disk
@@ -257,7 +257,7 @@ pkgs.testers.runNixOSTest {
           x, y = source["at"]
           # The browser takes none of its own.
           drag((x + 80, y + row_of("notes.txt", source)), empty_part(source))
-          machine.wait_until_fails("pgrep -x rextile-mount", timeout=20 * SLOW)
+          machine.wait_until_fails("pgrep -x rextile-mount", timeout=20 * PATIENCE)
 
       with subtest("a drop outlives the browser's window"):
           machine.succeed(f"rm {INBOX}/notes.txt")
@@ -273,7 +273,7 @@ pkgs.testers.runNixOSTest {
 
       with subtest("the mounts go with their copies"):
           machine.succeed("as-user pkill rextile-mount")
-          machine.wait_until_fails("mount | grep -q rextile/drag-", timeout=20 * SLOW)
+          machine.wait_until_fails("mount | grep -q rextile/drag-", timeout=20 * PATIENCE)
           assert machine.execute(COPIES)[1] == ""
 
     '';

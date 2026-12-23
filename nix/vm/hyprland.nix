@@ -134,7 +134,7 @@ pkgs.testers.runNixOSTest {
       def wait_panes(count, timeout=30):
           machine.wait_until_succeeds(
               f"as-user hyprctl clients -j | jq -e '[.[] | select(.class | startswith(\"dev.rextile.b\"))] | length == {count}'",
-              timeout=timeout * SLOW,
+              timeout=timeout * PATIENCE,
           )
 
       def geometry():
@@ -164,7 +164,7 @@ pkgs.testers.runNixOSTest {
           machine.wait_until_succeeds(
               f"as-user hyprctl clients -j | jq -e '.[] | select(.class == \"{block_class(block)}\")"
               f" | (.size[0] / {MONITOR_WIDTH} - {share}) | fabs < 0.03'",
-              timeout=10 * SLOW,
+              timeout=10 * PATIENCE,
           )
 
       SHELL = json.loads("""${builtins.toJSON shellBlock}""")
@@ -183,7 +183,7 @@ pkgs.testers.runNixOSTest {
       wait_for_daemon()
 
       rex("new work")
-      machine.wait_until_succeeds("as-user rextile ls | grep -q work", timeout=10 * SLOW)
+      machine.wait_until_succeeds("as-user rextile ls | grep -q work", timeout=10 * PATIENCE)
       work = tab("work")
       first = work["blocks"][0]
       workspace = "special:" + work["workspace"]
@@ -206,19 +206,19 @@ pkgs.testers.runNixOSTest {
 
       with subtest("toggle hides the workspace and keeps its windows"):
           rextile("toggle work")
-          machine.wait_until_succeeds("as-user hyprctl monitors -j | jq -e '.[0].specialWorkspace.name == \"\"'", timeout=30 * SLOW)
+          machine.wait_until_succeeds("as-user hyprctl monitors -j | jq -e '.[0].specialWorkspace.name == \"\"'", timeout=30 * PATIENCE)
           assert len(panes()) == 2, panes()
 
       with subtest("toggle without a target brings back the last tab"):
           rextile("toggle")
-          machine.wait_until_succeeds(f"as-user hyprctl monitors -j | jq -e '.[0].specialWorkspace.name == \"{workspace}\"'", timeout=30 * SLOW)
+          machine.wait_until_succeeds(f"as-user hyprctl monitors -j | jq -e '.[0].specialWorkspace.name == \"{workspace}\"'", timeout=30 * PATIENCE)
           rextile("toggle")
-          machine.wait_until_succeeds("as-user hyprctl monitors -j | jq -e '.[0].specialWorkspace.name == \"\"'", timeout=30 * SLOW)
+          machine.wait_until_succeeds("as-user hyprctl monitors -j | jq -e '.[0].specialWorkspace.name == \"\"'", timeout=30 * PATIENCE)
 
       with subtest("each window's title names its session, tab and block"):
           machine.wait_until_succeeds(
               "as-user hyprctl clients -j | jq -e '[.[] | select(.class | startswith(\"dev.rextile.b\")) | .title | startswith(\"work · \")] | (length > 0) and all'",
-              timeout=10 * SLOW,
+              timeout=10 * PATIENCE,
           )
 
       with subtest("exiting a pane's shell removes its window"):
@@ -241,7 +241,7 @@ pkgs.testers.runNixOSTest {
               dispatch(f'hl.dsp.window.close({{ window = "class:{window}" }})')
           wait_panes(0)
           machine.succeed("as-user systemctl --user start rextile")
-          machine.wait_until_succeeds("as-user rextile ls | grep -q work", timeout=30 * SLOW)
+          machine.wait_until_succeeds("as-user rextile ls | grep -q work", timeout=30 * PATIENCE)
           rextile("toggle")
           assert shown_special() == "special:" + tab("work")["workspace"], shown_special()
           wait_panes(2)
@@ -273,7 +273,7 @@ pkgs.testers.runNixOSTest {
               "as-user systemd-run --user --unit=holder python3 ${./hold-blocks.py} "
               f"${runtimeDir}/rex.sock {session_id('work')} /tmp/holder-id"
           )
-          machine.wait_until_succeeds("test -s /tmp/holder-id", timeout=10 * SLOW)
+          machine.wait_until_succeeds("test -s /tmp/holder-id", timeout=10 * PATIENCE)
           holder = machine.succeed("cat /tmp/holder-id")
           assert owner(first) == holder and owner(new) == holder, (owner(first), owner(new))
           return holder
@@ -313,12 +313,12 @@ pkgs.testers.runNixOSTest {
 
           rextile("hide work")
           hyprctl(f"eval '{key}'")
-          machine.wait_until_succeeds("test -e /tmp/other", timeout=10 * SLOW)
+          machine.wait_until_succeeds("test -e /tmp/other", timeout=10 * PATIENCE)
           assert len(panes()) == before + 1, panes()
 
       with subtest("a pane's window closes unasked, and its program lives on"):
           rex(f"send -b {first} --submit 'sleep 4242'")
-          machine.wait_until_succeeds("pgrep -f '^sleep 4242'", timeout=10 * SLOW)
+          machine.wait_until_succeeds("pgrep -f '^sleep 4242'", timeout=10 * PATIENCE)
 
           def address():
               clients = json.loads(machine.succeed("as-user hyprctl clients -j"))
@@ -379,13 +379,13 @@ pkgs.testers.runNixOSTest {
 
       with subtest("a session opens in Rex's arrangement"):
           rex("api call session.create \"$(cat ${mirroredSession})\"")
-          machine.wait_until_succeeds("as-user rextile ls | grep -q mirrored", timeout=10 * SLOW)
+          machine.wait_until_succeeds("as-user rextile ls | grep -q mirrored", timeout=10 * PATIENCE)
           left, top_right, bottom_right = tab("mirrored")["blocks"]
           rextile("show mirrored")
           wait_panes(3, timeout=60)
           machine.wait_until_succeeds(
               f"as-user hyprctl clients -j | jq -e '.[] | select(.class == \"{block_class(left)}\") | .size[0] < 640'",
-              timeout=10 * SLOW,
+              timeout=10 * PATIENCE,
           )
           rects = geometry()
           print(rects)
@@ -410,7 +410,7 @@ pkgs.testers.runNixOSTest {
           rex_call("session.create", {"label": "floats", "initial_windows": [{"layout": {
               "split": {"direction": "horizontal", "before": SHELL, "after": SHELL},
           }}]})
-          machine.wait_until_succeeds("as-user rextile ls | grep -q floats", timeout=10 * SLOW)
+          machine.wait_until_succeeds("as-user rextile ls | grep -q floats", timeout=10 * PATIENCE)
           stays, floated = tab("floats")["blocks"]
           before = len(panes())
           rextile("show floats")
@@ -564,7 +564,7 @@ pkgs.testers.runNixOSTest {
           dispatch('hl.dsp.window.swap({ direction = "left" })')
           machine.wait_until_succeeds(
               f"as-user hyprctl clients -j | jq -e '.[] | select(.class == \"{block_class(top_right)}\") | .at[0] < 10'",
-              timeout=10 * SLOW,
+              timeout=10 * PATIENCE,
           )
           after = rex_leaves(rex_layout("mirrored"))
           assert sorted(after) == sorted(before) and after != before, (before, after)
@@ -576,7 +576,7 @@ pkgs.testers.runNixOSTest {
           # Into the left column, beside the window it moved toward.
           machine.wait_until_succeeds(
               f"as-user hyprctl clients -j | jq -e '.[] | select(.class == \"{block_class(bottom_right)}\") | .at[0] < {MONITOR_WIDTH // 2}'",
-              timeout=10 * SLOW,
+              timeout=10 * PATIENCE,
           )
           assert len(rex_leaves(rex_layout("mirrored"))) == 4
 
@@ -749,7 +749,7 @@ pkgs.testers.runNixOSTest {
 
       with subtest("ls tells what programs report, in tabs never shown too"):
           rex("new quiet")
-          machine.wait_until_succeeds("as-user rextile ls | grep -q quiet", timeout=10 * SLOW)
+          machine.wait_until_succeeds("as-user rextile ls | grep -q quiet", timeout=10 * PATIENCE)
           assert tab("quiet")["status"]["state"] == "idle", tab("quiet")
           rex(f"send -b {tab('quiet')['blocks'][0]} --submit 'sh ${./report-blocked.sh}'")
 
@@ -784,7 +784,7 @@ pkgs.testers.runNixOSTest {
               listed = json.loads(lines[-1])["sessions"] if lines else []
               return next((s["windows"][0] for s in listed if s["label"] == label), None)
 
-          machine.wait_until_succeeds("test -s /tmp/watch.log", timeout=10 * SLOW)
+          machine.wait_until_succeeds("test -s /tmp/watch.log", timeout=10 * PATIENCE)
           assert streamed("streamed") is None
           rex("new streamed")
           wait_for(lambda: streamed("streamed"), "the session")
@@ -849,7 +849,7 @@ pkgs.testers.runNixOSTest {
 
       with subtest("renames sessions and tabs, and closes tabs"):
           rex("new before")
-          machine.wait_until_succeeds("as-user rextile ls | grep -q before", timeout=10 * SLOW)
+          machine.wait_until_succeeds("as-user rextile ls | grep -q before", timeout=10 * PATIENCE)
           given = tab("before")["label"]
           rextile("rename before after")
           rextile(f"rename {tab('after')['window_id']} 'my tab'")
@@ -870,7 +870,7 @@ pkgs.testers.runNixOSTest {
           rextile(f"close-tab {tab('after')['window_id']}")
           print("after its last tab closed:", rextile("ls"))
           machine.execute("as-user rextile kill after")
-          machine.wait_until_fails("as-user rextile ls | grep -q after", timeout=10 * SLOW)
+          machine.wait_until_fails("as-user rextile ls | grep -q after", timeout=10 * PATIENCE)
 
       with subtest("the menu creates a session and shows it"):
           menu("New session", "made-by-menu")
@@ -931,7 +931,7 @@ pkgs.testers.runNixOSTest {
           rextile(f"move-tab {second} --to keeper")
           machine.wait_until_succeeds(
               f"as-user rex -S ${rexSocket} --autostart=false capture -b {block} | tr -d '\n' | grep -qE '[^ ]moved-x{{{KEYS}}}'",
-              timeout=10 * SLOW,
+              timeout=10 * PATIENCE,
           )
           assert ids("mover") == [first], ids("mover")
           moved = tabs("keeper")[-1]
@@ -942,7 +942,7 @@ pkgs.testers.runNixOSTest {
           # Its pane went with it, still running.
           machine.wait_until_succeeds(
               f"as-user hyprctl clients -j | jq -e '.[] | select(.class == \"{block_class(block)}\") | .workspace.name == \"{special}\"'",
-              timeout=10 * SLOW,
+              timeout=10 * PATIENCE,
           )
           wait_panes(3)
 
@@ -975,7 +975,7 @@ pkgs.testers.runNixOSTest {
       RESET = "\x1bc"
 
       def shown(marker, timeout=10):
-          machine.wait_until_succeeds(f"grep -q '{marker}' {PANE_OUT}", timeout=timeout * SLOW)
+          machine.wait_until_succeeds(f"grep -q '{marker}' {PANE_OUT}", timeout=timeout * PATIENCE)
 
       def drop(signal):
           """Cut the pane's connections, as a network's would be."""
@@ -987,15 +987,15 @@ pkgs.testers.runNixOSTest {
 
       with subtest("a pane outlasts dropped connections with nothing lost"):
           machine.succeed(f"as-user systemd-run --user --unit=proxy socat UNIX-LISTEN:{PROXY},fork UNIX-CONNECT:${runtimeDir}/rex.sock")
-          machine.wait_until_succeeds(f"test -S {PROXY}", timeout=10 * SLOW)
+          machine.wait_until_succeeds(f"test -S {PROXY}", timeout=10 * PATIENCE)
           rex("new counted")
-          machine.wait_until_succeeds("as-user rextile ls | grep -q counted", timeout=10 * SLOW)
+          machine.wait_until_succeeds("as-user rextile ls | grep -q counted", timeout=10 * PATIENCE)
           block = tab("counted")["blocks"][0]
           # Outside Ghostty, so that everything the pane writes is kept.
           pane = f"stty cols 100 rows 30; rextile --server unix://{PROXY} pane {session_id('counted')} {block}"
           # `script` types Ctrl-D once its input ends, which ends the pane or the block's shell.
           machine.succeed(f"as-user systemd-run --user --unit=bare-pane sh -c \"sleep infinity | script -qfc '{pane}' {PANE_OUT}\"")
-          machine.wait_until_succeeds(f"test -s {PANE_OUT}", timeout=10 * SLOW)
+          machine.wait_until_succeeds(f"test -s {PANE_OUT}", timeout=10 * PATIENCE)
 
           # Counts to 100, and on to 1000 once told to.
           rex(f"send -b {block} --submit 'for i in $(seq 1 1000); do echo counted-$i; sleep 0.005; until [ $i != 100 ] || [ -e /tmp/go ]; do sleep 0.1; done; done; echo all-$((6*7))'")
@@ -1027,12 +1027,12 @@ pkgs.testers.runNixOSTest {
 
       with subtest("typing while a pane connects doesn't end it"):
           rex("new typed -- sh -c 'stty -echo; exec cat > /dev/null'")
-          machine.wait_until_succeeds("as-user rextile ls | grep -q typed", timeout=10 * SLOW)
+          machine.wait_until_succeeds("as-user rextile ls | grep -q typed", timeout=10 * PATIENCE)
           pane = f"rextile --server ${rexSocket} pane {session_id('typed')} {tab('typed')['blocks'][0]}"
           # Many, for a key to land in the moment between connecting and attaching.
           machine.succeed(
               f"as-user sh ${typeWhileConnecting} '{pane}'",
-              timeout=60 * SLOW,
+              timeout=60 * PATIENCE,
           )
           refused = machine.succeed("cat /tmp/typed-*.out | grep -a '^rextile:' | sort | uniq -c || true")
           assert not refused, refused
@@ -1040,7 +1040,7 @@ pkgs.testers.runNixOSTest {
 
       with subtest("a Rex restart keeps the daemon and its windows, and the panes come back"):
           rex("new survivor")
-          machine.wait_until_succeeds("as-user rextile ls | grep -q survivor", timeout=10 * SLOW)
+          machine.wait_until_succeeds("as-user rextile ls | grep -q survivor", timeout=10 * PATIENCE)
           rextile("show survivor")
           block = tab("survivor")["blocks"][0]
           wait_for(lambda: block in our_clients("address"), "the pane", 30)
@@ -1068,7 +1068,7 @@ pkgs.testers.runNixOSTest {
 
           focus(block)
           machine.send_chars("echo typed-once-back\n")
-          machine.wait_until_succeeds(f"as-user rex -S ${rexSocket} --autostart=false capture -b {block} | grep -q '^typed-once-back'", timeout=10 * SLOW)
+          machine.wait_until_succeeds(f"as-user rex -S ${rexSocket} --autostart=false capture -b {block} | grep -q '^typed-once-back'", timeout=10 * PATIENCE)
           assert "typed-while-away" not in rex(f"capture -b {block}")
 
           rex("kill survivor")
@@ -1076,7 +1076,7 @@ pkgs.testers.runNixOSTest {
 
       with subtest("a host's sessions show beside local ones, and outlast it going away"):
           machine.succeed("as-user systemd-run --user --unit=attic attic-server")
-          machine.wait_until_succeeds("test -S ${runtimeDir}/attic.sock", timeout=30 * SLOW)
+          machine.wait_until_succeeds("test -S ${runtimeDir}/attic.sock", timeout=30 * PATIENCE)
           host = rex_call("hosts.put", {"host": {"label": "attic", "endpoints": ["${atticSocket}"]}})["host"]
           attic("new upstairs")
           wait_for(lambda: (listed("upstairs") or {}).get("host") == "attic", "the host's session", 30)
@@ -1126,7 +1126,7 @@ pkgs.testers.runNixOSTest {
           wait_for(lambda: our_clients("title")[block].startswith(DISCONNECTED), "the host's pane to show it's disconnected")
           wait_for(lambda: hosts() == {"attic": False}, "the daemon to notice")
           assert connected(), "the local server is still there"
-          machine.wait_until_succeeds("as-user journalctl --user -u rextile -o cat | grep -q \"can't reach attic\"", timeout=10 * SLOW)
+          machine.wait_until_succeeds("as-user journalctl --user -u rextile -o cat | grep -q \"can't reach attic\"", timeout=10 * PATIENCE)
 
           # Started again while the host is away, the daemon keeps the host's window.
           machine.succeed("as-user systemctl --user restart rextile")
@@ -1154,7 +1154,7 @@ pkgs.testers.runNixOSTest {
       with subtest("a host over TLS stays up while idle, and comes back after the network drops"):
           machine.succeed("as-user systemd-run --user --unit=attic attic-server")
           machine.succeed("as-user systemd-run --user --unit=attic-tls attic-tls")
-          machine.wait_until_succeeds(f"as-user sh -c 'echo | timeout 2 openssl s_client -connect ${atticName}:{TLS_PORT} -verify_return_error' 2>/dev/null | grep -q 'Verify return code: 0'", timeout=30 * SLOW)
+          machine.wait_until_succeeds(f"as-user sh -c 'echo | timeout 2 openssl s_client -connect ${atticName}:{TLS_PORT} -verify_return_error' 2>/dev/null | grep -q 'Verify return code: 0'", timeout=30 * PATIENCE)
           host = rex_call("hosts.put", {"host": {"label": "attic", "endpoints": [f"${atticName}:{TLS_PORT}"]}})["host"]
           attic("new overtls")
           wait_for(lambda: (listed("overtls") or {}).get("host") == "attic", "the host's session", 30)
@@ -1190,7 +1190,7 @@ pkgs.testers.runNixOSTest {
           assert elapsed < 5 * SLOW, elapsed
           assert "Rex offline" in machine.succeed("cat /tmp/menu-entries")
           # Its reader learns that the daemon is gone, and can start it again.
-          machine.wait_until_fails("as-user systemctl --user is-active watch", timeout=10 * SLOW)
+          machine.wait_until_fails("as-user systemctl --user is-active watch", timeout=10 * PATIENCE)
 
       with subtest("a pane window that never opens is logged with its command"):
           machine.succeed(
@@ -1201,7 +1201,7 @@ pkgs.testers.runNixOSTest {
           rextile("new never-opens")
           machine.wait_until_succeeds(
               "as-user journalctl --user -u broken -o cat | grep \"window didn't open\" | grep -q no-such-terminal",
-              timeout=30 * SLOW,
+              timeout=30 * PATIENCE,
           )
           machine.succeed("as-user systemctl --user stop broken")
     '';

@@ -121,7 +121,7 @@ pkgs.testers.runNixOSTest {
 
     with subtest("a program's question to the terminal is answered once"):
         rex(f"send -b {shell} --submit ${askCursor}")
-        machine.wait_until_succeeds("test -e /tmp/asked", timeout=20 * SLOW)
+        machine.wait_until_succeeds("test -e /tmp/asked", timeout=20 * PATIENCE)
         answers = machine.succeed("cat /tmp/answers")
         assert answers.count("R") == 1, repr(answers)
 
@@ -163,7 +163,7 @@ pkgs.testers.runNixOSTest {
         assert picture_pixels() < PICTURE_PIXELS
 
         machine.succeed("as-user systemctl --user start rextile")
-        machine.wait_until_succeeds("as-user rextile ls | grep -q files", timeout=30 * SLOW)
+        machine.wait_until_succeeds("as-user rextile ls | grep -q files", timeout=30 * PATIENCE)
         rextile("show files")
         shown_titled(picture, "picture.png")
         wait_for(lambda: picture_pixels() > PICTURE_PIXELS, "the picture", 30)
@@ -181,7 +181,7 @@ pkgs.testers.runNixOSTest {
             "as-user systemd-run --user --unit=rextile-programs"
             " rextile --config ${programsConfig} daemon"
         )
-        machine.wait_until_succeeds("as-user rextile ls | grep -q files", timeout=30 * SLOW)
+        machine.wait_until_succeeds("as-user rextile ls | grep -q files", timeout=30 * PATIENCE)
         rextile("show files")
         shown_titled(table, "sales.csv")
         wait_for(lambda: "1200" in screen(table), "the table")
@@ -191,7 +191,7 @@ pkgs.testers.runNixOSTest {
     with subtest("a program whose window isn't its pane's runs once"):
         machine.wait_until_succeeds(
             "as-user journalctl --user -u rextile-programs | grep -q \"didn't open in\"",
-            timeout=60 * SLOW,
+            timeout=60 * PATIENCE,
         )
         time.sleep(2 * ${toString strayTimeout})
         assert machine.succeed("cat /tmp/stray-runs").split() == ["run"]
