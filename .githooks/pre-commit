@@ -7,8 +7,14 @@ cargo fmt --check || {
     exit 1
 }
 
+echo "Running nixfmt check..."
+nixfmt --check flake.nix commands.nix nix/*.nix nix/*/*.nix || {
+    echo "Format check failed. Run 'dev fmt' to fix."
+    exit 1
+}
+
 echo "Running cargo clippy..."
-cargo clippy -- -D warnings || {
+cargo clippy --all-targets -- -D warnings || {
     echo "Clippy check failed."
     exit 1
 }

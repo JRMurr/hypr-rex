@@ -115,6 +115,10 @@ in
     nixfmt flake.nix commands.nix nix/*.nix nix/*/*.nix
   '';
 
+  lint = command "lint" {
+    description = "what the pre-commit hook checks, which jj doesn't run";
+  } ''exec .githooks/pre-commit "$@"'';
+
   clippy = command "clippy" { } ''cargo clippy "$@"'';
 
   crates = command "crates" {
