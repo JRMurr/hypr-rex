@@ -11,7 +11,7 @@ let
   # Ghostty 1.4 takes no part in drags.
   kitty = ''${pkgs.lib.getExe pkgs.kitty} --class "$REXTILE_CLASS" rextile pane "$REX_SESSION" "$REX_BLOCK"'';
 
-  base = import ./vm/base.nix { inherit pkgs rex module; };
+  base = import ./base.nix { inherit pkgs rex module; };
 
   # Not a socket, so rextile takes its files for another machine's.
   remoteUrl = "http://127.0.0.1:7999";

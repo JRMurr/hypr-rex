@@ -7,16 +7,16 @@
   module,
 }:
 let
-  base = import ./vm/base.nix { inherit pkgs rex module; };
+  base = import ./base.nix { inherit pkgs rex module; };
   inherit (base)
     runtimeDir
     rexSocket
     menuConfig
+    atticSocket
     stubPicker
     ;
 
   # A second server, as another machine's would be; reached over its socket.
-  atticSocket = "unix://${runtimeDir}/attic.sock";
   atticServer = pkgs.writeShellScriptBin "attic-server" ''
     mkdir -p /tmp/attic/state
     : > /tmp/attic/init.lua
@@ -119,9 +119,7 @@ pkgs.testers.runNixOSTest {
       import shlex
 
       def tab(label):
-          listed = json.loads(rextile("ls --json"))
-          session = next(s for s in listed["sessions"] if s["label"] == label)
-          window = session["windows"][0]
+          window = listed(label)["windows"][0]
           window["panes"] = window["blocks"]
           window["blocks"] = [pane["block_id"] for pane in window["panes"]]
           return window
@@ -150,14 +148,6 @@ pkgs.testers.runNixOSTest {
               for c in clients
               if c["class"].startswith("dev.rextile.b")
           }
-
-      def session_id(label):
-          listed = json.loads(rextile("ls --json"))
-          return next(s["session_id"] for s in listed["sessions"] if s["label"] == label)
-
-      def rex_call(method, args):
-          # Forgetting a host whose network dropped takes Rex longer than its CLI waits.
-          return json.loads(rex(f"--timeout {30 * SLOW}s api call {method} '{json.dumps(args)}'"))
 
       def rex_layout(label):
           """The tab's tiled layout, as session.view gives it."""
@@ -281,7 +271,7 @@ pkgs.testers.runNixOSTest {
           """Another client takes every block in `work`; its client ID."""
           machine.succeed("rm -f /tmp/holder-id; as-user systemctl --user stop holder || true")
           machine.succeed(
-              "as-user systemd-run --user --unit=holder python3 ${./vm/hold-blocks.py} "
+              "as-user systemd-run --user --unit=holder python3 ${./hold-blocks.py} "
               f"${runtimeDir}/rex.sock {session_id('work')} /tmp/holder-id"
           )
           machine.wait_until_succeeds("test -s /tmp/holder-id", timeout=10 * SLOW)
@@ -540,7 +530,7 @@ pkgs.testers.runNixOSTest {
           rex("new quiet")
           machine.wait_until_succeeds("as-user rextile ls | grep -q quiet", timeout=10 * SLOW)
           assert tab("quiet")["status"]["state"] == "idle", tab("quiet")
-          rex(f"send -b {tab('quiet')['blocks'][0]} --submit 'sh ${./vm/report-blocked.sh}'")
+          rex(f"send -b {tab('quiet')['blocks'][0]} --submit 'sh ${./report-blocked.sh}'")
 
           def asks_approval():
               quiet = tab("quiet")
@@ -580,7 +570,7 @@ pkgs.testers.runNixOSTest {
           assert not streamed("streamed")["shown"], streamed("streamed")
 
           agent = streamed("streamed")["blocks"][0]["block_id"]
-          rex(f"send -b {agent} --submit 'sh ${./vm/report-done.sh}'")
+          rex(f"send -b {agent} --submit 'sh ${./report-done.sh}'")
           wait_for(lambda: streamed("streamed")["status"]["state"] == "working", "the agent to work")
           assert not streamed("streamed")["unseen_done"], streamed("streamed")
           wait_for(lambda: streamed("streamed")["unseen_done"], "the agent to finish unseen")
@@ -621,9 +611,9 @@ pkgs.testers.runNixOSTest {
           wait_for(lambda: told([e for _, e in hooked()], "session_created", session="evented"), "the hook")
           assert all(name == e["event"] for name, e in hooked()), hooked()
 
-          evented = next(s for s in json.loads(rextile("ls --json"))["sessions"] if s["label"] == "evented")
+          evented = listed("evented")
           agent = evented["windows"][0]["blocks"][0]["block_id"]
-          rex(f"send -b {agent} --submit 'sh ${./vm/report-done.sh}'")
+          rex(f"send -b {agent} --submit 'sh ${./report-done.sh}'")
           wait_for(lambda: told(streamed_events(), "notice", session="evented", level="working"), "working")
           wait_for(lambda: told(streamed_events(), "notice", session="evented", level="done"), "done")
           assert told([e for _, e in hooked()], "notice", level="done"), hooked()
@@ -649,7 +639,7 @@ pkgs.testers.runNixOSTest {
 
           rextile("new-tab after")
           wait_panes(1)
-          opened = next(w for w in json.loads(rextile("ls --json"))["sessions"] if w["label"] == "after")["windows"]
+          opened = listed("after")["windows"]
           assert len(opened) == 2, opened
           rextile(f"close-tab {next(w['window_id'] for w in opened if w['shown'])}")
           wait_panes(0)
@@ -678,7 +668,7 @@ pkgs.testers.runNixOSTest {
           menu("New session", "menu-tabs")
           menu("New tab", "menu-tabs")
           wait_panes(2)
-          first = json.loads(rextile("ls --json"))
+          first = listing()
           first = next(s for s in first["sessions"] if s["label"] == "menu-tabs")["windows"][0]["name"]
           menu("Rename", f"{first} · menu-tabs", "first")
           assert tab("menu-tabs")["label"] == "first", tab("menu-tabs")
@@ -693,8 +683,7 @@ pkgs.testers.runNixOSTest {
 
       with subtest("move-tab reorders tabs, and moves one to another session, shown there"):
           def tabs(label):
-              listed = json.loads(rextile("ls --json"))
-              return next(s for s in listed["sessions"] if s["label"] == label)["windows"]
+              return listed(label)["windows"]
 
           def ids(label):
               return [w["window_id"] for w in tabs(label)]
@@ -757,7 +746,7 @@ pkgs.testers.runNixOSTest {
           return machine.succeed("as-user systemctl --user show -p MainPID --value rextile").strip()
 
       def connected():
-          return json.loads(rextile("ls --json"))["connected"]
+          return listing()["connected"]
 
       PROXY = "${runtimeDir}/proxy.sock"
       PANE_OUT = "/tmp/pane.out"
@@ -863,16 +852,6 @@ pkgs.testers.runNixOSTest {
 
           rex("kill survivor")
           wait_for(lambda: block not in our_clients("address"), "the pane to close")
-
-      def attic(args):
-          return machine.succeed(f"as-user rex -S ${atticSocket} --autostart=false {args}")
-
-      def hosts():
-          return {h["label"]: h["connected"] for h in json.loads(rextile("ls --json"))["hosts"]}
-
-      def listed(label):
-          sessions = json.loads(rextile("ls --json"))["sessions"]
-          return next((s for s in sessions if s["label"] == label), None)
 
       with subtest("a host's sessions show beside local ones, and outlast it going away"):
           machine.succeed("as-user systemd-run --user --unit=attic attic-server")

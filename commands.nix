@@ -112,7 +112,7 @@ in
 
   fmt = command "fmt" { } ''
     cargo fmt "$@"
-    nixfmt flake.nix commands.nix nix/*.nix
+    nixfmt flake.nix commands.nix nix/*.nix nix/*/*.nix
   '';
 
   clippy = command "clippy" { } ''cargo clippy "$@"'';

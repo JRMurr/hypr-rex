@@ -6,7 +6,7 @@
   module,
 }:
 let
-  base = import ./vm/base.nix {
+  base = import ./base.nix {
     inherit pkgs rex module;
     compositor = "sway";
   };
@@ -92,11 +92,8 @@ pkgs.testers.runNixOSTest {
         [(name, _)] = visible().values()
         return name
 
-    def session(label):
-        return next(s for s in json.loads(rextile("ls --json"))["sessions"] if s["label"] == label)
-
     def tab(label):
-        return session(label)["windows"][0]
+        return listed(label)["windows"][0]
 
     def blocks(label):
         return [b["block_id"] for b in tab(label)["blocks"]]
@@ -163,15 +160,15 @@ pkgs.testers.runNixOSTest {
 
     with subtest("a pane takes its block back when it gains focus"):
         def owner(block):
-            args = {"session_id": session("work")["session_id"], "block_id": block, "args": {}}
+            args = {"session_id": session_id("work"), "block_id": block, "args": {}}
             return json.loads(rex(f"api call com.superlogical.terminal.size '{json.dumps(args)}'"))["owner"]
 
         rextile("show work")
         second = next(b for b in blocks("work") if b != first)
         sway(f'[app_id="{window_of(second)}"] focus')
         machine.succeed(
-            "as-user systemd-run --user --unit=holder python3 ${./vm/hold-blocks.py} "
-            f"${base.runtimeDir}/rex.sock {session('work')['session_id']} /tmp/holder-id"
+            "as-user systemd-run --user --unit=holder python3 ${./hold-blocks.py} "
+            f"${base.runtimeDir}/rex.sock {session_id('work')} /tmp/holder-id"
         )
         machine.wait_until_succeeds("test -s /tmp/holder-id", timeout=10 * SLOW)
         holder = machine.succeed("cat /tmp/holder-id")
@@ -195,9 +192,6 @@ pkgs.testers.runNixOSTest {
         rextile("undo-close")
         wait_panes(2)
 
-    def rex_call(method, args):
-        return json.loads(rex(f"api call {method} '{json.dumps(args)}'"))
-
     def rex_tree(label):
         """The tab's splits as Rex has them: a block, or (direction, ratio, before, after)."""
         def read(node):
@@ -206,7 +200,7 @@ pkgs.testers.runNixOSTest {
             split = node["split"]
             return (split["direction"], split["ratio"], read(split["before"]), read(split["after"]))
 
-        view = rex_call("session.view", {"session_id": session(label)["session_id"]})
+        view = rex_call("session.view", {"session_id": session_id(label)})
         return read(next(l for l in view["windows"][0]["layers"] if l["kind"] == "tiled")["layout"])
 
     def sway_tree(label):
@@ -259,7 +253,7 @@ pkgs.testers.runNixOSTest {
         machine.screenshot("mirrored")
 
         left, top, bottom = blocks("mirrored")
-        ids = {"session_id": session("mirrored")["session_id"]}
+        ids = {"session_id": session_id("mirrored")}
         sway(f'[app_id="{window_of(top)}"] focus')
         rex_call("session.resize_pane", ids | {
             "direction": "horizontal", "before_block_id": left, "after_block_id": top, "ratio": 0.6125,

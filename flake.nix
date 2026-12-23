@@ -50,8 +50,8 @@
       ...
     }:
     {
-      nixosModules.default = import ./nix/module.nix { inherit self; };
-      homeManagerModules.default = import ./nix/hm-module.nix { inherit self; };
+      nixosModules.default = import ./nix/modules/nixos.nix { inherit self; };
+      homeManagerModules.default = import ./nix/modules/home-manager.nix { inherit self; };
     }
     // flake-utils.lib.eachDefaultSystem (
       system:
@@ -72,6 +72,16 @@
             ghostty
             ;
         };
+        vmTest =
+          file: args:
+          import file (
+            {
+              inherit pkgs;
+              rex = rex.packages.${system}.rex;
+              module = self.nixosModules.default;
+            }
+            // args
+          );
       in
       {
         formatter = pkgs.nixfmt;
@@ -110,43 +120,14 @@
         checks =
           rustAttrs.checks
           // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
-            vm = import ./nix/vm-test.nix {
-              inherit pkgs;
-              rex = rex.packages.${system}.rex;
-              module = self.nixosModules.default;
-            };
-            vm-sway = import ./nix/vm-sway-test.nix {
-              inherit pkgs;
-              rex = rex.packages.${system}.rex;
-              module = self.nixosModules.default;
-            };
-            vm-dms = import ./nix/vm-dms-test.nix {
-              inherit pkgs;
-              rex = rex.packages.${system}.rex;
-              module = self.nixosModules.default;
-            };
-            vm-open = import ./nix/vm-open-test.nix {
-              inherit pkgs;
-              rex = rex.packages.${system}.rex;
-              module = self.nixosModules.default;
-            };
-            vm-ssh = import ./nix/vm-ssh-test.nix {
-              inherit pkgs;
-              rex = rex.packages.${system}.rex;
-              module = self.nixosModules.default;
-            };
-            vm-viewer = import ./nix/vm-viewer-test.nix {
-              inherit pkgs;
-              rex = rex.packages.${system}.rex;
-              module = self.nixosModules.default;
-            };
-            vm-drag = import ./nix/vm-drag-test.nix {
-              inherit pkgs;
-              inherit (rustAttrs) mountTests;
-              rex = rex.packages.${system}.rex;
-              module = self.nixosModules.default;
-            };
-            hm-module = import ./nix/hm-test.nix {
+            vm = vmTest ./nix/vm/hyprland.nix { };
+            vm-sway = vmTest ./nix/vm/sway.nix { };
+            vm-dms = vmTest ./nix/vm/dms.nix { };
+            vm-open = vmTest ./nix/vm/open.nix { };
+            vm-ssh = vmTest ./nix/vm/ssh.nix { };
+            vm-viewer = vmTest ./nix/vm/viewer.nix { };
+            vm-drag = vmTest ./nix/vm/drag.nix { inherit (rustAttrs) mountTests; };
+            hm-module = import ./nix/modules/home-manager-test.nix {
               inherit pkgs home-manager;
               module = self.homeManagerModules.default;
             };

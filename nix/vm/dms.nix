@@ -6,7 +6,7 @@
   module,
 }:
 let
-  base = import ./vm/base.nix { inherit pkgs rex module; };
+  base = import ./base.nix { inherit pkgs rex module; };
 
   settings = (pkgs.formats.json { }).generate "settings.json" {
     configVersion = 42;
@@ -69,12 +69,8 @@ pkgs.testers.runNixOSTest {
       start_session()
       machine.wait_until_succeeds("as-user rextile ls --json", timeout=30 * SLOW)
 
-      def listing():
-          return json.loads(rextile("ls --json"))
-
       def tab(label):
-          session = next(s for s in listing()["sessions"] if s["label"] == label)
-          return session["windows"][0]
+          return listed(label)["windows"][0]
 
       def overview():
           return listing()["overview"]
@@ -165,9 +161,6 @@ pkgs.testers.runNixOSTest {
       def sessions():
           return {s["label"]: s["windows"] for s in listing()["sessions"]}
 
-      def session_id(label):
-          return next(s["session_id"] for s in listing()["sessions"] if s["label"] == label)
-
       def icon_pixels(screenshot):
           """How much of a screenshot is in the icon's colour."""
           share = subprocess.check_output([
@@ -186,7 +179,7 @@ pkgs.testers.runNixOSTest {
       rex("new agent")
       wait_for(lambda: len(listing()["sessions"]) == 2, "the sessions")
       block = tab("agent")["blocks"][0]["block_id"]
-      rex(f"send -b {block} --submit 'sh ${./vm/report-blocked.sh}'")
+      rex(f"send -b {block} --submit 'sh ${./report-blocked.sh}'")
       wait_for(lambda: overview()["counts"]["needs_user"] == 1, "the report")
 
       machine.succeed(
@@ -336,7 +329,7 @@ pkgs.testers.runNixOSTest {
           time.sleep(3)
           assert asked() == before, (asked(), before)
 
-          session = next(s["session_id"] for s in listing()["sessions"] if s["label"] == "quiet")
+          session = session_id("quiet")
           rextile(f"rename {session} calmer")
           wait_for(lambda: asked() > before, "the actions to be asked for again")
           rextile(f"rename {session} quiet")
@@ -460,12 +453,6 @@ pkgs.testers.runNixOSTest {
           time.sleep(1)
           click()
           time.sleep(1)
-
-      def hosts():
-          return {h["label"]: h["connected"] for h in listing()["hosts"]}
-
-      def attic(args):
-          return machine.succeed(f"as-user rex -S ${base.atticSocket} --autostart=false {args}")
 
       with subtest("the footer adds a host, a right click opens a port of its pane here, and both go again"):
           machine.succeed("as-user systemd-run --user --unit=attic attic-isolated")

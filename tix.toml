@@ -1,6 +1,6 @@
 # nix/ helper files are callPackage-style.
 [context.callpackage]
-includes = ["nix/*.nix"]
+includes = ["nix/*.nix", "nix/modules/*.nix", "nix/vm/*.nix"]
 stubs = ["@callpackage"]
 
 # nargs dev commands. .nargs/ is linked by the dev shell's shellHook.
@@ -9,5 +9,5 @@ includes = ["commands.nix"]
 stubs = ["./.nargs/nargs.tix"]
 
 [project]
-includes = ["nix/*.nix", "nix/vm/*.nix", "flake.nix", "default.nix", "commands.nix"]
+includes = ["nix/*.nix", "nix/modules/*.nix", "nix/vm/*.nix", "flake.nix", "default.nix", "commands.nix"]
 excludes = ["result", ".direnv", ".claude"]

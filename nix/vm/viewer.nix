@@ -6,7 +6,7 @@
   module,
 }:
 let
-  base = import ./vm/base.nix { inherit pkgs rex module; };
+  base = import ./base.nix { inherit pkgs rex module; };
 
   # One color that nothing else on screen has.
   pictureColor = "#FF00C8";
@@ -76,7 +76,7 @@ pkgs.testers.runNixOSTest {
     PICTURE_PIXELS = 1000
 
     def blocks():
-        sessions = json.loads(rextile("ls --json"))["sessions"]
+        sessions = listing()["sessions"]
         return [b["block_id"] for s in sessions for w in s["windows"] for b in w["blocks"]]
 
     def titles():

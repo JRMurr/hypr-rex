@@ -6,7 +6,7 @@
   module,
 }:
 let
-  base = import ./vm/base.nix { inherit pkgs rex module; };
+  base = import ./base.nix { inherit pkgs rex module; };
   keys = import "${pkgs.path}/nixos/tests/ssh-keys.nix" pkgs;
 in
 pkgs.testers.runNixOSTest {
@@ -45,10 +45,6 @@ pkgs.testers.runNixOSTest {
 
     def studio_rex(args):
         return machine.succeed(f"as-user rex -S {STUDIO} --autostart=false {args}")
-
-    def listed(label):
-        sessions = json.loads(rextile("ls --json"))["sessions"]
-        return next((s for s in sessions if s["label"] == label), None)
 
     def logged(text):
         machine.wait_until_succeeds(f"journalctl -b | grep -F {shlex.quote(text)}", timeout=30 * SLOW)

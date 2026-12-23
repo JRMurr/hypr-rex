@@ -141,6 +141,27 @@ in
     def rextile(args):
         return machine.succeed(f"as-user rextile {args}")
 
+    def attic(args):
+        return machine.succeed(f"as-user rex -S ${atticSocket} --autostart=false {args}")
+
+    def rex_call(method, args):
+        # Forgetting a host whose network dropped takes Rex longer than its CLI waits.
+        return json.loads(rex(f"--timeout {30 * SLOW}s api call {method} '{json.dumps(args)}'"))
+
+    def listing():
+        return json.loads(rextile("ls --json"))
+
+    def listed(label):
+        """The session of this label, if any."""
+        return next((s for s in listing()["sessions"] if s["label"] == label), None)
+
+    def session_id(label):
+        return listed(label)["session_id"]
+
+    def hosts():
+        """Whether each host is connected, by label."""
+        return {h["label"]: h["connected"] for h in listing()["hosts"]}
+
     def menu(*picks, flags=""):
         """Runs the menu, whose picker picks each line of `picks` in turn."""
         lines = " ".join(f"'{p}'" for p in picks)

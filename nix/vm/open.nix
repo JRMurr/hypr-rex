@@ -7,7 +7,7 @@
   module,
 }:
 let
-  base = import ./vm/base.nix { inherit pkgs rex module; };
+  base = import ./base.nix { inherit pkgs rex module; };
   inherit (base) atticSocket;
 in
 pkgs.testers.runNixOSTest {
@@ -32,16 +32,6 @@ pkgs.testers.runNixOSTest {
     ${base.prelude}
     start_session()
     machine.wait_until_succeeds("as-user rextile ls --json", timeout=30 * SLOW)
-
-    def rex_call(method, args):
-        return json.loads(rex(f"api call {method} '{json.dumps(args)}'"))
-
-    def attic(args):
-        return machine.succeed(f"as-user rex -S ${atticSocket} --autostart=false {args}")
-
-    def listed(label):
-        sessions = json.loads(rextile("ls --json"))["sessions"]
-        return next((s for s in sessions if s["label"] == label), None)
 
     def show(label):
         """Shows a session; its only pane's block."""
@@ -176,7 +166,7 @@ pkgs.testers.runNixOSTest {
             return [h["label"] for h in rex_call("hosts.list", {})["hosts"]]
 
         def connected(label):
-            return any(h["label"] == label and h["connected"] for h in json.loads(rextile("ls --json"))["hosts"])
+            return hosts().get(label, False)
 
         menu("Add host", "den ${atticSocket}")
         assert "den" in labels(), labels()
