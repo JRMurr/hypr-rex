@@ -133,6 +133,7 @@ mod tests {
     /// helpers do what Hyprland's do.
     const FAKE_HL: &str = r#"
         fake = { rules = {}, events = {}, messages = {}, windows = {}, on = {} }
+        fake.cursor = { x = 0, y = 0 }
         hl = {
             layout = { register = function(name, provider)
                 assert(fake.provider == nil, "registered twice")
@@ -206,14 +207,36 @@ mod tests {
             return placed
         end
 
-        -- The user picks a tiled window up at (x, y), and Hyprland floats it.
-        function fake.lift(class, workspace, x, y)
+        -- The user picks a tiled window up at (x, y).
+        function fake.grab(x, y)
             fake.cursor = { x = x, y = y }
+            fake.active = nil
+        end
+
+        -- It has the focus from here on.
+        function fake.focus(class, workspace)
+            local x, y = fake.cursor.x, fake.cursor.y
             fake.active = {
                 class = class, address = "0xa", floating = true, workspace = { name = workspace },
                 at = { x = x - 50, y = y - 50 }, size = { x = 400, y = 400 },
             }
+        end
+
+        -- The window follows the cursor.
+        function fake.move(x, y)
+            fake.cursor = { x = x, y = y }
+            fake.active.at = { x = x - 50, y = y - 50 }
+        end
+
+        -- Hyprland tells that it floats the window.
+        function fake.floated()
             fake.on["window.update_state"](fake.active, { float = true })
+        end
+
+        function fake.lift(class, workspace, x, y)
+            fake.grab(x, y)
+            fake.focus(class, workspace)
+            fake.floated()
         end
 
         function fake.message(workspace, classes, area, active, msg)
@@ -222,6 +245,15 @@ mod tests {
             return fake.provider.layout_msg(ctx, msg)
         end
     "#;
+
+    /// How late Hyprland tells that it floats a window that is picked up.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Lag {
+        None,
+        UntilThere,
+        /// Tiled again before Hyprland got to it.
+        Forever,
+    }
 
     const WORKSPACE: &str = "special:rex-1-1";
     const AREA: Rect = Rect {
@@ -338,19 +370,23 @@ mod tests {
         }
 
         /// Pick `block` up from among `all` at `from`, let go at `to`, and tile it again.
-        fn carry(&self, all: &[&str], block: &str, from: (f64, f64), to: (f64, f64)) {
+        fn carry(&self, all: &[&str], block: &str, from: (f64, f64), to: (f64, f64), told: Lag) {
+            let class = lua_string(&block_class(block));
+            let (x, y) = from;
+            self.run(&format!("fake.grab({x}, {y})"));
             let others: Vec<&str> = all.iter().copied().filter(|b| *b != block).collect();
             if !others.is_empty() {
                 self.arrange(&others);
             }
-            let class = lua_string(&block_class(block));
-            let (x, y) = from;
-            self.run(&format!(
-                "fake.lift({class}, {}, {x}, {y})",
-                lua_string(WORKSPACE)
-            ));
+            self.run(&format!("fake.focus({class}, {})", lua_string(WORKSPACE)));
+            if told == Lag::None {
+                self.run("fake.floated()");
+            }
             let (x, y) = to;
-            self.run(&format!("fake.cursor = {{ x = {x}, y = {y} }}"));
+            self.run(&format!("fake.move({x}, {y})"));
+            if told == Lag::UntilThere {
+                self.run("fake.floated()");
+            }
             self.arrange(all);
             self.run("fake.active.floating = false; rextile.drag_end()");
         }
@@ -532,6 +568,17 @@ mod tests {
 
         let placed = hypr.arrange(&["block:a", "block:b", "block:c"]);
         assert_eq!(placed["block:a"].w, 384.0);
+    }
+
+    /// Hyprland runs on when rextile is updated from a version that listened to nothing.
+    #[test]
+    fn a_newer_version_listens_too() {
+        let hypr = Hyprland::new();
+        hypr.run("rextile.listening = nil; fake.on = {}");
+
+        hypr.run(SCRIPT);
+
+        hypr.run("assert(fake.on['window.update_state'])");
     }
 
     #[test]
@@ -756,12 +803,33 @@ mod tests {
             hypr.show(WORKSPACE);
             hypr.arrange(&all);
 
-            hypr.carry(&all, "block:a", (100.0, 100.0), to);
+            hypr.carry(&all, "block:a", (100.0, 100.0), to, Lag::None);
 
             let events = hypr.events();
             assert_eq!(told(&events[0]), Some(Told::Held("block:a".into())));
             assert_eq!(events.len(), 2, "{events:?}");
             assert_eq!(parse(&events[1]), Some(wanted), "{to:?}");
+        }
+    }
+
+    /// Hyprland tells of the lift once it has gone through the input that waits.
+    #[test]
+    fn a_drop_counts_however_late_hyprland_tells_of_the_lift() {
+        let all = ["block:a", "block:b", "block:c"];
+        for lag in [Lag::UntilThere, Lag::Forever] {
+            let hypr = Hyprland::new();
+            hypr.set(&mirrored());
+            hypr.show(WORKSPACE);
+            hypr.arrange(&all);
+
+            hypr.carry(&all, "block:a", (100.0, 100.0), (640.0, 600.0), lag);
+
+            let swap = Intent::Swap {
+                block: "block:a".into(),
+                other: "block:c".into(),
+            };
+            let last = hypr.events().last().and_then(|e| parse(e));
+            assert_eq!(last, Some(swap), "{lag:?}");
         }
     }
 
@@ -779,7 +847,7 @@ mod tests {
             hypr.show(WORKSPACE);
             hypr.arrange(&all);
 
-            hypr.carry(&all, "block:a", from, to);
+            hypr.carry(&all, "block:a", from, to, Lag::None);
 
             let told: Vec<_> = hypr.events().iter().map(|e| told(e)).collect();
             assert_eq!(
@@ -872,15 +940,25 @@ mod tests {
             true => BTreeMap::new(),
             false => hypr.arrange(&others),
         };
+        let from = hypr.arrange(&refs)[&block];
+        let from = (from.x + from.w / 2.0, from.y + from.h / 2.0);
         let x = f64::from(tc.draw(gs::integers::<u16>().max_value(1279)));
         let y = f64::from(tc.draw(gs::integers::<u16>().max_value(799)));
-        hypr.carry(&refs, &block, (2000.0, 2000.0), (x, y));
+        let lags = vec![Lag::None, Lag::UntilThere, Lag::Forever];
+        let lag = tc.draw(gs::sampled_from(lags));
+        hypr.carry(&refs, &block, from, (x, y), lag);
 
-        let events = hypr.events();
-        assert_eq!(events.len(), 2, "{events:?}");
-        assert_eq!(told(&events[0]), Some(Told::Held(block.clone())));
-        let Some(intent) = parse(&events[1]) else {
-            assert_eq!(told(&events[1]), Some(Told::Dropped(block)));
+        let mut events = hypr.events();
+        if lag == Lag::Forever && others.is_empty() {
+            assert!(events.is_empty(), "{events:?}");
+            return;
+        }
+        if lag != Lag::Forever {
+            assert_eq!(told(&events.remove(0)), Some(Told::Held(block.clone())));
+        }
+        assert_eq!(events.len(), 1, "{events:?}");
+        let Some(intent) = parse(&events[0]) else {
+            assert_eq!(told(&events[0]), Some(Told::Dropped(block)));
             return;
         };
         let [dropped, other] = intent.blocks()[..] else {

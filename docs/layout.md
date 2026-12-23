@@ -38,7 +38,8 @@ new tree back:
 | `hl.dsp.window.drag()` / `.resize()` on a floating pane, then `rextile.drag_end()` | moves or resizes it |
 | `hl.dsp.window.drag()` on a tiled pane, then `rextile.drag_end()` | moves it beside the pane it is dropped on, or swaps the two |
 
-Hyprland's own resize and move by key do nothing to a Rex tab's tiled panes: Lua layouts don't see them.
+Hyprland's own resize and move by key do nothing to a Rex tab's tiled panes: Lua layouts don't see
+them.
 
 ## Sway
 

@@ -36,17 +36,23 @@ pkgs.testers.runNixOSTest {
     def beside(before, after, direction="horizontal", ratio=0.5):
         return {"split": {"direction": direction, "ratio": ratio, "before": before, "after": after}}
 
-    def send(kind, down, **data):
+    def send(kind, **data):
         assert machine.qmp_client
         # The driver's types know only text arguments; what JSON gives fits any.
-        event = {"type": kind, "data": {"down": down} | data}
+        event = {"type": kind, "data": data}
         machine.qmp_client.send("input-send-event", json.loads(json.dumps({"events": [event]})))
 
+    def glide(x, y):
+        """Like point(), by the mouse itself, which reaches over both monitors."""
+        ends = [("x", x / (2 * 1280)), ("y", y / 800)]
+        for axis, share in ends:
+            send("abs", axis=axis, value=round(share * 0x7FFF))
+
     def key(name, down):
-        send("key", down, key={"type": "qcode", "data": name})
+        send("key", down=down, key={"type": "qcode", "data": name})
 
     def button(name, down):
-        send("btn", down, button=name)
+        send("btn", down=down, button=name)
 
     def clients():
         return {c["class"]: c for c in json.loads(machine.succeed("as-user hyprctl clients -j"))}
@@ -157,6 +163,37 @@ pkgs.testers.runNixOSTest {
         drag(middle(a), (1240, 400), first_up=SUPER)
         rex_has(session, ("horizontal", b, a), start[1])
         drag(middle(b), (640, 400), first_up=SUPER)
+        rex_has(session, *start)
+
+    with subtest("a pane goes where it is dropped, however far behind Hyprland is"):
+        def stalled(*steps):
+            """Hyprland finds all of these waiting at once."""
+            [hyprland] = json.loads(machine.succeed("as-user hyprctl instances -j"))
+            machine.succeed(f"kill -STOP {hyprland['pid']}")
+            for step in steps:
+                step()
+                time.sleep(0.05)
+            machine.succeed(f"kill -CONT {hyprland['pid']}")
+            time.sleep(1)
+
+        def carried(start, end):
+            glide(*start)
+            time.sleep(0.3)
+            at = json.loads(machine.succeed("as-user hyprctl cursorpos -j"))
+            assert abs(at["x"] - start[0]) < 3 and abs(at["y"] - start[1]) < 3, (at, start)
+            key(SUPER, True)
+            time.sleep(0.3)
+            return [lambda: button(LEFT, True), lambda: glide(640, 420), lambda: glide(*end)]
+
+        def let_go():
+            button(LEFT, False)
+
+        stalled(*carried(middle(a), (1240, 400)))
+        let_go()
+        key(SUPER, False)
+        rex_has(session, ("horizontal", b, a), start[1])
+        stalled(*carried(middle(b), (1240, 400)), let_go)
+        key(SUPER, False)
         rex_has(session, *start)
 
     with subtest("a border follows the mouse, gaps and all"):
