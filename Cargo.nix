@@ -139,6 +139,7 @@ let
       "rex-client" = "rex-client";
       "rex-fake" = "rex-fake";
       "rextile" = "rextile";
+      "rextile-mount" = "rextile-mount";
       "rextile-vt" = "rextile-vt";
       "rextile-wm" = "rextile-wm";
     };
@@ -1992,6 +1993,50 @@ let
         authors = [ "Steven Fackler <sfackler@gmail.com>" ];
 
       };
+      "fuser" = rec {
+        crateName = "fuser";
+        version = "0.23.0";
+        edition = "2024";
+        readme = "README.md";
+        sha256 = "1a678y5d05mq68ls8smq6zbw77smxfci6p699h0nhvvffmlbnaii";
+        authors = [ "Christopher Berner <me@cberner.com>" ];
+        dependencies = [
+          "bitflags"
+          "libc"
+          "log"
+          {
+            name = "nix";
+            packageId = "nix";
+            features = [
+              "feature"
+              "fs"
+              "user"
+              "poll"
+              "socket"
+              "uio"
+              "mount"
+              "process"
+              "ioctl"
+              "resource"
+              "signal"
+            ];
+          }
+          "parking_lot"
+          "smallvec"
+          {
+            name = "zerocopy";
+            packageId = "zerocopy";
+            features = [ "derive" ];
+          }
+        ];
+        features = {
+          "default" = [ ];
+          "serde" = [ "dep:serde" ];
+          "serializable" = [ "serde" ];
+          "tokio" = [ "dep:tokio" ];
+        };
+        resolvedDefaultFeatures = [ "default" ];
+      };
       "futures-core" = rec {
         crateName = "futures-core";
         version = "0.3.34";
@@ -3131,6 +3176,21 @@ let
           "std"
         ];
       };
+      "memoffset" = rec {
+        crateName = "memoffset";
+        version = "0.9.1";
+        edition = "2015";
+        readme = "README.md";
+        sha256 = "12i17wh9a9plx869g7j4whf62xw68k5zd4k0k5nh6ys5mszid028";
+        authors = [ "Gilad Naaman <gilad.naaman@gmail.com>" ];
+        buildDependencies = [
+          "autocfg"
+        ];
+        features = {
+          "default" = [ ];
+        };
+        resolvedDefaultFeatures = [ "default" ];
+      };
       "miniz_oxide 0.8.9" = rec {
         crateName = "miniz_oxide";
         version = "0.8.9";
@@ -3498,6 +3558,11 @@ let
             packageId = "libc";
             features = [ "extra_traits" ];
           }
+          {
+            name = "memoffset";
+            packageId = "memoffset";
+            optional = true;
+          }
         ];
         buildDependencies = [
           "cfg_aliases"
@@ -3523,7 +3588,21 @@ let
             "uio"
           ];
         };
-        resolvedDefaultFeatures = [ "fs" ];
+        resolvedDefaultFeatures = [
+          "default"
+          "feature"
+          "fs"
+          "ioctl"
+          "memoffset"
+          "mount"
+          "poll"
+          "process"
+          "resource"
+          "signal"
+          "socket"
+          "uio"
+          "user"
+        ];
       };
       "num-modular" = rec {
         crateName = "num-modular";
@@ -4227,6 +4306,77 @@ let
               "pty"
               "termios"
             ];
+          }
+        ];
+
+      };
+      "rextile-mount" = rec {
+        crateName = "rextile-mount";
+        version = "0.1.0";
+        edition = "2024";
+        crateBin = [
+          {
+            name = "rextile-mount";
+            path = "src/main.rs";
+            requiredFeatures = [ ];
+          }
+        ];
+        hasLib = false;
+        integrationTestNames = [ "cleanup" ];
+        testTargets = [
+          {
+            name = "cleanup";
+            path = "tests/cleanup.rs";
+            requiredFeatures = [ ];
+          }
+        ];
+        examples = [ ];
+        benches = [ ];
+        sourceRoots = [
+          "src/main.rs"
+          "tests/cleanup.rs"
+        ];
+        localCrate = "/crates/rextile-mount";
+        libName = "rextile-mount";
+        dependencies = [
+          "anyhow"
+          {
+            name = "clap";
+            packageId = "clap";
+            features = [
+              "derive"
+              "env"
+            ];
+          }
+          "fuser"
+          "rex-client"
+          {
+            name = "serde";
+            packageId = "serde";
+            features = [ "derive" ];
+          }
+          "serde_json"
+          {
+            name = "tokio";
+            packageId = "tokio";
+            features = [
+              "io-std"
+              "io-util"
+              "macros"
+              "rt"
+              "signal"
+              "sync"
+              "time"
+            ];
+          }
+        ];
+        devDependencies = [
+          "hegeltest"
+          "rex-fake"
+          {
+            name = "rustix";
+            packageId = "rustix";
+            features = [ "process" ];
           }
         ];
 
@@ -8193,6 +8343,58 @@ let
           "default"
           "unsupported"
         ];
+      };
+      "zerocopy" = rec {
+        crateName = "zerocopy";
+        version = "0.8.66";
+        edition = "2021";
+        readme = "README.md";
+        sha256 = "0apldxqs5yj8qq99ldlsb8cbfjix9f2n1bq8qb38rz0lxrmaia6b";
+        dependencies = [
+          {
+            name = "zerocopy-derive";
+            packageId = "zerocopy-derive";
+            optional = true;
+          }
+          {
+            name = "zerocopy-derive";
+            packageId = "zerocopy-derive";
+            target = { target, features }: false;
+          }
+        ];
+        features = {
+          "__internal_use_only_features_that_work_on_stable" = [
+            "alloc"
+            "derive"
+            "simd"
+            "std"
+          ];
+          "derive" = [ "zerocopy-derive" ];
+          "simd-nightly" = [ "simd" ];
+          "std" = [ "alloc" ];
+          "zerocopy-derive" = [ "dep:zerocopy-derive" ];
+        };
+        resolvedDefaultFeatures = [
+          "derive"
+          "zerocopy-derive"
+        ];
+      };
+      "zerocopy-derive" = rec {
+        crateName = "zerocopy-derive";
+        version = "0.8.66";
+        edition = "2021";
+        sha256 = "152zqmh8f9dw9r8aifajs9q24i3pz4108ybj8p5wzcyfjqxwm6zq";
+        procMacro = true;
+        dependencies = [
+          "proc-macro2"
+          "quote"
+          {
+            name = "syn";
+            packageId = "syn 2.0.119";
+            features = [ "full" ];
+          }
+        ];
+
       };
       "zeroize" = rec {
         crateName = "zeroize";

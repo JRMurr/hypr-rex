@@ -4,6 +4,8 @@
   pkgs,
   rex,
   module,
+  # Those of rextile-mount, which need FUSE.
+  mountTests,
 }:
 let
   # Ghostty 1.4 takes no part in drags.
@@ -27,6 +29,7 @@ pkgs.testers.runNixOSTest {
     imports = [ base.machine ];
     services.rextile = {
       enable = true;
+      mount.enable = true;
       settings = {
         server = base.rexSocket;
         programs = {
@@ -53,6 +56,13 @@ pkgs.testers.runNixOSTest {
       ${base.prelude}
       start_session()
       machine.wait_until_succeeds("as-user rextile ls --json", timeout=30 * SLOW)
+
+      with subtest("rextile-mount leaves nothing behind"):
+          ran = machine.succeed(
+              "for tests in ${mountTests}/tests/*; do"
+              "  as-user env HEGEL_TEST_CASES=50 $tests --ignored 2>&1 || exit 1; done"
+          )
+          assert "3 passed" in ran, ran
 
       import re
 
@@ -125,7 +135,7 @@ pkgs.testers.runNixOSTest {
       def left_button(down):
           mouse({"type": "btn", "data": {"button": "left", "down": down}})
 
-      def drag(start, end):
+      def drag(start, end, before_drop=lambda: None):
           move(*start)
           time.sleep(SLOW)
           left_button(down=True)
@@ -133,6 +143,7 @@ pkgs.testers.runNixOSTest {
               move(*(a + (b - a) * step // DRAG_STEPS for a, b in zip(start, end)))
               time.sleep(0.2 * SLOW)
           time.sleep(SLOW)
+          before_drop()
           left_button(down=False)
 
       def block_of(source):
@@ -151,12 +162,12 @@ pkgs.testers.runNixOSTest {
           line = next(i for i, line in enumerate(lines) if name in line)
           return (2 * line + 1) * source["size"][1] // (2 * len(lines))
 
-      def drag_out(name):
+      def drag_out(name, before_drop=lambda: None):
           """Drags a file from the browser into Thunar."""
           source, target = browser(), thunar()
           assert source and target
           x, y = source["at"]
-          drag((x + 80, y + row_of(name, source)), empty_part(target))
+          drag((x + 80, y + row_of(name, source)), empty_part(target), before_drop)
 
       def drag_in():
           """Drags Thunar's first file into the browser."""
@@ -201,6 +212,13 @@ pkgs.testers.runNixOSTest {
           )
           show("${remoteUrl}", "inbox-remote")
 
+      COPIES = "find /home/alice/.cache/rextile -type f"
+
+      def nothing_copied():
+          """Though the other app knows of the file by now."""
+          machine.succeed("ls /run/user/*/rextile | grep -q drag-")
+          assert machine.execute(COPIES)[1] == ""
+
       with subtest("a small file of another machine is dragged into Thunar"):
           notes = content("notes.txt")
           drag_out("notes.txt")
@@ -223,12 +241,40 @@ pkgs.testers.runNixOSTest {
           arrives("photos/beach.txt", beach)
           assert content("photos/beach.txt") == beach
 
-      with subtest("a big file isn't copied"):
-          copies = "find /tmp/rextile-open-* -type f -size +1M"
-          drag_out("disk.img")
-          time.sleep(3 * SLOW)
-          machine.screenshot("too-big")
-          machine.fail(f"test -e {INBOX}/disk.img")
-          assert machine.execute(copies)[1] == ""
+      with subtest("a big file is copied once it is dropped"):
+          disk = content("disk.img")
+          machine.succeed("as-user pkill rextile-mount")
+          machine.wait_until_fails("ls /home/alice/.cache/rextile/drag-*", timeout=20 * SLOW)
+          drag_out("disk.img", before_drop=nothing_copied)
+          arrives("disk.img", disk)
+          assert content("disk.img") == disk
+          machine.screenshot("dropped")
+          machine.succeed("as-user pkill rextile-mount")
+
+      with subtest("a cancelled drag leaves no mount"):
+          source = browser()
+          assert source
+          x, y = source["at"]
+          # The browser takes none of its own.
+          drag((x + 80, y + row_of("notes.txt", source)), empty_part(source))
+          machine.wait_until_fails("pgrep -x rextile-mount", timeout=20 * SLOW)
+
+      with subtest("a drop outlives the browser's window"):
+          machine.succeed(f"rm {INBOX}/notes.txt")
+          drag_out("notes.txt")
+          arrives("notes.txt", notes)
+          source = browser()
+          assert source
+          address = source["address"]
+          dispatch(f'hl.dsp.window.close({{ window = "address:{address}" }})')
+          wait_for(lambda: not browser(), "the window to close")
+          time.sleep(SLOW)
+          machine.succeed("pgrep -x rextile-mount", "ls /home/alice/.cache/rextile/drag-*/notes.txt")
+
+      with subtest("the mounts go with their copies"):
+          machine.succeed("as-user pkill rextile-mount")
+          machine.wait_until_fails("mount | grep -q rextile/drag-", timeout=20 * SLOW)
+          assert machine.execute(COPIES)[1] == ""
+
     '';
 }

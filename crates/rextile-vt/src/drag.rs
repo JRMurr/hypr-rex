@@ -44,12 +44,10 @@ pub struct Cell {
 pub enum Event {
     /// The user starts to drag from here.
     Grabbed(Cell),
-    /// The offered drag is under way.
-    Started,
     /// The offered drag was refused, as when the button is already up.
     Refused,
     /// The drag from here is over.
-    Ended,
+    Ended(End),
     /// Another app's drag is over the window. `files` is `None` when that is as it was.
     Over {
         files: Option<Files>,
@@ -64,6 +62,13 @@ pub enum Event {
     Data(Vec<u8>),
     /// The dropped file list can't be had.
     Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    /// The other app may still be reading the files.
+    Dropped,
+    Cancelled,
 }
 
 /// Whether a drag from another app has files, and where in its list of types: from 1.
@@ -154,9 +159,13 @@ fn event(body: &[u8]) -> Option<Event> {
 
     match key("t")? {
         "o" => cell().map(Event::Grabbed),
-        "E" if payload == "OK" => Some(Event::Started),
+        // It has begun.
+        "E" if payload == "OK" => None,
         "E" => Some(Event::Refused),
-        "e" if key("x") == Some("4") => Some(Event::Ended),
+        "e" if key("x") == Some("4") => Some(Event::Ended(match key("y") {
+            Some("1") => End::Cancelled,
+            _ => End::Dropped,
+        })),
         "m" if key("x") == Some("-1") => Some(Event::Left),
         "m" => Some(Event::Over {
             files: (!payload.is_empty()).then(|| Files::of(payload)),
@@ -290,9 +299,11 @@ mod tests {
     fn the_terminal_tells_of_drags() {
         let at = Cell { x: 1, y: 2 };
         assert_eq!(told(MESSAGES[0]), [Event::Grabbed(Cell { x: 15, y: 3 })]);
-        assert_eq!(told(MESSAGES[1]), [Event::Started]);
+        assert_eq!(told(MESSAGES[1]), []);
         assert_eq!(told("\x1b]72;t=E;EPERM:late\x1b\\"), [Event::Refused]);
-        assert_eq!(told("\x1b]72;t=e:x=4:y=1\x1b\\"), [Event::Ended]);
+        let ended = |end| [Event::Ended(end)];
+        assert_eq!(told("\x1b]72;t=e:x=4:y=1\x1b\\"), ended(End::Cancelled));
+        assert_eq!(told("\x1b]72;t=e:x=4:y=0\x1b\\"), ended(End::Dropped));
 
         let files = Files::At(2);
         assert_eq!(told(MESSAGES[2]), [Event::Over { files: Some(files) }]);

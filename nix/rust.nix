@@ -81,10 +81,13 @@ in
   # Writes Cargo.nix.
   crate2nix = tools.internal.crate2nix;
   binary = members.rextile.build;
+  mount = members.rextile-mount.build;
+  mountTests = members.rextile-mount.testBuildOnly;
   checks =
     workspace.checks
     // {
       rex-client-tests = tests "rex-client" { };
+      rextile-mount-tests = tests "rextile-mount" { };
       rextile-tests = tests "rextile" { };
       rextile-vt-tests = tests "rextile-vt" { };
       rextile-wm-tests = tests "rextile-wm" { };

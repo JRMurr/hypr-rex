@@ -105,6 +105,7 @@
           inherit (rustAttrs) binary;
         };
         packages.crate2nix = rustAttrs.crate2nix;
+        packages.mount = rustAttrs.mount;
 
         checks =
           rustAttrs.checks
@@ -141,6 +142,7 @@
             };
             vm-drag = import ./nix/vm-drag-test.nix {
               inherit pkgs;
+              inherit (rustAttrs) mountTests;
               rex = rex.packages.${system}.rex;
               module = self.nixosModules.default;
             };

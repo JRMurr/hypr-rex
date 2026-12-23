@@ -21,7 +21,8 @@ in
   options.services.rextile = shared.options;
 
   config = lib.mkIf cfg.enable {
-    environment.systemPackages = [ cfg.package ];
+    environment.systemPackages = [ cfg.package ] ++ lib.optional cfg.mount.enable cfg.mount.package;
+    programs.fuse.enable = lib.mkIf cfg.mount.enable true;
 
     systemd.user.services.rextile = {
       description = "Rex blocks as Hyprland or sway windows";

@@ -5,6 +5,8 @@
   config,
   lib,
   pkgs,
+  # `null` without NixOS, or when home-manager runs by itself.
+  nixosConfig,
   ...
 }:
 let
@@ -28,7 +30,11 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    home.packages = [ cfg.package ];
+    warnings =
+      lib.optional (cfg.mount.enable && nixosConfig != null && !nixosConfig.programs.fuse.enable)
+        "services.rextile.mount.enable needs `fusermount3`, as from `programs.fuse.enable = true` in your NixOS configuration.";
+
+    home.packages = [ cfg.package ] ++ lib.optional cfg.mount.enable cfg.mount.package;
 
     xdg.configFile."rextile/config.toml".source = shared.configFile;
 

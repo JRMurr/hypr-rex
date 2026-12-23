@@ -1,4 +1,5 @@
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use hegel::generators::{binary, vecs};
 use tokio::time::timeout;
@@ -26,8 +27,8 @@ fn block() -> Block {
     }
 }
 
-/// A file browser's pane, with `NOTES` under the pointer, that comes to `size` bytes.
-async fn rig(name: &str, size: u64, place: Place) -> Rig {
+/// A file browser's pane, with `NOTES` under the pointer.
+async fn rig(name: &str, place: Place) -> Rig {
     let calls = Calls::default();
     let seen = calls.clone();
     let endpoint = fake_rex(&scratch(name), move |method, payload| {
@@ -38,13 +39,13 @@ async fn rig(name: &str, size: u64, place: Place) -> Rig {
         let args = payload["args"].clone();
         seen.lock().unwrap().push((asked.clone(), args.clone()));
         match asked.as_str() {
-            "drag" => Answer::Ok(json!({"items": [{"kind": "file", "path": NOTES}]})),
+            "drag" => Answer::Ok(json!({"items": [{"kind": "file", "path": NOTES, "size": 6}]})),
             "pwd" => Answer::Ok(json!({"pwd": "file://studio/srv/new%20files"})),
             // Only this one exists.
             "download_begin" if args["paths"][0] != r"/srv/new files/notes \[1\].txt" => {
                 Answer::Refuse("not_found")
             }
-            "download_begin" => Answer::Ok(json!({"size": size})),
+            "download_begin" => Answer::Ok(json!({"size": 6})),
             _ => Answer::Ok(json!({})),
         }
     });
@@ -90,70 +91,114 @@ impl Rig {
     }
 }
 
-/// Puts a script in place of `rex`.
-fn stand_in(name: &str, script: &str) {
+/// Makes `program` a script, and hides all others.
+fn stand_in(name: &str, program: &str, script: &str) {
     use std::os::unix::fs::PermissionsExt;
 
+    let path = std::env::var("PATH").unwrap();
     let bin = scratch(name);
-    std::fs::write(bin.join("rex"), format!("#!/bin/sh\n{script}\n")).unwrap();
-    std::fs::set_permissions(bin.join("rex"), PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::write(
+        bin.join(program),
+        format!("#!/bin/sh\nPATH='{path}'\n{script}\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(bin.join(program), PermissionsExt::from_mode(0o755)).unwrap();
     // SAFETY: each test has a process of its own, and nothing else reads the environment yet.
     unsafe { std::env::set_var("PATH", &bin) };
 }
 
 #[tokio::test]
 async fn a_file_of_this_machine_is_offered_as_it_is() {
-    let mut rig = rig("drag-here", 1, Place::Here).await;
+    let mut rig = rig("drag-here", Place::Here).await;
     rig.tell(Event::Grabbed(AT));
     let offer = Outcome::Offer(Offer {
-        sources: vec![NOTES.into()],
         files: vec![NOTES.into()],
+        mount: None,
     });
     assert_eq!(rig.outcome().await, offer);
     assert_eq!(rig.asked("drag"), [json!({"at": {"x": 5, "y": 2}})]);
 }
 
-#[tokio::test]
-async fn another_machines_file_is_copied_and_kept_for_a_second_try() {
-    let mut rig = rig("drag-copy", MOST_COPIED, Place::Elsewhere).await;
-    stand_in(
-        "drag-copy-bin",
-        r#"for to; do from=$last; last=$to; done; printf %s "$from" > "$to/notes [1].txt""#,
-    );
-    rig.tell(Event::Grabbed(AT));
-    let Outcome::Offer(offer) = rig.outcome().await else {
-        panic!("not offered");
+/// Stands in for `rextile-mount`: logs what it is asked, and when its drag ends or it is stopped.
+fn mount_script(log: &Path) -> String {
+    let log = log.display();
+    format!(
+        r#"printf '%s\n' "$@" > '{log}'; trap "echo stopped >> '{log}'; exit" TERM
+        echo /run/user/1000/rextile/drag-1; echo "no room"
+        read -r _; echo released >> '{log}'
+        for wait in $(seq 200); do sleep 0.05; done"#
+    )
+}
+
+async fn logs(log: &Path, wanted: &str) {
+    let found = async {
+        while !std::fs::read_to_string(log).is_ok_and(|text| text.contains(wanted)) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     };
-    assert_eq!(
-        std::fs::read_to_string(&offer.files[0]).unwrap(),
-        r":/srv/new files/notes \[1\].txt"
-    );
-
-    // The button was up before the copy was here.
-    rig.drags.outcome(Outcome::Offer(offer.clone()));
-    rig.tell(Event::Refused);
-    let said = Outcome::Say("notes [1].txt copied: drag again".into());
-    assert_eq!(rig.outcome().await, said);
-
-    stand_in("drag-copy-none", "exit 1");
-    rig.tell(Event::Grabbed(AT));
-    assert_eq!(rig.outcome().await, Outcome::Offer(offer));
+    timeout(PATIENCE, found).await.expect(wanted);
 }
 
 #[tokio::test]
-async fn a_big_file_of_another_machine_isnt_copied() {
-    let mut rig = rig("drag-big", 48 << 30, Place::Elsewhere).await;
-    stand_in("drag-big-none", "exit 1");
+async fn another_machines_file_is_offered_from_a_mount() {
+    let mut rig = rig("drag-mount", Place::Elsewhere).await;
+    let log = scratch("drag-mount-log").join("args");
+    stand_in("drag-mount-bin", "rextile-mount", &mount_script(&log));
+    rig.tell(Event::Grabbed(AT));
+    // What goes wrong later, as when the copy fails, may come first here.
+    let (first, second) = (rig.outcome().await, rig.outcome().await);
+    let (offer, said) = match first {
+        Outcome::Offer(_) => (first, second),
+        Outcome::Say(_) => (second, first),
+    };
+    assert_eq!(said, Outcome::Say("no room".into()));
+    let Outcome::Offer(offer) = offer else {
+        panic!("not offered");
+    };
+    let shown = PathBuf::from("/run/user/1000/rextile/drag-1/notes [1].txt");
+    assert_eq!(offer.files, [shown]);
+    logs(&log, r#""path":"/srv/new files/notes [1].txt","size":6"#).await;
+
+    rig.drags.outcome(Outcome::Offer(offer));
+    rig.tell(Event::Ended(End::Cancelled));
+    logs(&log, "stopped").await;
+}
+
+#[tokio::test]
+async fn a_mount_outlives_its_drop() {
+    let mut rig = rig("drag-drop", Place::Elsewhere).await;
+    let log = scratch("drag-drop-log").join("args");
+    let script = mount_script(&log).replace(r#"echo "no room""#, ":");
+    stand_in("drag-drop-bin", "rextile-mount", &script);
+    rig.tell(Event::Grabbed(AT));
+    let offer = rig.outcome().await;
+    assert!(matches!(offer, Outcome::Offer(_)));
+    rig.drags.outcome(offer);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let held = std::fs::read_to_string(&log).unwrap();
+    assert!(!held.contains("released"), "{held}");
+
+    rig.tell(Event::Ended(End::Dropped));
+    logs(&log, "released").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let log = std::fs::read_to_string(&log).unwrap();
+    assert!(!log.contains("stopped"), "{log}");
+}
+
+#[tokio::test]
+async fn without_the_mount_program_the_user_is_told() {
+    let mut rig = rig("drag-none", Place::Elsewhere).await;
+    stand_in("drag-none-bin", "none", "");
     rig.tell(Event::Grabbed(AT));
     let Outcome::Say(said) = rig.outcome().await else {
         panic!("offered");
     };
-    assert!(said.starts_with("notes [1].txt is 49152 MB"), "{said}");
+    assert!(said.contains("rextile-mount"), "{said}");
 }
 
 #[tokio::test]
 async fn rex_takes_files_dropped_on_this_machine() {
-    let mut rig = rig("drop-here", 1, Place::Here).await;
+    let mut rig = rig("drop-here", Place::Here).await;
     rig.drop_files("# from Thunar\r\nfile:///home/ada/new%20plan.txt\r\n");
     let items = json!([{"kind": "file", "name": "new plan.txt", "path": "/home/ada/new plan.txt"}]);
     let deadline = tokio::time::Instant::now() + PATIENCE;
@@ -169,10 +214,11 @@ async fn rex_takes_files_dropped_on_this_machine() {
 
 #[tokio::test]
 async fn files_dropped_for_another_machine_replace_nothing() {
-    let mut rig = rig("drop-copy", 1, Place::Elsewhere).await;
+    let mut rig = rig("drop-copy", Place::Elsewhere).await;
     let log = scratch("drop-copy-log").join("args");
     stand_in(
         "drop-copy-bin",
+        "rex",
         &format!(r#"printf '%s\n' "$@" > '{}'"#, log.display()),
     );
     rig.drop_files("file:///home/ada/plan.txt\r\n");
@@ -194,7 +240,7 @@ async fn files_dropped_for_another_machine_replace_nothing() {
 
 #[tokio::test]
 async fn a_pane_refuses_its_own_drag_and_what_isnt_files() {
-    let mut rig = rig("drop-own", 1, Place::Here).await;
+    let mut rig = rig("drop-own", Place::Here).await;
     let refused = "\x1b]72;t=m:o=0\x1b\\";
     let over = |files| Event::Over { files: Some(files) };
     assert_eq!(rig.tell(over(Files::None)), refused);
@@ -202,9 +248,12 @@ async fn a_pane_refuses_its_own_drag_and_what_isnt_files() {
     // As before, when the terminal leaves the types out.
     assert_ne!(rig.tell(Event::Over { files: None }), refused);
 
-    rig.tell(Event::Started);
+    rig.drags.outcome(Outcome::Offer(Offer {
+        files: vec![NOTES.into()],
+        mount: None,
+    }));
     assert_eq!(rig.tell(over(Files::At(1))), refused);
-    rig.tell(Event::Ended);
+    rig.tell(Event::Ended(End::Dropped));
     assert_ne!(rig.tell(over(Files::At(1))), refused);
 }
 

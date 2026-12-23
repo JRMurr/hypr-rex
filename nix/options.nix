@@ -23,6 +23,16 @@ in
       extraDescription = "Each Rex block opens in it with options only Ghostty takes, so it must be a Ghostty.";
     };
 
+    mount = {
+      enable = lib.mkEnableOption "dragging files out of another machine's folders, which mounts them with FUSE";
+
+      package = lib.mkOption {
+        type = lib.types.package;
+        default = self.packages.${pkgs.stdenv.hostPlatform.system}.mount;
+        description = "The package that has `rextile-mount`.";
+      };
+    };
+
     settings = lib.mkOption {
       inherit (toml) type;
       default = { };

@@ -1,26 +1,27 @@
 //! Files dragged between a pane and other apps. Rex tells what is under the pointer and takes
 //! what is dropped; the local terminal starts and receives the drags.
 
+mod mount;
+
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, percent_encode};
 use rex_client::{
     Server,
     control::{Block, Control, Refusal},
     cp,
 };
-use rextile_vt::drag::{self, Cell, Event, Files, Verdict};
-use serde::Deserialize;
+use rextile_vt::drag::{self, Cell, End, Event, Files, Verdict};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-/// What a drag may copy here from another machine, in bytes.
-const MOST_COPIED: u64 = 10 << 20;
-const MEBIBYTE: u64 = 1 << 20;
+use self::mount::Mount;
+
 const DIRECTORY: &str = "directory";
 const FILE_SCHEME: &str = "file://";
 /// What a path keeps as it is in a URL.
@@ -40,21 +41,11 @@ pub enum Outcome {
 }
 
 /// Files of this machine for other apps.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct Offer {
-    /// Where they are on the block's machine.
-    sources: Vec<String>,
     files: Vec<PathBuf>,
-}
-
-/// The drag that began in this pane.
-#[derive(Debug, Default)]
-enum Own {
-    #[default]
-    None,
-    /// The terminal has yet to take it.
-    Offered(Offer),
-    Underway,
+    /// Shows files of another machine.
+    mount: Option<Mount>,
 }
 
 /// Whether the block's files are this machine's.
@@ -71,9 +62,8 @@ pub struct Drags {
     outcomes: mpsc::UnboundedSender<Outcome>,
     /// `None` for a block without files to drag.
     place: Option<Place>,
-    own: Own,
-    /// Copied for a drag that ended too early, for the next one.
-    ready: Option<Offer>,
+    /// The drag that began in this pane.
+    own: Option<Offer>,
     /// What another app's drag has.
     over: Files,
     /// Where a drop landed, and as much of its file list as arrived.
@@ -87,8 +77,7 @@ impl Drags {
             server,
             outcomes,
             place: None,
-            own: Own::default(),
-            ready: None,
+            own: None,
             over: Files::None,
             drop: None,
         };
@@ -141,20 +130,18 @@ impl Drags {
                     block: block.clone(),
                     server: self.server.clone(),
                     place,
-                    ready: self.ready.take(),
+                    outcomes: self.outcomes.clone(),
                 };
                 self.spawn(async move { grab.offer(at).await });
             }
-            Event::Started => self.own = Own::Underway,
-            Event::Refused => {
-                if let Own::Offered(offer) = std::mem::take(&mut self.own)
-                    && place == Place::Elsewhere
-                {
-                    self.say(format!("{} copied: drag again", names(&offer.sources)));
-                    self.ready = Some(offer);
+            Event::Refused | Event::Ended(End::Cancelled) => {
+                let mount = self.own.take().and_then(|offer| offer.mount);
+                if let Some(mount) = mount {
+                    mount.stop();
                 }
             }
-            Event::Ended => self.own = Own::None,
+            // The mount goes once nothing has read from it for a while.
+            Event::Ended(End::Dropped) => self.own = None,
 
             Event::Over { files } => {
                 self.over = files.unwrap_or(self.over);
@@ -199,7 +186,7 @@ impl Drags {
         match outcome {
             Outcome::Offer(offer) => {
                 let list = file_list(&offer.files);
-                self.own = Own::Offered(offer);
+                self.own = Some(offer);
                 drag::offer(&list)
             }
             Outcome::Say(text) => notification(&text),
@@ -209,7 +196,7 @@ impl Drags {
     /// Files of another app may drop here; the pane's own are where they came from.
     fn verdict(&self, files: Files) -> Verdict {
         match (files, &self.own) {
-            (Files::At(_), Own::None) => Verdict::Copy,
+            (Files::At(_), None) => Verdict::Copy,
             _ => Verdict::Refuse,
         }
     }
@@ -226,11 +213,6 @@ impl Drags {
             }
         });
     }
-
-    fn say(&self, text: String) {
-        // The pane holds the receiver.
-        let _ = self.outcomes.send(Outcome::Say(text));
-    }
 }
 
 /// A drag that begins in the pane.
@@ -239,7 +221,7 @@ struct Grab {
     block: Block,
     server: Server,
     place: Place,
-    ready: Option<Offer>,
+    outcomes: mpsc::UnboundedSender<Outcome>,
 }
 
 impl Grab {
@@ -249,80 +231,36 @@ impl Grab {
         struct Dragged {
             items: Option<Vec<Item>>,
         }
-        #[derive(Deserialize)]
-        struct Item {
-            path: Option<String>,
-        }
         let args = json!({"at": {"x": at.x, "y": at.y}});
         let dragged: Dragged = self.control.terminal(&self.block, "drag", args).await?;
         let items = dragged.items.unwrap_or_default().into_iter();
-        let sources: Vec<String> = items.filter_map(|item| item.path).collect();
-        if sources.is_empty() {
+        let items: Vec<Item> = items.filter(|item| item.path.is_some()).collect();
+        if items.is_empty() {
             return Ok(None);
         }
 
-        let files = match self.place {
-            Place::Here => sources.iter().map(PathBuf::from).collect(),
-            Place::Beyond => anyhow::bail!("can't drag from another host yet"),
-            Place::Elsewhere => match self.ready {
-                Some(ready) if ready.sources == sources => ready.files,
-                _ => {
-                    let size = size(&self.control, &self.block, &sources).await?;
-                    if size > MOST_COPIED {
-                        return Ok(Some(Outcome::Say(too_big(&sources, size))));
-                    }
-                    copy_here(&self.server, &sources).await?
+        let offer = match self.place {
+            Place::Here => {
+                let paths = items.into_iter().filter_map(|item| item.path);
+                Offer {
+                    files: paths.map(PathBuf::from).collect(),
+                    mount: None,
                 }
-            },
+            }
+            Place::Beyond => bail!("can't drag from another host yet"),
+            Place::Elsewhere => mount::show(&self.server, &items, self.outcomes).await?,
         };
-        Ok(Some(Outcome::Offer(Offer { sources, files })))
+        Ok(Some(Outcome::Offer(offer)))
     }
 }
 
-fn too_big(sources: &[String], size: u64) -> String {
-    format!(
-        "{} is {} MB: too big to drag from another machine. Use rex cp",
-        names(sources),
-        size / MEBIBYTE
-    )
-}
-
-/// The bytes that files of the block's machine come to, with all in folders. Rex refuses paths
-/// that don't exist.
-async fn size(control: &Control, block: &Block, paths: &[String]) -> Result<u64> {
-    #[derive(Deserialize)]
-    struct Download {
-        size: u64,
-    }
-    // Prepares a download, which Rex gives up when nobody comes for it.
-    let args = json!({
-        "ref": format!("download:{}", Uuid::new_v4()),
-        "paths": paths.iter().map(|path| cp::literal(path)).collect::<Vec<_>>(),
-        "recursive": true,
-    });
-    let download: Download = control.terminal(block, "download_begin", args).await?;
-    Ok(download.size)
-}
-
-async fn copy_here(server: &Server, sources: &[String]) -> Result<Vec<PathBuf>> {
-    let folder = cp::folder()?;
-    let mut args: Vec<OsString> = Vec::new();
-    args.extend(
-        sources
-            .iter()
-            .map(|source| format!(":{}", cp::literal(source)).into()),
-    );
-    args.push(folder.clone().into());
-    if let Err(err) = cp::run(server, &args).await {
-        // Part of it may be there. What can't be removed stays until /tmp is cleared.
-        let _ = std::fs::remove_dir_all(&folder);
-        return Err(err);
-    }
-
-    let names = sources.iter().map(|source| Path::new(source).file_name());
-    names
-        .map(|name| Ok(folder.join(name.context("a file without a name")?)))
-        .collect()
+/// What Rex tells of a file under the pointer.
+#[derive(Deserialize, Serialize)]
+struct Item {
+    kind: String,
+    path: Option<String>,
+    #[serde(default)]
+    size: u64,
 }
 
 /// Give the block what was dropped on it.
@@ -338,7 +276,7 @@ async fn put(
     ensure!(!files.is_empty(), "only files can be dropped here");
 
     match place {
-        Place::Beyond => anyhow::bail!("can't copy to another host yet"),
+        Place::Beyond => bail!("can't copy to another host yet"),
         // Rex copies them itself, and shows that in the pane.
         Place::Here => {
             let items: Vec<Value> = files.iter().map(|file| item(file)).collect();
@@ -386,7 +324,17 @@ async fn folder(control: &Control, block: &Block) -> Result<String> {
 
 /// Whether nothing has this path yet: `rex cp` would replace it.
 async fn is_free(control: &Control, block: &Block, path: String) -> Result<bool> {
-    match size(control, block, &[path]).await {
+    // Prepares a download, which Rex gives up when nobody comes for it. It refuses paths that
+    // don't exist.
+    let args = json!({
+        "ref": format!("download:{}", Uuid::new_v4()),
+        "paths": [cp::literal(&path)],
+        "recursive": true,
+    });
+    match control
+        .terminal::<Value>(block, "download_begin", args)
+        .await
+    {
         Ok(_) => Ok(false),
         Err(err) if err.is::<Refusal>() => Ok(true),
         Err(err) => Err(err),

@@ -10,29 +10,50 @@ let
   terminal = pkgs.writeShellScriptBin "my-ghostty" "exec true";
   server = "unix:///run/rex/server.sock";
 
-  home = home-manager.lib.homeManagerConfiguration {
-    inherit pkgs;
-    modules = [
-      module
-      {
-        home = {
-          username = "alice";
-          homeDirectory = "/home/alice";
-          stateVersion = "25.11";
-        };
-        services.rextile = {
-          enable = true;
-          inherit terminal;
-          settings = {
-            inherit server;
-            programs."com.superlogical.viewer.file" = "my-viewer";
+  # As within a NixOS configuration, or `null` for home-manager by itself.
+  homeOn =
+    nixosConfig:
+    home-manager.lib.homeManagerConfiguration {
+      inherit pkgs;
+      extraSpecialArgs = { inherit nixosConfig; };
+      modules = [
+        module
+        {
+          home = {
+            username = "alice";
+            homeDirectory = "/home/alice";
+            stateVersion = "25.11";
           };
-        };
-      }
-    ];
-  };
+          services.rextile = {
+            enable = true;
+            inherit terminal;
+            mount.enable = true;
+            settings = {
+              inherit server;
+              programs."com.superlogical.viewer.file" = "my-viewer";
+            };
+          };
+        }
+      ];
+    };
+  home = homeOn null;
   files = home.config.home-files;
+
+  # What the module warns of on a NixOS with or without FUSE.
+  warnings =
+    fuse:
+    let
+      nixos = {
+        programs.fuse.enable = fuse;
+        # Home-manager reads it.
+        home-manager.useUserPackages = false;
+      };
+    in
+    (homeOn nixos).config.warnings;
 in
+assert home.config.warnings == [ ];
+assert warnings true == [ ];
+assert builtins.length (warnings false) == 1;
 pkgs.runCommand "rextile-hm-module" { } ''
   unit=${files}/.config/systemd/user/rextile.service
   config=${files}/.config/rextile/config.toml
@@ -48,5 +69,6 @@ pkgs.runCommand "rextile-hm-module" { } ''
 
   test -x ${home.config.home.path}/bin/rextile
   test -x ${home.config.home.path}/bin/rex-or
+  test -x ${home.config.home.path}/bin/rextile-mount
   touch $out
 ''
