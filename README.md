@@ -217,6 +217,8 @@ hook = '~/.local/bin/rextile-hook'
 "com.superlogical.fs.browser" = 'foot --app-id "$REXTILE_CLASS" my-file-browser'
 ```
 
+The daemon reads this file when it starts, and `rextile menu` uses the running daemon's `menu`.
+
 In [kitty](https://sw.kovidgoyal.net/kitty/), you can drag files in and out of Rex's file browser;
 Ghostty can't do that yet. Kitty garbles side-by-side splits in Neovim and tmux, so keep Ghostty for
 shells:
@@ -240,8 +242,6 @@ A program's window must take `$REXTILE_CLASS` as its Wayland app ID: that is how
 Quitting a program leaves its pane in Rex; it runs again when the tab is next shown. To close the
 pane as well, end with
 `rex block close "$REX_BLOCK"`.
-
-The daemon reads it when it starts, and `rextile menu` uses the running daemon's `menu`.
 
 ## Development
 
