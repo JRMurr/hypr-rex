@@ -20,7 +20,7 @@ use tokio::io::AsyncRead;
 use tokio::net::UnixStream;
 
 use crate::model::{Area, Tree, is_workspace};
-use crate::wm::{self, Event, Manner, Placed, Rearranged, Wm, answers, newest};
+use crate::wm::{self, Event, Manner, Placed, Rearranged, Wm, answers, dial, newest};
 use layout::{Held, Size};
 use wire::{Kind, Reader};
 
@@ -185,9 +185,7 @@ impl Sway {
     }
 
     async fn connect(&self) -> Result<UnixStream> {
-        UnixStream::connect(&self.socket)
-            .await
-            .with_context(|| format!("connecting to {}", self.socket.display()))
+        dial(&self.socket).await
     }
 
     /// One request on its own connection.

@@ -2,16 +2,23 @@
 //! shown, and each brings them about its own way.
 
 use std::collections::BTreeSet;
+use std::io::{self, ErrorKind};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use async_trait::async_trait;
+use tokio::time::{sleep, timeout};
 
 use crate::hypr::Hypr;
 use crate::model::{Area, Intent, Tree};
 use crate::sway::Sway;
+
+/// How long to wait for a place in a full queue, and how often to look.
+const DIAL_LIMIT: Duration = Duration::from_secs(5);
+const DIAL_AGAIN: Duration = Duration::from_millis(10);
 
 /// A window on the screen or in a tab.
 #[derive(Clone, Debug)]
@@ -190,7 +197,53 @@ pub fn answers(socket: &Path) -> bool {
     UnixStream::connect(socket).is_ok()
 }
 
+/// Connect to a window manager's socket. Sway lets only a few wait for it to accept.
+pub(crate) async fn dial(socket: &Path) -> Result<tokio::net::UnixStream> {
+    let connected = async {
+        loop {
+            match tokio::net::UnixStream::connect(socket).await {
+                Err(err) if err.kind() == ErrorKind::WouldBlock => sleep(DIAL_AGAIN).await,
+                done => return done,
+            }
+        }
+    };
+    timeout(DIAL_LIMIT, connected)
+        .await
+        .map_err(io::Error::from)
+        .flatten()
+        .with_context(|| format!("connecting to {}", socket.display()))
+}
+
 /// The path modified last.
 pub fn newest(paths: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
     paths.max_by_key(|path| path.metadata().and_then(|meta| meta.modified()).ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::net::{UnixSocket, UnixStream};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn waits_for_a_place_in_a_full_queue() {
+        let path = std::env::temp_dir().join(format!("rextile-queue-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let socket = UnixSocket::new_stream().unwrap();
+        socket.bind(&path).unwrap();
+        let listener = socket.listen(1).unwrap();
+        let mut waiting = Vec::new();
+        while let Ok(stream) = UnixStream::connect(&path).await {
+            waiting.push(stream);
+        }
+
+        let accept = async {
+            sleep(DIAL_AGAIN * 3).await;
+            listener.accept().await.unwrap()
+        };
+        let (dialed, _) = tokio::join!(dial(&path), accept);
+
+        std::fs::remove_file(&path).unwrap();
+        dialed.unwrap();
+    }
 }

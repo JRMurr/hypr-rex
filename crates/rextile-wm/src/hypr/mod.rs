@@ -13,12 +13,11 @@ use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::UnixStream;
 use tokio::net::unix::OwnedReadHalf;
 
 use self::layout::Told;
 use crate::model::{Area, Tree};
-use crate::wm::{self, Event, Manner, Placed, Wm, answers, newest};
+use crate::wm::{self, Event, Manner, Placed, Wm, answers, dial, newest};
 
 /// Holds a directory for each instance.
 const INSTANCES: &str = "hypr";
@@ -155,9 +154,7 @@ impl Hypr {
 
     async fn send(&self, command: &str) -> Result<String> {
         let path = self.dir.join(COMMAND_SOCKET);
-        let mut socket = UnixStream::connect(&path)
-            .await
-            .with_context(|| format!("connecting to {}", path.display()))?;
+        let mut socket = dial(&path).await?;
         socket.write_all(command.as_bytes()).await?;
 
         let mut answer = String::new();
@@ -331,9 +328,7 @@ impl Wm for Hypr {
 
     async fn events(&self) -> Result<Box<dyn wm::Events>> {
         let path = self.dir.join(EVENT_SOCKET);
-        let socket = UnixStream::connect(&path)
-            .await
-            .with_context(|| format!("connecting to {}", path.display()))?;
+        let socket = dial(&path).await?;
         let (read, _) = socket.into_split();
         Ok(Box::new(Events::new(read)))
     }
