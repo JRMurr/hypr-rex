@@ -12,8 +12,12 @@ no tiled pane left has nothing to put it beside. `rextile minimize` and `rextile
 floating pane and bring back the one hidden last. The menu (`Restore pane`) and the bar widget list
 them all.
 
-Floating, moving or resizing a window with the window manager's own keys stays here, until Rex moves
-the pane.
+On Hyprland, a floating pane moved or resized with the mouse goes to Rex when the button is
+released, if `rextile.drag_end()` is bound to that (see the README). Rex keeps panes inside the tab,
+so one left partly outside comes back in. The panes of a split float move together.
+
+What the window manager's own keys do to a floating pane stays here until Rex moves it, and on sway
+what the mouse does too.
 
 ## Hyprland
 
@@ -27,8 +31,9 @@ new tree back:
 | `hl.dsp.layout("swap <side>")`, or Hyprland's own swap | swaps it with the neighbour on that side |
 | `hl.dsp.layout("move <side>")` | moves it beside that neighbour |
 | `rextile.drag_start()` / `rextile.drag_end()` | drags the border nearest the cursor |
+| `hl.dsp.window.drag()` / `.resize()` on a floating pane, then `rextile.drag_end()` | moves or resizes it |
 
-Hyprland's own resize and move do nothing in a Rex tab: Lua layouts don't see them.
+Hyprland's own resize and move do nothing to a Rex tab's tiled panes: Lua layouts don't see them.
 
 ## Sway
 

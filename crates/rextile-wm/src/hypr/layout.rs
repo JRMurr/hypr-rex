@@ -43,6 +43,11 @@ pub fn parse(data: &str) -> Option<Intent> {
     Some(intent)
 }
 
+/// The block of the floating window that a `custom` event tells the user let go of.
+pub fn dropped(data: &str) -> Option<String> {
+    class_block(data.strip_prefix(EVENT_PREFIX)?.strip_prefix("float ")?)
+}
+
 fn parse_direction(word: &str) -> Option<Direction> {
     match word {
         "horizontal" => Some(Direction::Horizontal),
@@ -108,7 +113,7 @@ mod tests {
     /// Enough of Hyprland's `hl` for the layout: rules, dispatches and a layout context whose
     /// helpers do what Hyprland's do.
     const FAKE_HL: &str = r#"
-        fake = { rules = {}, events = {}, messages = {} }
+        fake = { rules = {}, events = {}, messages = {}, windows = {} }
         hl = {
             layout = { register = function(name, provider)
                 assert(fake.provider == nil, "registered twice")
@@ -124,6 +129,7 @@ mod tests {
                 if d.layout then table.insert(fake.messages, d.layout) end
             end,
             get_active_window = function() return fake.active end,
+            get_windows = function() return fake.windows end,
             get_active_special_workspace = function() return fake.shown end,
             get_monitors = function()
                 return {
@@ -637,6 +643,42 @@ mod tests {
         let placed = hypr.arrange(&all);
         assert_eq!(placed["block:a"].w, 384.0);
         assert_eq!(placed["block:b"].h, 200.0);
+    }
+
+    /// Its border stays while the window over it is resized, and Rex hears of that one.
+    #[test]
+    fn a_drag_on_a_floating_window_is_about_that_window() {
+        let hypr = Hyprland::new();
+        hypr.set(&split(Direction::Horizontal, 0.5, leaf("a"), leaf("b")));
+        hypr.arrange(&["block:a", "block:b"]);
+        hypr.show(WORKSPACE);
+        let float = |name: &str, workspace: &str, x: u32| {
+            format!(
+                "{{ class = \"{name}\", floating = true, workspace = {{ name = \"{workspace}\" }}, \
+                 at = {{ x = {x}, y = 100 }}, size = {{ x = 400, y = 400 }} }}"
+            )
+        };
+
+        let over = float(&block_class("block:c"), WORKSPACE, 500);
+        hypr.run(&format!(
+            "fake.active = {over}; fake.windows = {{ fake.active }}"
+        ));
+        hypr.drag((650.0, 200.0), &[(800.0, 300.0)]);
+        assert_eq!(hypr.messages(), Vec::<String>::new());
+        assert_eq!(
+            hypr.events().iter().map(|e| dropped(e)).collect::<Vec<_>>(),
+            [Some("block:c".into())]
+        );
+
+        // Beside it, or under one of another workspace, the border moves.
+        let elsewhere = float("firefox", "1", 500);
+        for (window, x, to) in [(over, 450.0, 700.0), (elsewhere, 650.0, 900.0)] {
+            hypr.run(&format!(
+                "fake.events = {{}}; fake.active = {{ class = \"tiled\" }}; fake.windows = {{ {window} }}"
+            ));
+            hypr.drag((x, 200.0), &[(to, 200.0)]);
+            assert!(matches!(hypr.intents()[..], [Intent::Resize { .. }]));
+        }
     }
 
     #[test]

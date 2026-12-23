@@ -8,7 +8,7 @@ use anyhow::{Result, ensure};
 use async_trait::async_trait;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-use crate::model::{Area, Tree};
+use crate::model::{Area, Tree, block_class};
 use crate::wm::{Event, Events, Manner, Placed, Rearranged, Wm};
 
 /// Clones share one state: a test keeps one and gives the daemon another.
@@ -112,6 +112,21 @@ impl FakeWm {
         self.state().floated
     }
 
+    /// The user drags the floating window of `block` to `area`, in front of the others.
+    pub fn drag(&self, block: &str, area: Area) {
+        let mut state = self.state();
+        let class = block_class(block);
+        let mut windows = state.windows.iter();
+        let window = windows.find(|w| w.class == class).expect("it is open");
+        let address = window.address.clone();
+        state.floating.insert(address.clone(), area);
+        state.stack.retain(|a| *a != address);
+        state.stack.push(address);
+        state.tell(Event::FloatDropped {
+            block: block.into(),
+        });
+    }
+
     /// The user focuses a window, or none.
     pub fn focus(&self, class: Option<&str>) {
         self.state().focused = class.map(str::to_string);
@@ -190,6 +205,11 @@ impl Wm for FakeWm {
             state.stack.push(address.into());
         }
         Ok(())
+    }
+
+    async fn moved(&self, address: &str, area: Area) -> Result<Option<Area>> {
+        let is = self.state().floating.get(address).copied();
+        Ok(is.filter(|is| *is != area))
     }
 
     async fn tile(&self, address: &str) -> Result<()> {

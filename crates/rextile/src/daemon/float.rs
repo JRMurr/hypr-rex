@@ -186,6 +186,62 @@ impl Daemon {
         self.reveal(&host, &[&session], home).await
     }
 
+    /// Tell Rex where the user left a floating window. Rex keeps layers inside the tab, so one
+    /// partly out of it comes back in.
+    pub(super) async fn dropped(&mut self, block: &str) -> Result<()> {
+        self.windows = self.wm.windows().await?;
+        let Some((session, tab)) = self.sessions.holding(block) else {
+            return Ok(());
+        };
+        let home = workspace(&session.id, &tab.id);
+        let session = session.id.clone();
+        let float = tab.floats.iter().find(|float| float.block == block);
+        let window = self.window_of(block);
+        let window = window.filter(|w| w.hidden.as_ref() == Some(&home));
+        let (Some(float), Some(window)) = (float.cloned(), window) else {
+            return Ok(());
+        };
+        let address = window.address.clone();
+
+        // The layer's other blocks go along.
+        let beside = tab
+            .floats
+            .iter()
+            .filter(|other| other.layer == float.layer && other.block != float.block);
+        let whole = beside.map(|other| other.area).fold(float.area, Area::with);
+        let args = json!({"session_id": session, "layer_id": float.layer});
+        if tab
+            .floats
+            .last()
+            .is_some_and(|front| front.layer != float.layer)
+        {
+            self.change::<Value>(&session, "session.raise_layer", args.clone())
+                .await?;
+        }
+
+        let Some(now) = self.wm.moved(&address, float.area).await? else {
+            return Ok(());
+        };
+        let goes = whole.follow(float.area, now);
+        let fits = goes.fitted();
+        // As it is, unless it is to be placed anew.
+        self.floated.placed.remove(&address);
+        if fits == goes {
+            self.floated.placed.insert(address.clone(), (home, now));
+        }
+
+        let mut args = args;
+        args["bounds"] = json!([fits.x, fits.y, fits.width, fits.height]);
+        let resized = self
+            .change::<Value>(&session, "session.resize_layer", args)
+            .await;
+        if resized.is_err() {
+            self.floated.placed.remove(&address);
+            self.float().await;
+        }
+        resized.map(drop)
+    }
+
     async fn tile(&mut self) {
         let tiled: BTreeSet<&str> = self
             .sessions

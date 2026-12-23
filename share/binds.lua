@@ -65,8 +65,8 @@ function M.move(side)
 end
 
 -- Press and release binds for a mouse button that drags Rex's split borders. Bind both beside
--- your own mouse resize bind: outside a Rex tab they do nothing, and in one Hyprland's resize
--- does nothing.
+-- your own mouse resize bind: that one resizes floating panes, and these the tiled ones. Bind
+-- drag_end beside your mouse move bind too: it tells Rex where a floating pane was left.
 function M.drag_start()
     if rextile then rextile.drag_start() end
 end

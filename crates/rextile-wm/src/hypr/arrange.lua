@@ -262,8 +262,18 @@ local function cursor_share(split, box)
     return clamp_share((cursor.y - box.y) / box.h)
 end
 
+-- Whether a floating window is under the cursor.
+local function over_float(workspace, cursor)
+    for _, window in ipairs(hl.get_windows()) do
+        local home = window.workspace and window.workspace.name
+        local box = { x = window.at.x, y = window.at.y, w = window.size.x, h = window.size.y }
+        if window.floating and home == workspace and inside(box, cursor) then return true end
+    end
+    return false
+end
+
 -- Bound to a mouse button: start moving the border nearest the cursor, among those around the
--- window under it.
+-- tiled window under it. A floating one is for Hyprland's own drag.
 function rextile.drag_start()
     local shown = hl.get_active_special_workspace()
     local workspace = shown and shown.name
@@ -271,6 +281,8 @@ function rextile.drag_start()
     if not tree then return end
 
     local cursor = hl.get_cursor_pos()
+    if over_float(workspace, cursor) then return end
+
     local under
     for class, box in pairs(rextile.boxes[workspace] or {}) do
         if inside(box, cursor) then under = class end
@@ -314,13 +326,19 @@ function rextile.drag_step()
     hl.dispatch(hl.dsp.layout(REFRESH))
 end
 
--- Bound to the button's release: tell Rex where the border ended up.
+-- Bound to the button's release: tell Rex where the border ended up, or that Hyprland's own drag
+-- of a floating window is over. That one has the focus.
 function rextile.drag_end()
     local drag = rextile.dragging
     rextile.dragging = nil
     if rextile.timer then rextile.timer:set_enabled(false) end
-    if not drag then return end
-    if drag.split.ratio ~= drag.from then report_ratio(drag.split) end
+    if drag then
+        if drag.split.ratio ~= drag.from then report_ratio(drag.split) end
+        return
+    end
+
+    local window = hl.get_active_window()
+    if window and window.floating then emit("float " .. window.class) end
 end
 
 -- Use this layout on `workspace`. Also lays out every monitor, after this call.

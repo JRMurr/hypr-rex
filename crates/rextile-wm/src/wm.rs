@@ -59,6 +59,10 @@ pub enum Event {
     TabShown(Option<String>),
     /// The user moved, swapped or resized windows of a tab.
     Arranged(Intent),
+    /// The user moved or resized the floating window of `block`, or only clicked it.
+    FloatDropped {
+        block: String,
+    },
     /// A key or button binding ran: it may have changed what no other event tells.
     BindingRan,
     /// The config was read again, which drops what [`Wm::install`] loaded.
@@ -106,6 +110,12 @@ pub trait Wm: Send + Sync {
 
     /// Float a window of a tab over its layout, in `area`.
     async fn float(&self, address: &str, tab: &str, area: Area) -> Result<()>;
+
+    /// Where in its tab a floating window is by now, if not at `area`. For one that tells
+    /// [`Event::FloatDropped`].
+    async fn moved(&self, _address: &str, _area: Area) -> Result<Option<Area>> {
+        Ok(None)
+    }
 
     /// Put a floating window back in its tab's layout.
     async fn tile(&self, address: &str) -> Result<()>;

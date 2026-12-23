@@ -3,7 +3,8 @@ use super::ipc::{Request, send};
 use super::rig::{BLOCK, Rig, SESSION, TAB, one_session};
 use crate::model::Programs;
 use crate::model::{
-    Direction, Intent, PROMPT_CLASS, SHELF, Split, TERMINAL_CREATOR, Tree, block_class, workspace,
+    Area, Direction, Intent, PROMPT_CLASS, SHELF, Split, TERMINAL_CREATOR, Tree, block_class,
+    workspace,
 };
 use crate::testing::{Answer, PATIENCE, eventually, fake_rex, scratch, view};
 use crate::wm::{Event, Rearranged, Wm};
@@ -786,7 +787,9 @@ async fn layered(
     first: Value,
     apply: impl Fn(&str, &Value, &mut Value) + Send + Sync + 'static,
 ) -> (Rig, Asked) {
-    const CHANGES: [&str; 3] = [
+    const CHANGES: [&str; 5] = [
+        "session.raise_layer",
+        "session.resize_layer",
         "session.float_block",
         "session.move_block",
         "session.set_layer_state",
@@ -992,5 +995,60 @@ async fn a_question_stays_in_front_of_floating_panes() {
             rig.wm.front().as_deref() == Some(PROMPT_CLASS)
         })
         .await;
+    }
+}
+
+/// Rex hears where the user leaves a floating window, which then stays put.
+#[tokio::test]
+async fn a_dragged_float_goes_to_rex() {
+    let first = layers(&[BLOCK], &[FLOATED, OVER]);
+    let (rig, asked) = layered("dragged", first, |method, payload, now| {
+        let layers = now.as_array_mut().unwrap();
+        let mut each = layers.iter();
+        let at = each.position(|l| l["layer_id"] == payload["layer_id"]);
+        let mut layer = layers.remove(at.expect("the layer"));
+        match method {
+            "session.raise_layer" => layers.push(layer),
+            _ => {
+                layer["layout"]["rect"] = payload["bounds"].clone();
+                layers.insert(at.unwrap(), layer);
+            }
+        }
+    })
+    .await;
+    eventually("both to float", || rig.wm.floats().len() == 2).await;
+    let class = block_class(FLOATED);
+    let place = || {
+        let mut floats = rig.wm.floats().into_iter();
+        floats.find(|(c, _)| *c == class).unwrap().1
+    };
+    let methods = || {
+        let asked = std::mem::take(&mut *asked.lock().unwrap());
+        asked
+            .into_iter()
+            .map(|(method, _)| method)
+            .collect::<Vec<_>>()
+    };
+    let placed = rig.wm.floated();
+
+    rig.wm.drag(FLOATED, [0.1, 0.3, 0.5, 0.4].into());
+    eventually("Rex to hear", || asked.lock().unwrap().len() == 2).await;
+    let (_, sent) = asked.lock().unwrap()[1].clone();
+    assert_eq!(sent["bounds"], json!([0.1, 0.3, 0.5, 0.4]));
+    assert_eq!(methods(), ["session.raise_layer", "session.resize_layer"]);
+    send(&Request::Show(TAB.into())).await.unwrap();
+    assert_eq!(rig.wm.floated(), placed, "it was moved again");
+    assert_eq!(rig.wm.front(), Some(class.clone()));
+
+    // A click moves nothing.
+    rig.wm.drag(FLOATED, [0.1, 0.3, 0.5, 0.4].into());
+    // Out of the tab, twice: Rex has it at the edge already the second time.
+    for _ in 0..2 {
+        rig.wm.drag(FLOATED, [0.8, -0.2, 0.5, 0.4].into());
+        eventually("it to come back in", || {
+            place() == Area::from([0.5, 0.0, 0.5, 0.4])
+        })
+        .await;
+        assert_eq!(methods(), ["session.resize_layer"]);
     }
 }

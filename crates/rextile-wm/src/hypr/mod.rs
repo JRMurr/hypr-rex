@@ -44,6 +44,8 @@ struct Client {
     /// The monitor it is on, or was last if hidden.
     monitor: i64,
     workspace: WorkspaceRef,
+    at: [i64; 2],
+    size: [i64; 2],
 }
 
 #[derive(Debug, Deserialize)]
@@ -80,22 +82,41 @@ struct Rect {
 }
 
 impl Monitor {
-    /// Where `area` of a tab on it is.
-    fn place(&self, area: Area) -> Rect {
+    /// What a tab on it covers: x, y, width and height.
+    fn tab(&self) -> [f64; 4] {
         let (width, height) = match self.transform % 2 {
             0 => (self.width, self.height),
             _ => (self.height, self.width),
         };
         let [left, top, right, bottom] = self.reserved;
-        let width = width / self.scale - left - right;
-        let height = height / self.scale - top - bottom;
+        [
+            self.x + left,
+            self.y + top,
+            width / self.scale - left - right,
+            height / self.scale - top - bottom,
+        ]
+    }
 
+    /// Where `area` of a tab on it is.
+    fn place(&self, area: Area) -> Rect {
+        let [x, y, width, height] = self.tab();
         let whole = |n: f64| n.round() as i64;
         Rect {
-            x: whole(self.x + left + area.x * width),
-            y: whole(self.y + top + area.y * height),
+            x: whole(x + area.x * width),
+            y: whole(y + area.y * height),
             width: whole(area.width * width),
             height: whole(area.height * height),
+        }
+    }
+
+    /// The part of a tab on it that is at `rect`.
+    fn area(&self, rect: Rect) -> Area {
+        let [x, y, width, height] = self.tab();
+        Area {
+            x: (rect.x as f64 - x) / width,
+            y: (rect.y as f64 - y) / height,
+            width: rect.width as f64 / width,
+            height: rect.height as f64 / height,
         }
     }
 }
@@ -166,16 +187,24 @@ impl Hypr {
         Ok(monitors.find(|m| special_name(&m.special.name).as_deref() == Some(tab)))
     }
 
-    /// The monitor that a window is on.
-    async fn monitor_of(&self, address: &str) -> Result<Monitor> {
+    /// A window's place, and the monitor it is on.
+    async fn locate(&self, address: &str) -> Result<(Rect, Monitor)> {
         let mut clients = self.clients().await?.into_iter();
         let client = clients
             .find(|c| c.address == address)
             .with_context(|| format!("no window {address}"))?;
         let mut monitors = self.monitors().await?.into_iter();
-        monitors
+        let monitor = monitors
             .find(|m| m.id == client.monitor)
-            .with_context(|| format!("no monitor has {address}"))
+            .with_context(|| format!("no monitor has {address}"))?;
+        let ([x, y], [width, height]) = (client.at, client.size);
+        let rect = Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        Ok((rect, monitor))
     }
 
     async fn clients(&self) -> Result<Vec<Client>> {
@@ -216,11 +245,16 @@ impl Wm for Hypr {
     }
 
     async fn float(&self, address: &str, _tab: &str, area: Area) -> Result<()> {
-        let of = self.monitor_of(address).await?;
+        let (_, of) = self.locate(address).await?;
         for dispatcher in float(address, of.place(area)) {
             self.dispatch(&dispatcher).await?;
         }
         Ok(())
+    }
+
+    async fn moved(&self, address: &str, area: Area) -> Result<Option<Area>> {
+        let (rect, of) = self.locate(address).await?;
+        Ok((rect != of.place(area)).then(|| of.area(rect)))
     }
 
     async fn tile(&self, address: &str) -> Result<()> {
@@ -358,7 +392,10 @@ fn parse(line: &str) -> Event {
         },
         "activewindow" => Event::WindowFocused { class: field() },
         "activespecial" => Event::TabShown(special_name(&field())),
-        "custom" => layout::parse(args).map_or(Event::Other, Event::Arranged),
+        "custom" => match layout::dropped(args) {
+            Some(block) => Event::FloatDropped { block },
+            None => layout::parse(args).map_or(Event::Other, Event::Arranged),
+        },
         "configreloaded" => Event::ConfigReloaded,
         _ => Event::Other,
     }
@@ -553,6 +590,13 @@ mod tests {
                 other: "block:b".into(),
             })
         );
+        assert_eq!(
+            parse("custom>>rextile>>float dev.rextile.ba"),
+            Event::FloatDropped {
+                block: "block:a".into()
+            }
+        );
+        assert_eq!(parse("custom>>rextile>>float firefox"), Event::Other);
         assert_eq!(parse("custom>>rextile>>pong B,C"), Event::Other);
         assert_eq!(parse("configreloaded>>"), Event::ConfigReloaded);
     }
@@ -601,6 +645,33 @@ mod tests {
     }
 
     /// A 1000x600 px screen at `scale` 2, turned on its side, with a 20 px bar on top.
+    /// A window that stays put is where it was placed; one dragged goes back to the same pixels.
+    #[hegel::test]
+    fn a_dragged_window_s_area_places_it_there(tc: hegel::TestCase) {
+        use hegel::generators::{integers, sampled_from};
+        let pixels = |low, high| tc.draw(integers::<i64>().min_value(low).max_value(high));
+        let monitor = Monitor {
+            id: 0,
+            name: "main".into(),
+            x: pixels(-4000, 4000) as f64,
+            y: 0.0,
+            width: pixels(800, 4000) as f64,
+            height: pixels(800, 4000) as f64,
+            scale: tc.draw(sampled_from(vec![1.0, 1.25, 1.5, 2.0])),
+            transform: tc.draw(sampled_from(vec![0, 1])),
+            reserved: [0.0, pixels(0, 60) as f64, 0.0, 0.0],
+            focused: true,
+            special: WorkspaceRef { name: "".into() },
+        };
+        let rect = Rect {
+            x: pixels(-4000, 8000),
+            y: pixels(-4000, 8000),
+            width: pixels(1, 4000),
+            height: pixels(1, 4000),
+        };
+        assert_eq!(monitor.place(monitor.area(rect)), rect);
+    }
+
     #[test]
     fn places_an_area_within_what_bars_leave() {
         let monitor: Monitor = serde_json::from_value(serde_json::json!({

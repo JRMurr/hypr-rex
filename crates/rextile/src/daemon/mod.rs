@@ -454,6 +454,7 @@ impl Daemon {
                 self.relay(intent).await;
                 return Ok(());
             }
+            Event::FloatDropped { block } => return self.dropped(&block).await,
             Event::ConfigReloaded => self.install().await?,
             Event::TabShown(name) => {
                 self.look().await?;

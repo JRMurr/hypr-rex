@@ -88,6 +88,41 @@ impl From<[f64; 4]> for Area {
     }
 }
 
+impl Area {
+    /// The part that holds both.
+    pub fn with(self, other: Area) -> Area {
+        let (x, y) = (self.x.min(other.x), self.y.min(other.y));
+        Area {
+            x,
+            y,
+            width: (self.x + self.width).max(other.x + other.width) - x,
+            height: (self.y + self.height).max(other.y + other.height) - y,
+        }
+    }
+
+    /// Where it goes along with a part of it that went from `was` to `now`.
+    pub fn follow(self, was: Area, now: Area) -> Area {
+        // Divided first, so that a part that is the whole goes exactly to `now`.
+        Area {
+            x: now.x + (self.x - was.x) / was.width * now.width,
+            y: now.y + (self.y - was.y) / was.height * now.height,
+            width: self.width / was.width * now.width,
+            height: self.height / was.height * now.height,
+        }
+    }
+
+    /// Moved into the tab, and shrunk if it is larger.
+    pub fn fitted(self) -> Area {
+        let (width, height) = (self.width.min(1.0), self.height.min(1.0));
+        Area {
+            x: self.x.clamp(0.0, 1.0 - width),
+            y: self.y.clamp(0.0, 1.0 - height),
+            width,
+            height,
+        }
+    }
+}
+
 impl Window {
     pub fn is_minimized(&self, block: &str) -> bool {
         self.minimized.iter().any(|float| float.block == block)
@@ -782,6 +817,58 @@ mod tests {
             "rex-3016540f-6b7b30be-x",
         ] {
             assert!(!is_workspace(name), "{name}");
+        }
+    }
+
+    fn draw_area(tc: &hegel::TestCase, sizes: std::ops::RangeInclusive<i32>) -> Area {
+        use hegel::generators::integers;
+        let share = |low, high| {
+            let drawn = tc.draw(integers::<i32>().min_value(low).max_value(high));
+            f64::from(drawn) / 1000.0
+        };
+        let (low, high) = (*sizes.start(), *sizes.end());
+        Area {
+            x: share(-1000, 1000),
+            y: share(-1000, 1000),
+            width: share(low, high),
+            height: share(low, high),
+        }
+    }
+
+    /// Rex refuses one that isn't, even by a rounding error.
+    #[hegel::test]
+    fn a_fitted_area_is_inside_the_tab(tc: hegel::TestCase) {
+        let area = draw_area(&tc, 1..=2000);
+        let fitted = area.fitted();
+        assert!(
+            fitted.x >= 0.0 && fitted.x + fitted.width <= 1.0,
+            "{fitted:?}"
+        );
+        assert!(
+            fitted.y >= 0.0 && fitted.y + fitted.height <= 1.0,
+            "{fitted:?}"
+        );
+        assert_eq!(fitted.fitted(), fitted);
+    }
+
+    /// Whole areas go exactly where they were dragged; one with others keeps its part of them.
+    #[hegel::test]
+    fn a_layer_follows_its_part(tc: hegel::TestCase) {
+        let [was, now, other] = std::array::from_fn(|_| draw_area(&tc, 1..=1000));
+        assert_eq!(was.follow(was, now), now);
+
+        let whole = was.with(other);
+        let moved = whole.follow(was, now);
+        let part = |of: Area, area: Area| {
+            [
+                (area.x - of.x) / of.width,
+                (area.y - of.y) / of.height,
+                area.width / of.width,
+                area.height / of.height,
+            ]
+        };
+        for (before, after) in part(whole, was).into_iter().zip(part(moved, now)) {
+            assert!((before - after).abs() < 1e-6, "{moved:?}");
         }
     }
 

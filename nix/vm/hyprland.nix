@@ -664,6 +664,89 @@ pkgs.testers.runNixOSTest {
           rex("kill mirrored")
           wait_panes(0)
 
+      with subtest("a float moved and resized with the mouse goes where it was left in Rex"):
+          hyprctl(
+              "eval '"
+              'hl.bind("mouse:272", hl.dsp.window.drag(), { mouse = true }); '
+              'hl.bind("mouse:272", function() rextile.drag_end() end, { release = true }); '
+              'hl.bind("mouse:273", hl.dsp.window.resize(), { mouse = true })'
+              "'"
+          )
+          shell = {"block": {"flavor": "com.superlogical.terminal.shell"}}
+          halves = {"split": {"direction": "horizontal", "ratio": 0.5, "before": shell, "after": shell}}
+          made = rex_call("session.create", {"label": "dragged", "initial_windows": [{"layout": halves}]})
+          wait_for(lambda: listed("dragged"), "the session")
+          rextile("show dragged")
+          wait_panes(2)
+          dragged = {"session_id": made["session_id"]}
+
+          def new_layer(bounds, layout=shell):
+              layer = rex_call("session.new_layer", dragged | {"bounds": bounds, "layout": layout})
+              for block in layer["block_ids"]:
+                  wait_for(lambda: any(c == block_class(block) for c, _ in panes()), "the float", 60)
+              return layer["layer_id"], layer["block_ids"]
+
+          def layers():
+              view = rex_call("session.view", dragged)
+              return [layer for layer in view["windows"][0]["layers"] if layer["kind"] == "floating"]
+
+          def pixels(area):
+              return tuple(round(share * size) for share, size in zip(area, (MONITOR_WIDTH, MONITOR_HEIGHT) * 2))
+
+          def in_rex(layer):
+              return next(pixels(l["layout"]["rect"]) for l in layers() if l["layer_id"] == layer)
+
+          def window_at(block):
+              return geometry()[block]
+
+          def drag(start, end, button):
+              point(*start)
+              time.sleep(0.5)
+              machine.send_monitor_command(f"mouse_button {button}")
+              time.sleep(0.5)
+              for step in range(1, 5):
+                  point(*(round(a + (b - a) * step / 4) for a, b in zip(start, end)))
+                  time.sleep(0.2)
+              machine.send_monitor_command("mouse_button 0")
+              time.sleep(0.5)
+
+          def near(a, b):
+              return all(abs(x - y) <= 3 for x, y in zip(a, b))
+
+          low, [low_block] = new_layer([0.1, 0.1, 0.4, 0.4])
+          high, _ = new_layer([0.6, 0.6, 0.3, 0.3])
+          wait_for(lambda: near(window_at(low_block), (128, 80, 512, 320)), "the float in place")
+          drag((300, 200), (400, 300), QEMU_LEFT_BUTTON)
+          wait_for(lambda: near(in_rex(low), (228, 180, 512, 320)), "the move in Rex")
+          assert [l["layer_id"] for l in layers()] == [high, low], layers()
+
+          # From its bottom right, over the border between the tiled panes, which stays.
+          drag((700, 470), (760, 520), QEMU_RIGHT_BUTTON)
+          wait_for(lambda: near(in_rex(low), (228, 180, 572, 370)), "the size in Rex")
+          time.sleep(1)
+          assert near(window_at(low_block), in_rex(low)), window_at(low_block)
+          assert rex_layout("dragged")["split"]["ratio"] == 0.5, rex_layout("dragged")
+
+          rex_call("session.set_layer_state", dragged | {"layer_id": low, "state": "minimized"})
+          wait_for(lambda: (block_class(low_block), "special:rex-minimized") in panes(), "it to minimize")
+          rex_call("session.set_layer_state", dragged | {"layer_id": low, "state": "normal"})
+          wait_for(lambda: near(window_at(low_block), (228, 180, 572, 370)), "it to be back where it was left")
+
+          # Partly out of the tab, it comes back in.
+          drag((300, 300), (50, 300), QEMU_LEFT_BUTTON)
+          wait_for(lambda: near(in_rex(low), (0, 180, 572, 370)), "the edge in Rex")
+          wait_for(lambda: near(window_at(low_block), (0, 180, 572, 370)), "it to come back in")
+          rex_call("session.close_layer", dragged | {"layer_id": low})
+
+          # The halves of a split float go together.
+          pair, [left_half, right_half] = new_layer([0.1, 0.1, 0.4, 0.4], halves)
+          wait_for(lambda: near(window_at(right_half), (384, 80, 256, 320)), "the pair in place")
+          drag((450, 200), (550, 260), QEMU_LEFT_BUTTON)
+          wait_for(lambda: near(window_at(left_half), (228, 140, 256, 320)), "the left half to follow")
+          assert near(window_at(right_half), (484, 140, 256, 320)), window_at(right_half)
+          rex("kill dragged")
+          wait_panes(0)
+
       with subtest("ls tells what programs report, in tabs never shown too"):
           rex("new quiet")
           machine.wait_until_succeeds("as-user rextile ls | grep -q quiet", timeout=10 * SLOW)

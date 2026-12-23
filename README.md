@@ -132,6 +132,10 @@ hl.bind("SUPER + grave", hl.dsp.exec_cmd("rextile toggle"))
 for key, side in pairs({ left = "l", right = "r", up = "u", down = "d" }) do
     hl.bind("SUPER + SHIFT + " .. key, rex.either(rex.move(side), hl.dsp.window.move({ direction = side })))
 end
+-- Beside Hyprland's own drag and resize, which move floating panes:
+hl.bind("SUPER + mouse:272", hl.dsp.window.drag(), { mouse = true })
+hl.bind("SUPER + mouse:272", rex.drag_end, { release = true })
+hl.bind("SUPER + mouse:273", hl.dsp.window.resize(), { mouse = true })
 hl.bind("SUPER + mouse:273", rex.drag_start)
 hl.bind("SUPER + mouse:273", rex.drag_end, { release = true })
 ```
