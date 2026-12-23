@@ -21,7 +21,7 @@ let
       root = ../.;
       fileset = lib.fileset.unions [
         (../crates + "/${crate}")
-        ../docs/fixtures
+        ../fixtures
       ];
     };
     test.build.workspaceMember = "crates/${crate}";

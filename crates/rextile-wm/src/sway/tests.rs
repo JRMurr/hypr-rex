@@ -3,9 +3,9 @@ use crate::changes::{changes, tests::follow};
 use crate::model::{Direction, block_class, class_block};
 use crate::testing::{PATIENCE, draw_parts, draw_tree, read_parts, scratch};
 
-const TREE: &str = include_str!("../../../../docs/fixtures/sway-tree.json");
-const WORKSPACES: &str = include_str!("../../../../docs/fixtures/sway-workspaces.json");
-const EVENTS_SEEN: &str = include_str!("../../../../docs/fixtures/sway-events.jsonl");
+const TREE: &str = include_str!("../../../../fixtures/sway-tree.json");
+const WORKSPACES: &str = include_str!("../../../../fixtures/sway-workspaces.json");
+const EVENTS_SEEN: &str = include_str!("../../../../fixtures/sway-events.jsonl");
 
 const SHOWN: &str = "rex-00000001-00000002";
 const HIDDEN: &str = "rex-00000003-00000004";

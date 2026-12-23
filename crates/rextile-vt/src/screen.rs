@@ -466,9 +466,9 @@ mod tests {
         );
     }
 
-    const SHELL: &[u8] = include_bytes!("../../../docs/fixtures/stream/shell.bin");
-    const HTOP: &[u8] = include_bytes!("../../../docs/fixtures/stream/htop.bin");
-    const VIM: &[u8] = include_bytes!("../../../docs/fixtures/stream/vim.bin");
+    const SHELL: &[u8] = include_bytes!("../../../fixtures/stream/shell.bin");
+    const HTOP: &[u8] = include_bytes!("../../../fixtures/stream/htop.bin");
+    const VIM: &[u8] = include_bytes!("../../../fixtures/stream/vim.bin");
 
     #[test]
     fn paint_restores_shell_with_scrollback() {

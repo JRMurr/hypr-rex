@@ -20,7 +20,7 @@ const DESTINATION: &str = "session:b";
 /// How soon a pane told to stop must be gone.
 const PROMPTLY: Duration = Duration::from_secs(2);
 
-const SHELL: &[u8] = include_bytes!("../../../docs/fixtures/stream/shell.bin");
+const SHELL: &[u8] = include_bytes!("../../../fixtures/stream/shell.bin");
 const UNREADABLE: &str = "can't read Rex's snapshot";
 
 /// 16 zero bytes, as `data.connect` gives a ticket.
