@@ -98,9 +98,6 @@ pkgs.testers.runNixOSTest {
     def blocks(label):
         return [b["block_id"] for b in tab(label)["blocks"]]
 
-    def window_of(block):
-        return "dev.rextile.b" + block.removeprefix("block:")
-
     def new(label):
         rex(f"new {label}")
         machine.wait_until_succeeds(f"as-user rextile ls | grep -q {label}", timeout=10 * SLOW)
@@ -110,7 +107,7 @@ pkgs.testers.runNixOSTest {
     with subtest("the daemon finds sway without its environment"):
         machine.succeed("as-user systemctl --user unset-environment SWAYSOCK")
         machine.succeed("as-user systemctl --user start rextile")
-        machine.wait_until_succeeds("as-user rextile ls --json", timeout=30 * SLOW)
+        wait_for_daemon()
 
     new("work")
     work = tab("work")["workspace"]
@@ -121,7 +118,7 @@ pkgs.testers.runNixOSTest {
         assert on_screen() == MAIN, visible()
         rextile("toggle work")
         assert on_screen() == work, visible()
-        wait_for(lambda: panes() == {window_of(first): (work, True)}, "the focused pane", 30)
+        wait_for(lambda: panes() == {block_class(first): (work, True)}, "the focused pane", 30)
         machine.screenshot("shown")
 
     with subtest("toggle goes back to the workspace the tab replaced, and brings the tab back"):
@@ -165,7 +162,7 @@ pkgs.testers.runNixOSTest {
 
         rextile("show work")
         second = next(b for b in blocks("work") if b != first)
-        sway(f'[app_id="{window_of(second)}"] focus')
+        sway(f'[app_id="{block_class(second)}"] focus')
         machine.succeed(
             "as-user systemd-run --user --unit=holder python3 ${./hold-blocks.py} "
             f"${base.runtimeDir}/rex.sock {session_id('work')} /tmp/holder-id"
@@ -174,11 +171,11 @@ pkgs.testers.runNixOSTest {
         holder = machine.succeed("cat /tmp/holder-id")
         assert owner(first) == holder and owner(second) == holder, (owner(first), owner(second))
 
-        sway(f'[app_id="{window_of(first)}"] focus')
+        sway(f'[app_id="{block_class(first)}"] focus')
         wait_for(lambda: owner(first) != holder, "the focused pane to take its block")
         assert owner(second) == holder, owner(second)
         machine.succeed("as-user systemctl --user stop holder")
-        sway(f'[app_id="{window_of(second)}"] focus')
+        sway(f'[app_id="{block_class(second)}"] focus')
 
     with subtest("a program's end closes its window, and split and close act on the focused pane"):
         rex(f"send -b {second} --submit exit")
@@ -186,7 +183,7 @@ pkgs.testers.runNixOSTest {
         rextile("split down")
         wait_panes(2)
         third = next(b for b in blocks("work") if b != first)
-        wait_for(lambda: panes()[window_of(third)][1], "the new pane to take focus")
+        wait_for(lambda: panes()[block_class(third)][1], "the new pane to take focus")
         rextile("close")
         wait_panes(1)
         rextile("undo-close")
@@ -196,7 +193,7 @@ pkgs.testers.runNixOSTest {
         """The tab's splits as Rex has them: a block, or (direction, ratio, before, after)."""
         def read(node):
             if "block_id" in node:
-                return window_of(node["block_id"])
+                return block_class(node["block_id"])
             split = node["split"]
             return (split["direction"], split["ratio"], read(split["before"]), read(split["after"]))
 
@@ -254,14 +251,14 @@ pkgs.testers.runNixOSTest {
 
         left, top, bottom = blocks("mirrored")
         ids = {"session_id": session_id("mirrored")}
-        sway(f'[app_id="{window_of(top)}"] focus')
+        sway(f'[app_id="{block_class(top)}"] focus')
         rex_call("session.resize_pane", ids | {
             "direction": "horizontal", "before_block_id": left, "after_block_id": top, "ratio": 0.6125,
         })
         laid_out("mirrored")
         rex_call("session.swap_blocks", ids | {"block_id": left, "other_block_id": bottom})
         laid_out("mirrored")
-        assert panes()[window_of(top)][1], panes()
+        assert panes()[block_class(top)][1], panes()
 
     with subtest("a split below a block opens below its window"):
         rextile("split down")
@@ -284,7 +281,7 @@ pkgs.testers.runNixOSTest {
     with subtest("what the user's keys do to the windows reaches Rex"):
         quiet("a change made in Rex")
 
-        sway(f'[app_id="{window_of(left)}"] focus')
+        sway(f'[app_id="{block_class(left)}"] focus')
         was = ratio("mirrored")
         machine.send_key("f1")
         wait_for(lambda: abs(ratio("mirrored") - was) > 0.05, "the resize in Rex")
@@ -322,7 +319,7 @@ pkgs.testers.runNixOSTest {
         rextile("show mirrored")
 
     with subtest("back returns a pane moved to another workspace"):
-        stray = window_of(blocks("mirrored")[0])
+        stray = block_class(blocks("mirrored")[0])
         sway(f'[app_id="{stray}"] focus')
         sway(f"move container to workspace {MAIN}; workspace {MAIN}; [app_id=\"{stray}\"] focus")
         wait_for(lambda: windows()[stray] == (MAIN, True), "the stray pane")
@@ -358,7 +355,7 @@ pkgs.testers.runNixOSTest {
         wait_panes(before + 6)
         laid_out("dragged")
         for block in blocks("dragged"):
-            sway(f'[app_id="{window_of(block)}"] border pixel 10')
+            sway(f'[app_id="{block_class(block)}"] border pixel 10')
         pointer_to(637, 400)
         button(True)
         for x in range(640, 860, 20):

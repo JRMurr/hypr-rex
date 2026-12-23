@@ -1,0 +1,20 @@
+# The VM tests, by the name of their flake check.
+{
+  pkgs,
+  rex,
+  module,
+  # Those of rextile-mount, for vm-drag.
+  mountTests,
+}:
+let
+  vmTest = file: args: import file ({ inherit pkgs rex module; } // args);
+in
+{
+  vm = vmTest ./hyprland.nix { };
+  vm-sway = vmTest ./sway.nix { };
+  vm-dms = vmTest ./dms.nix { };
+  vm-open = vmTest ./open.nix { };
+  vm-ssh = vmTest ./ssh.nix { };
+  vm-viewer = vmTest ./viewer.nix { };
+  vm-drag = vmTest ./drag.nix { inherit mountTests; };
+}

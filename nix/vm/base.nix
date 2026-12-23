@@ -174,6 +174,13 @@ in
             assert time.monotonic() < deadline, f"timed out waiting for {what}"
             time.sleep(1)
 
+    def wait_for_daemon():
+        machine.wait_until_succeeds("as-user rextile ls --json", timeout=30 * SLOW)
+
+    def block_class(block):
+        """The class, or app ID, of a block's window."""
+        return "dev.rextile.b" + block.removeprefix("block:")
+
     HYPRCTL_UNANSWERED = 6
 
     def hyprctl(args):

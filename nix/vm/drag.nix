@@ -55,7 +55,7 @@ pkgs.testers.runNixOSTest {
     ''
       ${base.prelude}
       start_session()
-      machine.wait_until_succeeds("as-user rextile ls --json", timeout=30 * SLOW)
+      wait_for_daemon()
 
       with subtest("rextile-mount leaves nothing behind"):
           ran = machine.succeed(

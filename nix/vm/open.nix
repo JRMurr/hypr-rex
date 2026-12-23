@@ -31,14 +31,14 @@ pkgs.testers.runNixOSTest {
 
     ${base.prelude}
     start_session()
-    machine.wait_until_succeeds("as-user rextile ls --json", timeout=30 * SLOW)
+    wait_for_daemon()
 
     def show(label):
         """Shows a session; its only pane's block."""
         wait_for(lambda: listed(label) is not None, f"{label}", 30)
         rextile(f"show {label}")
         block = listed(label)["windows"][0]["blocks"][0]["block_id"]
-        window = "dev.rextile.b" + block.removeprefix("block:")
+        window = block_class(block)
         machine.wait_until_succeeds(
             f"as-user hyprctl clients -j | jq -e '.[] | select(.class == \"{window}\")"
             " | select(.title | test(\"Disconnected|rextile pane\"; \"i\") | not)'",

@@ -67,7 +67,7 @@ pkgs.testers.runNixOSTest {
 
       ${base.prelude}
       start_session()
-      machine.wait_until_succeeds("as-user rextile ls --json", timeout=30 * SLOW)
+      wait_for_daemon()
 
       def tab(label):
           return listed(label)["windows"][0]

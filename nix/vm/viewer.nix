@@ -68,7 +68,7 @@ pkgs.testers.runNixOSTest {
   testScript = ''
     ${base.prelude}
     start_session()
-    machine.wait_until_succeeds("as-user rextile ls --json", timeout=30 * SLOW)
+    wait_for_daemon()
 
     BROWSER = "com.superlogical.fs.browser"
     VIEWER = "com.superlogical.viewer.file"
@@ -90,7 +90,7 @@ pkgs.testers.runNixOSTest {
         }
 
     def focus(block):
-        window = "dev.rextile.b" + block.removeprefix("block:")
+        window = block_class(block)
         dispatch(f'hl.dsp.focus({{ window = "class:{window}" }})')
         wait_for(
             lambda: json.loads(machine.succeed("as-user hyprctl activewindow -j")).get("class") == window,
@@ -157,7 +157,7 @@ pkgs.testers.runNixOSTest {
     with subtest("the picture comes back in a new window"):
         machine.succeed("as-user systemctl --user stop rextile")
         for block in titles():
-            window = "dev.rextile.b" + block.removeprefix("block:")
+            window = block_class(block)
             dispatch(f'hl.dsp.window.close({{ window = "class:{window}" }})')
         wait_for(lambda: not titles(), "the windows to close")
         assert picture_pixels() < PICTURE_PIXELS
@@ -171,7 +171,7 @@ pkgs.testers.runNixOSTest {
     with subtest("the user's programs show the types of pane they are set for"):
         machine.succeed("as-user systemctl --user stop rextile")
         for block in titles():
-            window = "dev.rextile.b" + block.removeprefix("block:")
+            window = block_class(block)
             dispatch(f'hl.dsp.window.close({{ window = "class:{window}" }})')
         wait_for(lambda: not titles(), "the windows to close")
         rex(f"block close {shell}")

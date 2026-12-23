@@ -66,7 +66,7 @@ pkgs.testers.runNixOSTest {
         wait_for(ran, file, 30)
 
     start_session()
-    machine.wait_until_succeeds("as-user rextile ls --json", timeout=30 * SLOW)
+    wait_for_daemon()
     studio.wait_for_unit("sshd.service")
     machine.succeed(
         "as-user mkdir -m 700 -p /home/alice/.ssh",
@@ -89,7 +89,7 @@ pkgs.testers.runNixOSTest {
         wait_for(lambda: listed("upstairs") is not None, "upstairs", 30)
         rextile("show upstairs")
         block = listed("upstairs")["windows"][0]["blocks"][0]["block_id"]
-        window = "dev.rextile.b" + block.removeprefix("block:")
+        window = block_class(block)
         titled(window, disconnected=False)
 
     with subtest("what is typed runs there"):

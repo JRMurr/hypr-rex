@@ -72,16 +72,6 @@
             ghostty
             ;
         };
-        vmTest =
-          file: args:
-          import file (
-            {
-              inherit pkgs;
-              rex = rex.packages.${system}.rex;
-              module = self.nixosModules.default;
-            }
-            // args
-          );
       in
       {
         formatter = pkgs.nixfmt;
@@ -119,19 +109,20 @@
 
         checks =
           rustAttrs.checks
-          // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
-            vm = vmTest ./nix/vm/hyprland.nix { };
-            vm-sway = vmTest ./nix/vm/sway.nix { };
-            vm-dms = vmTest ./nix/vm/dms.nix { };
-            vm-open = vmTest ./nix/vm/open.nix { };
-            vm-ssh = vmTest ./nix/vm/ssh.nix { };
-            vm-viewer = vmTest ./nix/vm/viewer.nix { };
-            vm-drag = vmTest ./nix/vm/drag.nix { inherit (rustAttrs) mountTests; };
-            hm-module = import ./nix/modules/home-manager-test.nix {
-              inherit pkgs home-manager;
-              module = self.homeManagerModules.default;
-            };
-          };
+          // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux (
+            import ./nix/vm {
+              inherit pkgs;
+              inherit (rustAttrs) mountTests;
+              rex = rex.packages.${system}.rex;
+              module = self.nixosModules.default;
+            }
+            // {
+              hm-module = import ./nix/modules/home-manager-test.nix {
+                inherit pkgs home-manager;
+                module = self.homeManagerModules.default;
+              };
+            }
+          );
       }
     );
 }

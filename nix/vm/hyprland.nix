@@ -137,9 +137,6 @@ pkgs.testers.runNixOSTest {
               timeout=timeout * SLOW,
           )
 
-      def block_class(block):
-          return "dev.rextile.b" + block.removeprefix("block:")
-
       def geometry():
           """Our windows' rectangles, (x, y, width, height), by block."""
           clients = json.loads(machine.succeed("as-user hyprctl clients -j"))
@@ -181,7 +178,7 @@ pkgs.testers.runNixOSTest {
       # finds the instance itself.
       machine.succeed("as-user systemctl --user unset-environment HYPRLAND_INSTANCE_SIGNATURE")
       machine.succeed("as-user systemctl --user start rextile")
-      machine.wait_until_succeeds("as-user rextile ls --json", timeout=30 * SLOW)
+      wait_for_daemon()
 
       rex("new work")
       machine.wait_until_succeeds("as-user rextile ls | grep -q work", timeout=10 * SLOW)
@@ -229,7 +226,7 @@ pkgs.testers.runNixOSTest {
 
       with subtest("a restarted daemon adopts windows instead of spawning more"):
           machine.succeed("as-user systemctl --user restart rextile")
-          machine.wait_until_succeeds("as-user rextile ls --json", timeout=30 * SLOW)
+          wait_for_daemon()
           time.sleep(3 * SLOW)
           assert len(panes()) == 1, panes()
           rex(f"split -b {first}")
@@ -545,7 +542,7 @@ pkgs.testers.runNixOSTest {
           assert panes() == [], panes()
 
           machine.succeed("as-user systemctl --user restart rextile")
-          machine.wait_until_succeeds("as-user rextile ls --json", timeout=30 * SLOW)
+          wait_for_daemon()
           wait_for(asks_approval, "the report, read back by a new daemon")
 
           machine.succeed("pkill -f '^sleep 4243'")
@@ -976,7 +973,7 @@ pkgs.testers.runNixOSTest {
               "printf 'server = \"${rexSocket}\"\\nterminal = \"no-such-terminal\"\\nspawn_timeout_secs = 2\\n' > /tmp/broken.toml"
           )
           machine.succeed("as-user systemd-run --user --unit=broken rextile daemon --config /tmp/broken.toml")
-          machine.wait_until_succeeds("as-user rextile ls --json", timeout=30 * SLOW)
+          wait_for_daemon()
           rextile("new never-opens")
           machine.wait_until_succeeds(
               "as-user journalctl --user -u broken -o cat | grep \"window didn't open\" | grep -q no-such-terminal",
