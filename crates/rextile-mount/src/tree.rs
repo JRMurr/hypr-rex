@@ -1,10 +1,14 @@
 //! The files of a drag. What the drag tells of them is known at once; anything more needs the
-//! copies.
+//! copies. A file that takes a while is read as it arrives.
 
 use std::ffi::OsString;
 use std::fs::{self, File, Metadata};
+use std::io;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::{sleep, spawn};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, ensure};
@@ -16,6 +20,12 @@ pub enum Kind {
     File,
     Directory,
 }
+
+/// How long the copies may take before files are read as they arrive. Only a whole file has its
+/// mode and time, which apps look at first.
+const SOON: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 1000 });
+/// `rex cp` doesn't tell what has arrived.
+const POLL: Duration = Duration::from_millis(10);
 
 /// A dragged file or folder.
 #[derive(Clone, Debug, Deserialize)]
@@ -35,10 +45,19 @@ pub enum Known {
     Copied(Metadata),
 }
 
+/// An open file.
+pub enum Opened {
+    Whole(File),
+    /// Of so many bytes, as the drag told.
+    Arriving(PathBuf, u64),
+}
+
 pub struct Tree {
     items: Vec<(OsString, Item)>,
     copies: PathBuf,
     copy: Box<dyn Fn() -> Result<()> + Send + Sync>,
+    /// When the first file was opened.
+    begun: OnceLock<Instant>,
     copied: OnceLock<bool>,
     used: Mutex<Use>,
 }
@@ -82,6 +101,7 @@ impl Tree {
             items,
             copies,
             copy: Box::new(copy),
+            begun: OnceLock::new(),
             copied: OnceLock::new(),
             used: Mutex::new(used),
         }))
@@ -131,8 +151,67 @@ impl Tree {
         Some(Known::Copied(metadata))
     }
 
-    pub fn open(&self, path: &Path) -> Option<File> {
-        File::open(self.copy_of(path)?).ok()
+    /// Waits for the copies, or for the start of a file that takes longer.
+    pub fn open(self: &Arc<Self>, path: &Path) -> Option<Opened> {
+        if let Some(size) = self.size(path) {
+            let begun = self.begin();
+            while self.is_pending() {
+                if begun.elapsed() > SOON && self.arriving(path).is_some() {
+                    return Some(Opened::Arriving(path.into(), size));
+                }
+                sleep(POLL);
+            }
+        }
+        File::open(self.copy_of(path)?).ok().map(Opened::Whole)
+    }
+
+    /// Fills `data`, up to the file's end. Waits for that part of the file.
+    pub fn read(&self, file: &Opened, data: &mut [u8], offset: u64) -> io::Result<usize> {
+        let (path, size) = match file {
+            Opened::Whole(file) => return read_full(file, data, offset),
+            Opened::Arriving(path, size) => (path, *size),
+        };
+        let end = size.min(offset + data.len() as u64);
+        loop {
+            // Before the read, which then has all there will be.
+            let copied = self.copied.get();
+            let file = self.arriving(path).ok_or(io::ErrorKind::NotFound.into());
+            let read = file.and_then(|file| read_full(&File::open(file)?, data, offset));
+            match (copied, read) {
+                (Some(true), read) => return read,
+                (_, Ok(read)) if offset + read as u64 >= end => return Ok(read),
+                (Some(false), _) => return Err(io::Error::other("not copied")),
+                (None, _) => sleep(POLL),
+            }
+        }
+    }
+
+    /// Where a file is as it arrives. `rex cp` has it in a hidden folder until it is whole.
+    fn arriving(&self, name: &Path) -> Option<PathBuf> {
+        let whole = self.copies.join(name);
+        if is_file(&whole) {
+            return Some(whole);
+        }
+        let entries = fs::read_dir(&self.copies).ok()?.flatten();
+        let hidden = entries.filter(|entry| entry.file_name().as_bytes().starts_with(b"."));
+        let mut parts = hidden.map(|entry| entry.path().join(name));
+        parts.find(|part| is_file(part))
+    }
+
+    /// Of a dragged file; `None` for anything else, and where the drag may not know it.
+    fn size(&self, path: &Path) -> Option<u64> {
+        let mut items = self.items.iter();
+        let (_, item) = items.find(|(name, _)| path == Path::new(name))?;
+        (item.kind == Kind::File && item.size > 0).then_some(item.size)
+    }
+
+    /// Copy without waiting for it. Gives when that began.
+    fn begin(self: &Arc<Self>) -> Instant {
+        *self.begun.get_or_init(|| {
+            let tree = self.clone();
+            spawn(move || tree.copied());
+            Instant::now()
+        })
     }
 
     pub fn link(&self, path: &Path) -> Option<PathBuf> {
@@ -156,12 +235,32 @@ impl Tree {
     }
 }
 
+fn is_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
+}
+
+/// Fills `data`, up to the file's end.
+fn read_full(file: &File, data: &mut [u8], offset: u64) -> io::Result<usize> {
+    let mut filled = 0;
+    while filled < data.len() {
+        match file.read_at(&mut data[filled..], offset + filled as u64) {
+            Ok(0) => break,
+            Ok(read) => filled += read,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(filled)
+}
+
 #[cfg(test)]
 mod tests {
-    use std::io::Read;
+    use std::io::Write;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
 
     use anyhow::bail;
+    use hegel::generators::{booleans, integers, vecs};
     use rex_fake::scratch;
 
     use super::*;
@@ -207,10 +306,10 @@ mod tests {
         let readers = [(); 4].map(|()| {
             let tree = tree.clone();
             std::thread::spawn(move || {
-                let mut text = String::new();
-                let mut disk = tree.open(Path::new("disk.img")).unwrap();
-                disk.read_to_string(&mut text).unwrap();
-                text
+                let disk = tree.open(Path::new("disk.img")).unwrap();
+                let mut data = [0; 8];
+                let read = tree.read(&disk, &mut data, 0).unwrap();
+                String::from_utf8(data[..read].into()).unwrap()
             })
         });
         for reader in readers {
@@ -232,6 +331,106 @@ mod tests {
         assert!(tree.open(Path::new("disk.img")).is_none());
         assert!(tree.list(Path::new("photos")).is_none());
         assert!(tree.look(Path::new("disk.img")).is_some());
+    }
+
+    /// What `rex cp` does with a file.
+    enum Sent {
+        Part(Vec<u8>),
+        End,
+        Break,
+    }
+
+    /// A tree with one file, `movie.mkv`, which arrives as it is sent.
+    fn arriving(name: &str, size: usize) -> (Arc<Tree>, mpsc::Sender<Sent>) {
+        let (send, parts) = mpsc::channel::<Sent>();
+        let parts = Mutex::new(parts);
+        let copies = scratch(name);
+        let items = format!(r#"[{{"kind": "file", "path": "/srv/movie.mkv", "size": {size}}}]"#);
+        let items = serde_json::from_str(&items).unwrap();
+        let tree = Tree::new(items, copies.clone(), move || {
+            let hidden = copies.join(".rex-fs-A1");
+            fs::create_dir(&hidden)?;
+            let mut file = File::create(hidden.join("movie.mkv"))?;
+            loop {
+                match parts.lock().unwrap().recv()? {
+                    Sent::Part(part) => file.write_all(&part)?,
+                    Sent::End => break,
+                    Sent::Break => bail!("broke off"),
+                }
+            }
+            fs::rename(hidden.join("movie.mkv"), copies.join("movie.mkv"))?;
+            Ok(fs::remove_dir(hidden)?)
+        });
+        (tree.unwrap(), send)
+    }
+
+    #[test]
+    fn a_slow_file_is_read_as_it_arrives() {
+        let (tree, send) = arriving("mount-slow", 8);
+        send.send(Sent::Part(b"open".into())).unwrap();
+        let movie = tree.open(Path::new("movie.mkv")).unwrap();
+        let mut data = [0; 4];
+        assert_eq!(tree.read(&movie, &mut data, 0).unwrap(), 4);
+        assert_eq!(&data, b"open");
+        assert!(tree.is_pending());
+
+        let later = {
+            let tree = tree.clone();
+            spawn(move || {
+                // Past the end, as the kernel asks.
+                let mut data = [0; 16];
+                let read = tree.read(&movie, &mut data, 4).unwrap();
+                data[..read].to_vec()
+            })
+        };
+        send.send(Sent::Part(b"ing".into())).unwrap();
+        send.send(Sent::Part(b"!".into())).unwrap();
+        assert_eq!(later.join().unwrap(), b"ing!");
+    }
+
+    #[test]
+    fn a_file_that_breaks_off_fails_and_doesnt_just_end() {
+        let (tree, send) = arriving("mount-broken", 8);
+        send.send(Sent::Part(b"open".into())).unwrap();
+        let movie = tree.open(Path::new("movie.mkv")).unwrap();
+        send.send(Sent::Break).unwrap();
+        let mut data = [0; 8];
+        assert!(tree.read(&movie, &mut data, 0).is_err());
+        assert!(tree.open(Path::new("movie.mkv")).is_none());
+    }
+
+    /// Whatever the parts it comes in and is read in, and though it changed since the drag.
+    #[hegel::test(test_cases = 40)]
+    fn a_file_reads_as_it_was_sent(tc: hegel::TestCase) {
+        let parts: Vec<Vec<u8>> = tc.draw(vecs(vecs(integers::<u8>()).max_size(50)).max_size(6));
+        let whole = parts.concat();
+        let told = match tc.draw(booleans()) {
+            true => whole.len(),
+            false => tc.draw(integers::<usize>().min_value(1).max_value(400)),
+        };
+        let step = tc.draw(integers::<usize>().min_value(1).max_value(90));
+
+        let (tree, send) = arriving("mount-parts", told);
+        let sender = spawn(move || {
+            for part in parts {
+                send.send(Sent::Part(part)).unwrap();
+                sleep(SOON / 4);
+            }
+            send.send(Sent::End).unwrap();
+        });
+        let movie = tree.open(Path::new("movie.mkv")).unwrap();
+        let mut read: Vec<u8> = Vec::new();
+        // The kernel reads no further than the size it was told.
+        while read.len() < told {
+            let mut data = vec![0; step.min(told - read.len())];
+            let got = tree.read(&movie, &mut data, read.len() as u64).unwrap();
+            if got == 0 {
+                break;
+            }
+            read.extend(&data[..got]);
+        }
+        assert_eq!(read, whole[..told.min(whole.len())]);
+        sender.join().unwrap();
     }
 
     #[test]

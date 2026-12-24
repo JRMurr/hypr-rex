@@ -83,7 +83,7 @@ pkgs.testers.runNixOSTest {
               "for tests in ${mountTests}/tests/*; do"
               "  as-user env HEGEL_TEST_CASES=50 $tests --ignored 2>&1 || exit 1; done"
           )
-          assert "3 passed" in ran, ran
+          assert "4 passed" in ran, ran
 
       import re
 
@@ -269,7 +269,17 @@ pkgs.testers.runNixOSTest {
           disk = content("disk.img")
           machine.succeed("as-user pkill rextile-mount")
           machine.wait_until_fails("ls /home/alice/.cache/rextile/drag-*", timeout=20 * PATIENCE)
+          # For the copy to take a few seconds.
+          machine.succeed("tc qdisc add dev lo root netem rate 20mbit")
           drag_out("disk.img", before_drop=nothing_copied)
+
+          def part():
+              sizes = machine.execute(f"find {INBOX} -type f -name '*disk*' -printf '%s\\n'")[1].split()
+              return any(DISK_BYTES // 10 < int(size) < DISK_BYTES for size in sizes)
+
+          wait_for(part, "a part of it in Thunar's folder")
+          machine.screenshot("copying")
+          machine.succeed("tc qdisc del dev lo root")
           arrives("disk.img", disk)
           assert content("disk.img") == disk
           machine.screenshot("dropped")

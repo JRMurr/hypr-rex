@@ -2,10 +2,9 @@
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::fs::File;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileExt, MetadataExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
@@ -16,7 +15,7 @@ use fuser::{
     ReplyEmpty, ReplyEntry, ReplyOpen, Request,
 };
 
-use crate::tree::{Busy, Kind, Known, Tree};
+use crate::tree::{self, Busy, Kind, Known, Tree};
 
 /// Sizes change once the copies are here.
 const UNCACHED: Duration = Duration::ZERO;
@@ -67,7 +66,7 @@ impl Nodes {
 #[derive(Default)]
 struct Opened {
     last: u64,
-    files: HashMap<u64, (Arc<File>, Busy)>,
+    files: HashMap<u64, (Arc<tree::Opened>, Busy)>,
 }
 
 #[derive(Clone)]
@@ -214,11 +213,14 @@ impl Filesystem for Shown {
         };
         drop(opened);
 
-        let mut data = vec![0; size as usize];
-        match read_full(&file, &mut data, offset) {
-            Ok(read) => reply.data(&data[..read]),
-            Err(err) => reply.error(err.into()),
-        }
+        self.wait(move |shown| {
+            let mut data = vec![0; size as usize];
+            // The kernel takes less than it asked for as the end.
+            match shown.tree.read(&file, &mut data, offset) {
+                Ok(read) => reply.data(&data[..read]),
+                Err(err) => reply.error(err.into()),
+            }
+        });
     }
 
     fn release(
@@ -250,18 +252,4 @@ impl Filesystem for Shown {
             false => self.wait(move |shown| shown.list(&folder, offset, reply)),
         }
     }
-}
-
-/// Fills `data`, up to the file's end: the kernel takes less for the end.
-fn read_full(file: &File, data: &mut [u8], offset: u64) -> io::Result<usize> {
-    let mut filled = 0;
-    while filled < data.len() {
-        match file.read_at(&mut data[filled..], offset + filled as u64) {
-            Ok(0) => break,
-            Ok(read) => filled += read,
-            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
-            Err(err) => return Err(err),
-        }
-    }
-    Ok(filled)
 }

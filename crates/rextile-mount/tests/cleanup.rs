@@ -15,8 +15,10 @@ use rex_fake::{PATIENCE, scratch};
 use rustix::process::{Pid, Signal, kill_process};
 
 const IDLE: Duration = Duration::from_millis(80);
-const ITEMS: &str = r#"[{"kind": "file", "path": "/srv/disk.img", "size": 4},
+const ITEMS: &str = r#"[{"kind": "file", "path": "/srv/disk.img", "size": SIZE},
     {"kind": "directory", "path": "/srv/photos"}]"#;
+
+const HALF: usize = 1 << 20;
 
 /// What becomes of `rex cp`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -24,6 +26,8 @@ enum Copying {
     Works,
     Fails,
     Hangs,
+    /// Halfway through the disk, until the test has it go on.
+    Pauses,
 }
 
 /// What another app does with the files.
@@ -69,7 +73,18 @@ fn start(home: &Path, copying: Copying) -> Rig {
         }
         Copying::Fails => "echo 'no room' >&2; exit 1",
         Copying::Hangs => "exec sleep 60",
+        Copying::Pauses => {
+            r#"for to; do :; done
+            half() { head -c 1048576 /dev/zero | tr '\0' "$1" >> "$to/disk.img"; }
+            half a; until [ -e "$(dirname "$0")/go" ]; do sleep 0.01; done; half b"#
+        }
     };
+    let size = if copying == Copying::Pauses {
+        2 * HALF
+    } else {
+        4
+    };
+    let items = ITEMS.replace("SIZE", &size.to_string());
     let rex = home.join("rex");
     let script = format!(
         "#!/bin/sh\necho $$ >> '{}/copies'\n{copy}\n",
@@ -80,7 +95,7 @@ fn start(home: &Path, copying: Copying) -> Rig {
 
     let path = format!("{}:{}", home.display(), std::env::var("PATH").unwrap());
     let mut mount = Command::new(env!("CARGO_BIN_EXE_rextile-mount"))
-        .args(["--endpoint", "unix:///nowhere", ITEMS, "--idle-ms"])
+        .args(["--endpoint", "unix:///nowhere", &items, "--idle-ms"])
         .arg(IDLE.as_millis().to_string())
         .env("PATH", path)
         .env("XDG_RUNTIME_DIR", home.join("run"))
@@ -263,6 +278,25 @@ fn a_drag_may_take_its_time() {
     assert!(rig.runs());
     assert_eq!(fs::read(rig.shown.join("disk.img")).unwrap(), b"disk\n");
     drop(rig.mount.stdin.take());
+    rig.wait();
+}
+
+/// The app's own progress bar moves, then.
+#[test]
+#[ignore = "mounts with FUSE"]
+fn a_big_file_is_read_while_it_is_copied() {
+    let home = home("mount-big");
+    let mut rig = start(&home, Copying::Pauses);
+    let mut disk = File::open(rig.shown.join("disk.img")).unwrap();
+    let mut half = vec![0; HALF];
+    disk.read_exact(&mut half).unwrap();
+    assert!(rig.is_copying());
+
+    fs::write(home.join("go"), "").unwrap();
+    let mut rest = Vec::new();
+    disk.read_to_end(&mut rest).unwrap();
+    assert_eq!((half, rest), (vec![b'a'; HALF], vec![b'b'; HALF]));
+    drop((disk, rig.mount.stdin.take()));
     rig.wait();
 }
 
