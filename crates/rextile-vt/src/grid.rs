@@ -4,12 +4,12 @@ use std::{ops::Range, time::Duration};
 
 use anyhow::Result;
 use ghostty_vt::{
-    RenderState, Terminal,
+    RenderState, Terminal, focus,
     render::{CellIteration, CellIterator, CursorVisualStyle, Dirty, RowIterator, Snapshot},
     screen::CellWide,
     selection::FormatOptions,
     style::{Palette, Style, StyleColor},
-    terminal::Event,
+    terminal::{Event, Mode},
 };
 pub use ghostty_vt::{
     style::{RgbColor, Underline},
@@ -25,6 +25,8 @@ use crate::{
 const UNKNOWN_CELL: (u32, u32) = (1, 1);
 /// The media type of the copies that count.
 const PLAIN: &str = "text/plain";
+/// Room for a report of the focus, in bytes.
+const LONGEST_REPORT: usize = 8;
 
 /// The colors of cells that set none, and behind selected ones.
 #[derive(Clone, Copy, Debug)]
@@ -154,6 +156,8 @@ pub struct Grid {
     frame: Frame,
     /// The row that was drawn around the cursor.
     split: Option<u16>,
+    /// `None` until known.
+    focus: Option<Focus>,
 }
 
 impl Grid {
@@ -185,6 +189,7 @@ impl Grid {
             cells: CellIterator::new()?,
             frame: Frame::default(),
             split: None,
+            focus: None,
         })
     }
 
@@ -243,6 +248,22 @@ impl Grid {
     pub fn deselect(&mut self) -> Result<()> {
         self.terminal.set_selection(None)?;
         Ok(())
+    }
+
+    /// The focus is now `focus`. Gives what to tell the program, if it asks to hear of changes.
+    pub fn turn(&mut self, focus: Focus) -> Result<Option<String>> {
+        let changed = self.focus.replace(focus) != Some(focus);
+        if !changed || !self.terminal.mode(Mode::FOCUS_EVENT)? {
+            return Ok(None);
+        }
+
+        let event = match focus {
+            Focus::Here => focus::Event::Gained,
+            Focus::Elsewhere => focus::Event::Lost,
+        };
+        let mut report = [0; LONGEST_REPORT];
+        let len = event.encode(&mut report)?;
+        Ok(Some(String::from_utf8(report[..len].to_vec())?))
     }
 
     pub fn frame(&mut self, focus: Focus) -> Result<&Frame> {

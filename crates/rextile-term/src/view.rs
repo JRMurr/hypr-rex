@@ -102,6 +102,7 @@ impl View {
             if window.is_window_active() {
                 view.ask(Input::Claim);
             }
+            view.tell_focus(window);
             cx.notify();
         })
         .detach();
@@ -145,6 +146,7 @@ impl View {
                     while let Ok(next) = updates.try_recv() {
                         view.take(next, window, cx);
                     }
+                    view.tell_focus(window);
                     view.retitle(window);
                     cx.notify();
                 });
@@ -236,6 +238,17 @@ impl View {
         if title != self.title {
             window.set_window_title(&title);
             self.title = title;
+        }
+    }
+
+    fn tell_focus(&mut self, window: &Window) {
+        let Some(grid) = &mut self.grid else {
+            return;
+        };
+        match grid.turn(focus(window)) {
+            Ok(Some(report)) => self.ask(Input::Typed(report)),
+            Ok(None) => {}
+            Err(err) => eprintln!("rextile-term: the focus: {err:#}"),
         }
     }
 
@@ -454,12 +467,7 @@ impl View {
         let (Some(grid), Some((_, metrics))) = (&mut self.grid, &self.metrics) else {
             return Ok(());
         };
-        let focus = if window.is_window_active() {
-            Focus::Here
-        } else {
-            Focus::Elsewhere
-        };
-        let frame = grid.frame(focus)?;
+        let frame = grid.frame(focus(window))?;
         window.paint_quad(fill(bounds, hsla(frame.background)));
 
         let mut brush = Brush {
@@ -582,6 +590,14 @@ fn listen_to_mouse(view: &Entity<View>, bounds: Bounds<Pixels>, window: &mut Win
             turned.update(cx, |view, cx| view.wheel(event, window, cx));
         }
     });
+}
+
+fn focus(window: &Window) -> Focus {
+    if window.is_window_active() {
+        Focus::Here
+    } else {
+        Focus::Elsewhere
+    }
 }
 
 fn button(button: MouseButton) -> Option<Button> {

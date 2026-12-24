@@ -238,8 +238,9 @@ impl Wm for Hypr {
         self.dispatch(&exec(command)).await
     }
 
-    async fn spawn(&self, command: &str, _class: &str, tab: &str, manner: Manner) -> Result<()> {
-        self.dispatch(&exec_silent(command, tab, manner)).await
+    async fn spawn(&self, command: &str, class: &str, tab: &str, manner: Manner) -> Result<()> {
+        self.eval(&place(class, tab, manner)).await?;
+        self.dispatch(&exec(command)).await
     }
 
     async fn float(&self, address: &str, _tab: &str, area: Area) -> Result<()> {
@@ -424,15 +425,17 @@ fn exec(command: &str) -> String {
     format!("hl.dsp.exec_cmd({})", lua_string(command))
 }
 
-fn exec_silent(command: &str, workspace: &str, manner: Manner) -> String {
-    let rule = lua_string(&format!("{} silent", special(workspace)));
-    let float = match manner {
-        Manner::Tiled => "",
-        Manner::Floating => ", float = true",
-    };
+/// Lua that has the window of `class` open in `workspace`. Not a rule of `exec_cmd`'s: that is for
+/// windows of the process it starts, and one that already runs may open this one.
+fn place(class: &str, workspace: &str, manner: Manner) -> String {
+    // By name, so that it replaces the class's last one.
+    let name = lua_string(class);
+    let class = lua_string(&class.replace('.', r"\."));
+    let workspace = lua_string(&format!("{} silent", special(workspace)));
+    let float = manner == Manner::Floating;
     format!(
-        "hl.dsp.exec_cmd({}, {{ workspace = {rule}{float} }})",
-        lua_string(command)
+        "hl.window_rule({{ name = {name}, match = {{ class = {class} }}, \
+         workspace = {workspace}, float = {float} }})"
     )
 }
 
@@ -607,12 +610,12 @@ mod tests {
     #[test]
     fn builds_dispatchers() {
         assert_eq!(
-            exec_silent("ghostty -e x", "rex-a", Manner::Tiled),
-            r#"hl.dsp.exec_cmd("ghostty -e x", { workspace = "special:rex-a silent" })"#
+            place("dev.rextile.b1-a", "rex-a", Manner::Tiled),
+            r#"hl.window_rule({ name = "dev.rextile.b1-a", match = { class = "dev\\.rextile\\.b1-a" }, workspace = "special:rex-a silent", float = false })"#
         );
         assert_eq!(
-            exec_silent("ghostty -e x", "rex-a", Manner::Floating),
-            r#"hl.dsp.exec_cmd("ghostty -e x", { workspace = "special:rex-a silent", float = true })"#
+            place("dev.rextile.b1-a", "rex-a", Manner::Floating),
+            r#"hl.window_rule({ name = "dev.rextile.b1-a", match = { class = "dev\\.rextile\\.b1-a" }, workspace = "special:rex-a silent", float = true })"#
         );
         assert_eq!(
             exec_floating("ghostty -e x"),

@@ -16,6 +16,7 @@ in
   vm-mouse = vmTest ./mouse.nix { };
   vm-open = vmTest ./open.nix { };
   vm-ssh = vmTest ./ssh.nix { };
+  vm-term = vmTest ./term.nix { };
   vm-viewer = vmTest ./viewer.nix { };
   vm-drag = vmTest ./drag.nix { inherit mountTests; };
 }

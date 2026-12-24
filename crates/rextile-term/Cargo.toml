@@ -11,8 +11,9 @@ gpui_platform = { version = "0.3.0", default-features = false, features = ["wayl
 rex-client.workspace = true
 rextile-vt.workspace = true
 rextile-wm.workspace = true
+serde.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 # Finds the default monospace font; the one gpui uses.
 zed-font-kit = "0.3.0"
 

@@ -27598,12 +27598,19 @@ let
           "rex-client"
           "rextile-vt"
           "rextile-wm"
+          {
+            name = "serde";
+            packageId = "serde";
+            features = [ "derive" ];
+          }
           "serde_json"
           {
             name = "tokio";
             packageId = "tokio";
             features = [
+              "io-util"
               "macros"
+              "net"
               "rt-multi-thread"
               "sync"
               "time"

@@ -179,6 +179,35 @@ fn pieces(tc: &hegel::TestCase) -> String {
         .concat()
 }
 
+const REPORTS_FOCUS: &str = "\x1b[?1004h";
+const GAINED: &str = "\x1b[I";
+const LOST: &str = "\x1b[O";
+
+#[test]
+fn a_program_that_asks_is_told_of_the_focus() {
+    let mut grid = grid(REPORTS_FOCUS);
+    let told = [Focus::Here, Focus::Elsewhere].map(|focus| grid.turn(focus).unwrap());
+    assert_eq!(told, [Some(GAINED.into()), Some(LOST.into())]);
+}
+
+/// A program hears of each change once, while it asks to.
+#[hegel::test]
+fn focus_is_told_when_it_changes(tc: hegel::TestCase) {
+    let mut grid = grid("");
+    let mut asks = false;
+    let mut last = None;
+    for _ in 0..tc.draw(integers::<usize>().max_value(12)) {
+        if tc.draw(sampled_from(vec![true, false])) {
+            asks = !asks;
+            grid.write(if asks { REPORTS_FOCUS } else { "\x1b[?1004l" }.as_bytes());
+        }
+        let focus = tc.draw(sampled_from(vec![Focus::Here, Focus::Elsewhere]));
+        let told = grid.turn(focus).unwrap();
+        assert_eq!(told.is_some(), asks && last != Some(focus));
+        last = Some(focus);
+    }
+}
+
 /// Rows kept from the frame before are what a grid that draws them for the first time gives.
 #[hegel::test]
 fn a_frame_doesnt_depend_on_earlier_ones(tc: hegel::TestCase) {

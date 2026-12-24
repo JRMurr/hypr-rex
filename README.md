@@ -270,6 +270,10 @@ scroll, and Shift with the mouse selects in a program that takes the mouse. Sele
 the middle button. Pasting an image puts it on the pane's machine and types its path, which is how
 Claude Code there takes one.
 
+One process draws all its windows, which saves memory. If it crashes, they all close, but the panes
+run on in Rex: hide and show the tab to open them again. After an update, new windows get a new
+process.
+
 Elsewhere, build it with `cargo build --release -p rextile-term`, which needs the development packages
 of Wayland, xkbcommon, Fontconfig and FreeType, and name it for `com.superlogical.terminal.shell` in
 `[programs]`.
