@@ -2,9 +2,9 @@ use clap::{CommandFactory, FromArgMatches, Parser};
 use hegel::generators::{integers, sampled_from, vecs};
 
 use super::*;
-use crate::daemon::ipc::Listener;
 use crate::listing::tests::{session, tab};
 use crate::listing::{ForwardEntry, HostEntry};
+use rextile_pane::ipc::Listener;
 
 const ATTIC: &str = "attic";
 /// Input as a person might type it.

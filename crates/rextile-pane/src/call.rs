@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
-use crate::daemon::ipc::Open;
+use crate::ipc::Open;
 use rex_client::control::Control;
 use rex_client::event::Event;
 

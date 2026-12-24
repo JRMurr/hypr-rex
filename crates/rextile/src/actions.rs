@@ -3,8 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::daemon::ipc::ListedPort;
 use crate::listing::{Listing, MinimizedEntry, SessionEntry, TabEntry, unnamed};
+use rextile_pane::ipc::ListedPort;
 
 /// Marks a host that can't be reached.
 const AWAY: &str = "away";

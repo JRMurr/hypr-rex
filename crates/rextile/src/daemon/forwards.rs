@@ -11,9 +11,9 @@ use tokio::process::{Child, Command};
 use tokio::sync::{Notify, oneshot};
 use tokio::time::{sleep, timeout};
 
-use super::ipc::Listener;
 use super::open::Bind;
 use rex_client::control::{Block, Control, lost};
+use rextile_pane::ipc::Listener;
 
 const START_TIMEOUT: Duration = Duration::from_secs(8);
 /// How often to look whether a sign-in is over.

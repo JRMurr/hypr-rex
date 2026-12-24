@@ -1,5 +1,4 @@
 mod actions;
-mod call;
 mod config;
 mod daemon;
 mod events;
@@ -17,9 +16,11 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
 use config::Config;
-use daemon::ipc::{self, MoveTab, NewHost, NewSession, Open, Rename, Request, RunAction, Side};
 use listing::ForwardEntry;
 use rex_client::{Server, control::Block};
+use rextile_pane::ipc::{
+    self, MoveTab, NewHost, NewSession, Open, Rename, Request, RunAction, Side,
+};
 use rextile_vt::{input, queries, screen, title, tty};
 #[cfg(test)]
 use rextile_wm::testing;

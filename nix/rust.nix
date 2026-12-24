@@ -103,6 +103,7 @@ in
     // {
       rex-client-tests = tests "rex-client" { };
       rextile-mount-tests = tests "rextile-mount" { };
+      rextile-pane-tests = tests "rextile-pane" { };
       rextile-term-tests = tests "rextile-term" { };
       rextile-tests = tests "rextile" { };
       rextile-vt-tests = tests "rextile-vt" { };

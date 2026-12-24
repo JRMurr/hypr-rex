@@ -131,6 +131,7 @@ let
       "rex-fake" = "rex-fake";
       "rextile" = "rextile";
       "rextile-mount" = "rextile-mount";
+      "rextile-pane" = "rextile-pane";
       "rextile-term" = "rextile-term";
       "rextile-vt" = "rextile-vt";
       "rextile-wm" = "rextile-wm";
@@ -27431,6 +27432,7 @@ let
           "futures-util"
           "percent-encoding"
           "rex-client"
+          "rextile-pane"
           "rextile-vt"
           "rextile-wm"
           {
@@ -27463,11 +27465,6 @@ let
           {
             name = "toml";
             packageId = "toml 0.9.12+spec-1.1.0";
-          }
-          {
-            name = "uuid";
-            packageId = "uuid";
-            features = [ "v4" ];
           }
         ];
         devDependencies = [
@@ -27558,6 +27555,64 @@ let
             packageId = "rustix";
             features = [ "process" ];
           }
+        ];
+
+      };
+      "rextile-pane" = rec {
+        crateName = "rextile-pane";
+        version = "0.1.0";
+        edition = "2024";
+        hasLib = true;
+        examples = [ ];
+        benches = [ ];
+        sourceRoots = [ "src/lib.rs" ];
+        localCrate = "/crates/rextile-pane";
+        dependencies = [
+          "anyhow"
+          {
+            name = "clap";
+            packageId = "clap";
+            features = [
+              "derive"
+              "env"
+            ];
+          }
+          "percent-encoding"
+          "rex-client"
+          "rextile-vt"
+          "rextile-wm"
+          {
+            name = "rustix";
+            packageId = "rustix";
+            features = [ "process" ];
+          }
+          {
+            name = "serde";
+            packageId = "serde";
+            features = [ "derive" ];
+          }
+          "serde_json"
+          {
+            name = "tokio";
+            packageId = "tokio";
+            features = [
+              "io-util"
+              "macros"
+              "net"
+              "process"
+              "rt"
+              "sync"
+              "time"
+            ];
+          }
+          {
+            name = "uuid";
+            packageId = "uuid";
+            features = [ "v4" ];
+          }
+        ];
+        devDependencies = [
+          "rex-fake"
         ];
 
       };

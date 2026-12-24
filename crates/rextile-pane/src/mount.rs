@@ -12,7 +12,7 @@ use tokio::{
     sync::{mpsc, oneshot},
 };
 
-use super::{Item, Offer, Outcome};
+use crate::drag::{Item, Offer};
 
 const PROGRAM: &str = "rextile-mount";
 
@@ -39,10 +39,10 @@ impl Mount {
 }
 
 /// Show files of `server`'s machine here.
-pub async fn show(
+pub(crate) async fn show(
     server: &Server,
     items: &[Item],
-    outcomes: mpsc::UnboundedSender<Outcome>,
+    troubles: mpsc::UnboundedSender<String>,
 ) -> Result<Offer> {
     let mut command = Command::new(PROGRAM);
     for address in server.addresses() {
@@ -76,7 +76,7 @@ pub async fn show(
     let names = paths.filter_map(|path| Path::new(path).file_name());
     let files = names.map(|name| Path::new(&folder).join(name)).collect();
     let (stop, stopped) = oneshot::channel();
-    tokio::spawn(watch(mount, lines, stopped, outcomes));
+    tokio::spawn(watch(mount, lines, stopped, troubles));
     Ok(Offer {
         files,
         mount: Some(Mount {
@@ -91,12 +91,12 @@ async fn watch(
     mut mount: Child,
     mut lines: Lines<BufReader<ChildStdout>>,
     stopped: oneshot::Receiver<()>,
-    outcomes: mpsc::UnboundedSender<Outcome>,
+    troubles: mpsc::UnboundedSender<String>,
 ) {
     let tell = async {
         while let Ok(Some(line)) = lines.next_line().await {
             // Fails only once the pane is gone.
-            let _ = outcomes.send(Outcome::Say(line));
+            let _ = troubles.send(line);
         }
     };
     tokio::pin!(tell);

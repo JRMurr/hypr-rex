@@ -2,11 +2,11 @@ use hegel::generators::{integers, vecs};
 
 use super::*;
 use crate::actions;
-use crate::daemon::ipc::{ListedPort, Listener};
 use crate::daemon::rig::{PICKER, Rig, one_session};
 use crate::listing::tests::{hiding, session, tab};
 use crate::listing::{self, ForwardEntry, HostEntry, SessionEntry};
 use crate::testing::scratch;
+use rextile_pane::ipc::{ListedPort, Listener};
 
 const ATTIC: &str = "attic";
 

@@ -13,7 +13,7 @@ use serde::de::DeserializeOwned;
 
 use crate::actions::{Action, Input};
 use crate::config::Config;
-use crate::daemon::ipc::{self, Request};
+use rextile_pane::ipc::{self, Request};
 
 /// The picker reads the prompt from this variable.
 const PROMPT_VAR: &str = "REXTILE_PROMPT";

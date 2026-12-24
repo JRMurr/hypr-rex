@@ -199,7 +199,6 @@ pub async fn open(request: &Request) -> Result<(Lines<BufReader<OwnedReadHalf>>,
     Ok((BufReader::new(read).lines(), write))
 }
 
-/// Print the daemon's state now and at each change, a JSON line each, until it stops.
 /// Print each line the daemon sends for `request`, until it stops.
 pub async fn follow(request: &Request) -> Result<()> {
     let (mut states, _write) = open(request).await?;
@@ -230,7 +229,7 @@ pub async fn answer(answers: &mut Lines<BufReader<OwnedReadHalf>>) -> Result<Val
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::scratch;
+    use rex_fake::scratch;
 
     #[tokio::test]
     async fn a_second_daemon_wont_start() {

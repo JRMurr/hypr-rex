@@ -1,0 +1,7 @@
+//! What a pane's window does beside drawing it, for `rextile pane` and `rextile-term`.
+
+pub mod call;
+pub mod drag;
+pub mod ipc;
+mod mount;
+pub mod session;

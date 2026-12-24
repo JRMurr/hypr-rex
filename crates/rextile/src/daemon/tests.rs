@@ -1,5 +1,3 @@
-use super::ipc::{MoveTab, NewSession, Rename, RunAction, open};
-use super::ipc::{Request, send};
 use super::rig::{BLOCK, Rig, SESSION, TAB, one_session};
 use crate::model::Programs;
 use crate::model::{
@@ -8,6 +6,8 @@ use crate::model::{
 };
 use crate::testing::{Answer, PATIENCE, eventually, fake_rex, scratch, view};
 use crate::wm::{Event, Rearranged, Wm};
+use rextile_pane::ipc::{MoveTab, NewSession, Rename, RunAction, open};
+use rextile_pane::ipc::{Request, send};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};

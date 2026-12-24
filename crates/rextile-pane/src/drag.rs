@@ -1,0 +1,212 @@
+//! Files dragged between a pane and other apps. Rex tells what is under the pointer and takes
+//! what is dropped; the window starts and receives the drags.
+
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStringExt;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail, ensure};
+use percent_encoding::percent_decode_str;
+use rex_client::{
+    Server,
+    control::{Block, Control, Refusal},
+    cp,
+};
+use rextile_vt::drag::Cell;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+use uuid::Uuid;
+
+use crate::mount::{self, Mount};
+
+const DIRECTORY: &str = "directory";
+pub const FILE_SCHEME: &str = "file://";
+
+/// Files of this machine for other apps.
+#[derive(Debug, PartialEq)]
+pub struct Offer {
+    pub files: Vec<PathBuf>,
+    /// Shows files of another machine.
+    pub mount: Option<Mount>,
+}
+
+/// Whether a block's files are this machine's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Place {
+    Here,
+    Elsewhere,
+    /// On a host that only its server reaches.
+    Beyond,
+}
+
+/// A block with files to drag.
+#[derive(Clone)]
+pub struct Files {
+    pub control: Control,
+    pub block: Block,
+    pub server: Server,
+    pub place: Place,
+}
+
+/// Where `block`'s files are; `None` if it has none to drag.
+pub async fn place(server: &Server, control: &Control, block: &Block) -> Result<Option<Place>> {
+    #[derive(Deserialize)]
+    struct Blocks {
+        blocks: Option<Vec<Listed>>,
+    }
+    #[derive(Deserialize)]
+    struct Listed {
+        block_id: String,
+        #[serde(default)]
+        drag: bool,
+        host: Option<String>,
+    }
+    let blocks: Blocks = control
+        .call("session.list_blocks", json!({"session_id": block.session}))
+        .await?;
+    let mut blocks = blocks.blocks.unwrap_or_default().into_iter();
+    let listed = blocks.find(|listed| listed.block_id == block.id && listed.drag);
+    Ok(listed.map(|listed| match listed.host {
+        Some(_) => Place::Beyond,
+        None if server.is_here() => Place::Here,
+        None => Place::Elsewhere,
+    }))
+}
+
+impl Files {
+    /// The files at `at`; `None` when there is nothing to drag. What goes wrong with them later
+    /// is told to `troubles`.
+    pub async fn grab(
+        self,
+        at: Cell,
+        troubles: mpsc::UnboundedSender<String>,
+    ) -> Result<Option<Offer>> {
+        #[derive(Deserialize)]
+        struct Dragged {
+            items: Option<Vec<Item>>,
+        }
+        let args = json!({"at": {"x": at.x, "y": at.y}});
+        let dragged: Dragged = self.control.terminal(&self.block, "drag", args).await?;
+        let items = dragged.items.unwrap_or_default().into_iter();
+        let items: Vec<Item> = items.filter(|item| item.path.is_some()).collect();
+        if items.is_empty() {
+            return Ok(None);
+        }
+
+        let offer = match self.place {
+            Place::Here => {
+                let paths = items.into_iter().filter_map(|item| item.path);
+                Offer {
+                    files: paths.map(PathBuf::from).collect(),
+                    mount: None,
+                }
+            }
+            Place::Beyond => bail!("can't drag from another host yet"),
+            Place::Elsewhere => mount::show(&self.server, &items, troubles).await?,
+        };
+        Ok(Some(offer))
+    }
+
+    /// Give the block the files dropped at `at`. What to tell the user, if anything.
+    pub async fn put(self, at: Cell, files: &[PathBuf]) -> Result<Option<String>> {
+        ensure!(!files.is_empty(), "only files can be dropped here");
+        let Self {
+            control,
+            block,
+            server,
+            place,
+        } = &self;
+
+        match place {
+            Place::Beyond => bail!("can't copy to another host yet"),
+            // Rex copies them itself, and shows that in the pane.
+            Place::Here => {
+                let items: Vec<Value> = files.iter().map(|file| item(file)).collect();
+                let args = json!({"at": {"x": at.x, "y": at.y}, "items": items});
+                control.terminal::<Value>(block, "drop", args).await?;
+                Ok(None)
+            }
+            Place::Elsewhere => {
+                let folder = folder(control, block).await?;
+                for file in files {
+                    let name = file.file_name().context("a file without a name")?;
+                    let name = name.to_string_lossy();
+                    ensure!(
+                        is_free(control, block, format!("{folder}/{name}")).await?,
+                        "{name} is already there"
+                    );
+                }
+                let mut args: Vec<OsString> = files.iter().map(Into::into).collect();
+                args.push(format!(":{folder}/").into());
+                cp::run(server, &args).await?;
+                // The browser doesn't notice them by itself. Before Rex 1.1.0-preview.3 it can't be told.
+                let _ = control.terminal::<Value>(block, "reload", json!({})).await;
+                let copied = names(files.iter().map(|file| file.to_string_lossy()));
+                Ok(Some(format!("{copied} copied")))
+            }
+        }
+    }
+}
+
+/// What Rex tells of a file under the pointer.
+#[derive(Deserialize, Serialize)]
+pub(crate) struct Item {
+    kind: String,
+    pub(crate) path: Option<String>,
+    #[serde(default)]
+    size: u64,
+}
+
+fn item(file: &Path) -> Value {
+    json!({
+        "kind": if file.is_dir() { DIRECTORY } else { "file" },
+        "name": file.file_name().map(OsStr::to_string_lossy),
+        "path": file.to_string_lossy(),
+    })
+}
+
+/// The folder a file browser shows.
+async fn folder(control: &Control, block: &Block) -> Result<String> {
+    let answer: Value = control.terminal(block, "pwd", json!({})).await?;
+    let url = answer["pwd"].as_str().context("the pane has no folder")?;
+    let path = path(url).context("the pane's folder has no path")?;
+    let path = path.to_str().context("the pane's folder isn't UTF-8")?;
+    Ok(path.trim_end_matches('/').into())
+}
+
+/// Whether nothing has this path yet: `rex cp` would replace it.
+async fn is_free(control: &Control, block: &Block, path: String) -> Result<bool> {
+    // Prepares a download, which Rex gives up when nobody comes for it. It refuses paths that
+    // don't exist.
+    let args = json!({
+        "ref": format!("download:{}", Uuid::new_v4()),
+        "paths": [cp::literal(&path)],
+        "recursive": true,
+    });
+    match control
+        .terminal::<Value>(block, "download_begin", args)
+        .await
+    {
+        Ok(_) => Ok(false),
+        Err(err) if err.is::<Refusal>() => Ok(true),
+        Err(err) => Err(err),
+    }
+}
+
+/// The names at the end of some paths.
+fn names(paths: impl IntoIterator<Item = impl AsRef<str>>) -> String {
+    let names = paths.into_iter().map(|path| {
+        let path = path.as_ref();
+        path.rsplit('/').next().unwrap_or(path).to_string()
+    });
+    names.collect::<Vec<_>>().join(", ")
+}
+
+/// The path of a `file://` URL, whatever host it names.
+pub fn path(url: &str) -> Option<PathBuf> {
+    let rest = url.trim().strip_prefix(FILE_SCHEME)?;
+    let path = &rest[rest.find('/')?..];
+    let path: Vec<u8> = percent_decode_str(path).collect();
+    Some(OsString::from_vec(path).into())
+}

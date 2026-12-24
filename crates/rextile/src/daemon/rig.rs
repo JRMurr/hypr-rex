@@ -8,10 +8,10 @@ use serde_json::{Value, json};
 use tokio::net::UnixListener;
 use tokio::task::JoinHandle;
 
-use super::ipc::{Request, send};
 use super::{Launcher, last::Last, run_in};
 use crate::model::Programs;
 use crate::testing::{Answer, FakeWm, PATIENCE, fake_rex, scratch, view};
+use rextile_pane::ipc::{Request, send};
 
 pub const SESSION: &str = "session:00000000-0000-0000-0000-00000000aaaa";
 pub const TAB: &str = "window:00000000-0000-0000-0000-00000000bbbb";
@@ -72,7 +72,7 @@ impl Rig {
     pub async fn restart(&mut self) {
         self.daemon.abort();
         let _ = (&mut self.daemon).await;
-        std::fs::remove_file(super::ipc::socket().unwrap()).unwrap();
+        std::fs::remove_file(rextile_pane::ipc::socket().unwrap()).unwrap();
         self.daemon = run(&self.wm, &self.endpoint, &self.launcher, &self.dir);
     }
 
@@ -98,7 +98,7 @@ fn run(
     launcher: &Launcher,
     dir: &Path,
 ) -> JoinHandle<anyhow::Result<()>> {
-    let listener = UnixListener::bind(super::ipc::socket().unwrap()).unwrap();
+    let listener = UnixListener::bind(rextile_pane::ipc::socket().unwrap()).unwrap();
     tokio::spawn(run_in(
         Arc::new(wm.clone()),
         endpoint.into(),

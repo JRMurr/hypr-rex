@@ -9,10 +9,10 @@ use serde_json::{Value, json};
 use tokio::time::timeout;
 
 use super::Daemon;
-use super::ipc::RunAction;
 use crate::actions::CustomAction;
 use crate::model::LOCAL;
 use rex_client::control::Control;
+use rextile_pane::ipc::RunAction;
 
 /// How long a host may take to list its actions.
 const PATIENCE: Duration = Duration::from_secs(2);

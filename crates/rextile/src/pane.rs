@@ -15,6 +15,11 @@ use rex_client::{
     event::Event as RexEvent,
     link::{Signal, Signals, link},
 };
+use rextile_pane::{
+    call::Call,
+    ipc::{self, Request},
+    session::{Change, arrival, change, labels, program_title},
+};
 use rextile_vt::drag as terminal;
 use serde_json::{Value, json};
 use tokio::{
@@ -27,10 +32,8 @@ use tokio::{
 
 use self::drag::{Drags, Outcome};
 use crate::{
-    call::Call,
-    daemon::ipc::{self, Request},
     input::Utf8Chunks,
-    model::{Labels, View, block_class},
+    model::{Labels, block_class},
     queries, screen, title, tty,
     wm::{self, Event},
 };
@@ -38,7 +41,6 @@ use crate::{
 /// Full reset (RIS): the blank terminal a paint starts from.
 const RESET: &[u8] = b"\x1bc";
 const STDIN_BUFFER: usize = 4096;
-const TITLE_CHANGED: &str = "title_changed";
 
 /// A damaged snapshot can claim to be longer than any real one; scrollback takes 10 MB by default.
 const LONGEST_SNAPSHOT: usize = 64 << 20;
@@ -47,11 +49,6 @@ const READING_TIME: Duration = Duration::from_secs(5);
 
 const FIRST_RETRY: Duration = Duration::from_millis(100);
 const LONGEST_RETRY: Duration = Duration::from_secs(5);
-
-/// How long to look for a block that left its session: Rex tells a tab's move as a close, and
-/// may do so before the other session has it.
-const MOVING_TIME: Duration = Duration::from_secs(1);
-const FIRST_LOOK: Duration = Duration::from_millis(50);
 
 /// How long a window's size must stay before the daemon is told of it: a border being dragged
 /// changes it many times.
@@ -390,52 +387,6 @@ async fn read(stream: &mut Option<Stream>) -> Next {
     }
 }
 
-/// The session the block's tab is moving to; `None` if none has it in time.
-async fn arrival(control: &Control, block: &Block) -> Result<Option<String>> {
-    let deadline = Instant::now() + MOVING_TIME;
-    let mut delay = FIRST_LOOK;
-    loop {
-        let found = holder(control, block).await?;
-        if found.is_some() || Instant::now() + delay > deadline {
-            return Ok(found);
-        }
-        tokio::time::sleep(delay).await;
-        delay *= 2;
-    }
-}
-
-/// Another session holding the block, as once its tab moved there.
-async fn holder(control: &Control, block: &Block) -> Result<Option<String>> {
-    #[derive(serde::Deserialize)]
-    struct Sessions {
-        sessions: Vec<Listed>,
-    }
-    #[derive(serde::Deserialize)]
-    struct Listed {
-        session_id: String,
-    }
-    #[derive(serde::Deserialize)]
-    struct Attached {
-        view: View,
-    }
-
-    let listed: Sessions = control.call("session.list", json!({})).await?;
-    let others = listed
-        .sessions
-        .into_iter()
-        .filter(|s| s.session_id != block.session);
-    // Rex shows a session's view only once attached; the one holding the block stays so.
-    for session in others {
-        let id = json!({"session_id": session.session_id});
-        let attached: Attached = control.call("session.attach", id.clone()).await?;
-        if Labels::of(&attached.view, &block.id).is_some() {
-            return Ok(Some(session.session_id));
-        }
-        control.call::<Value>("session.detach", id).await?;
-    }
-    Ok(None)
-}
-
 /// Own the block, taking it from any other client, and size it to the local terminal. Another
 /// client, such as Rex's own app, may have taken it; Rex applies only its owner's size.
 async fn claim(control: &Control, block: &Block) -> Result<()> {
@@ -589,45 +540,6 @@ impl Title {
     }
 }
 
-/// What an event changes about the title.
-#[derive(Debug, PartialEq)]
-enum Change {
-    /// The session's view moved on; labels may have changed.
-    Labels,
-    /// The program set a title.
-    Program(String),
-}
-
-fn change(event: &Value, block: &Block) -> Option<Change> {
-    match RexEvent::of(event) {
-        RexEvent::ViewChanged { session, .. } if session == block.session => Some(Change::Labels),
-        RexEvent::Block {
-            session,
-            block: event,
-        } if session == block.session => {
-            if event.block != block.id || event.name != TITLE_CHANGED {
-                return None;
-            }
-            Some(Change::Program(
-                event.payload["title"].as_str()?.to_string(),
-            ))
-        }
-        _ => None,
-    }
-}
-
-async fn labels(control: &Control, block: &Block) -> Result<Option<Labels>> {
-    let view: View = control
-        .call("session.view", json!({"session_id": block.session}))
-        .await?;
-    Ok(Labels::of(&view, &block.id))
-}
-
-async fn program_title(control: &Control, block: &Block) -> Result<String> {
-    let answer: Value = control.terminal(block, "title", json!({})).await?;
-    Ok(answer["title"].as_str().unwrap_or_default().to_string())
-}
-
 /// Type stdin into the block, in order, until stdin closes, and pass on what the terminal tells of
 /// drags. What is typed while Rex is away is
 /// dropped: held, it would land in whatever runs once Rex is back.
@@ -705,17 +617,6 @@ mod tests {
         }
     }
 
-    fn session_event(session: &str, inner: Value) -> Value {
-        json!({"type": "session_event", "payload": {"session_id": session, "event": inner}})
-    }
-
-    fn title_changed(block: &str, title: &str) -> Value {
-        json!({"type": "block_event", "payload": {
-            "block_id": block, "creator_name": "com.superlogical.terminal",
-            "name": "title_changed", "payload": {"title": title},
-        }})
-    }
-
     /// Typed while the block's tab moves to another session: Rex refuses it for the old one
     /// until the pane has followed, and it then goes to the new one.
     #[tokio::test]
@@ -766,30 +667,5 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-    }
-
-    #[test]
-    fn title_events_for_this_block_change_the_title() {
-        let event = session_event("session:a", title_changed("block:1", "vim"));
-        assert_eq!(
-            change(&event, &block()),
-            Some(Change::Program("vim".into()))
-        );
-
-        let other_block = session_event("session:a", title_changed("block:2", "vim"));
-        assert_eq!(change(&other_block, &block()), None);
-
-        let other_session = session_event("session:b", title_changed("block:1", "vim"));
-        assert_eq!(change(&other_session, &block()), None);
-    }
-
-    #[test]
-    fn view_changes_reread_labels() {
-        let event = session_event(
-            "session:a",
-            json!({"type": "session_view_changed", "payload": {"revision": 9}}),
-        );
-        assert_eq!(change(&event, &block()), Some(Change::Labels));
-        assert_eq!(change(&json!({"type": "server_shutdown"}), &block()), None);
     }
 }

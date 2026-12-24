@@ -10,11 +10,11 @@ use rex_client::control::{Control, Role, refused};
 use rex_fake::model::{Layer, Model, Node, Window};
 use serde_json::{Value, json};
 
-use super::ipc::{Rename, Request, send};
 use super::rig::{Rig, SESSION, one_session};
 use crate::model::{Area, Direction, Half, Intent, SHELF, Split, Tree, block_class, workspace};
 use crate::testing::{Answer, FakeWm, PATIENCE, scratch};
 use crate::wm::Event;
+use rextile_pane::ipc::{Rename, Request, send};
 
 const LEFT: &str = "window:00000000-0000-0000-0000-00000000000a";
 const RIGHT: &str = "window:00000000-0000-0000-0000-00000000000b";

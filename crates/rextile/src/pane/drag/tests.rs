@@ -1,3 +1,6 @@
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -7,6 +10,7 @@ use tokio::time::timeout;
 use super::*;
 use crate::testing::{Answer, PATIENCE, fake_rex, scratch};
 use rex_client::control::Role;
+use serde_json::{Value, json};
 
 const AT: Cell = Cell { x: 5, y: 2 };
 const NOTES: &str = "/srv/new files/notes [1].txt";

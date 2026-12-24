@@ -6,7 +6,6 @@ mod customs;
 mod float;
 mod forwards;
 mod hosts;
-pub mod ipc;
 mod kind;
 mod last;
 mod launch;
@@ -29,7 +28,6 @@ use serde_json::Value;
 use tokio::net::UnixListener;
 use tokio::sync::{broadcast, watch};
 
-use crate::call::Call;
 use crate::model::{LOCAL, PROMPT_CLASS, Session, Tree, block_class, class_block, workspace};
 use crate::prompt::Question;
 use crate::status::{Report, Reports, Sight};
@@ -44,6 +42,8 @@ use prompts::{Prompts, Reply};
 use reader::{News, Read, Up};
 use rex_client::control::{Control, Lost, unless_lost};
 use rex_client::event::Event as RexEvent;
+use rextile_pane::call::Call;
+use rextile_pane::ipc;
 use sessions::Sessions;
 
 const TICK: Duration = Duration::from_secs(1);

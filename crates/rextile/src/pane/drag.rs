@@ -1,29 +1,19 @@
 //! Files dragged between a pane and other apps. Rex tells what is under the pointer and takes
 //! what is dropped; the local terminal starts and receives the drags.
 
-mod mount;
+use std::os::unix::ffi::OsStrExt;
+use std::path::PathBuf;
 
-use std::ffi::{OsStr, OsString};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::path::{Path, PathBuf};
-
-use anyhow::{Context, Result, bail, ensure};
-use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, percent_encode};
+use anyhow::Result;
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_encode};
 use rex_client::{
     Server,
-    control::{Block, Control, Refusal},
-    cp,
+    control::{Block, Control},
 };
+use rextile_pane::drag::{self as files, FILE_SCHEME, Offer, Place, path};
 use rextile_vt::drag::{self, Cell, End, Event, Files, Verdict};
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 use tokio::sync::mpsc;
-use uuid::Uuid;
 
-use self::mount::Mount;
-
-const DIRECTORY: &str = "directory";
-const FILE_SCHEME: &str = "file://";
 /// What a path keeps as it is in a URL.
 const IN_PATHS: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'/')
@@ -38,23 +28,6 @@ pub enum Outcome {
     Offer(Offer),
     /// Something to tell the user.
     Say(String),
-}
-
-/// Files of this machine for other apps.
-#[derive(Debug, PartialEq)]
-pub struct Offer {
-    files: Vec<PathBuf>,
-    /// Shows files of another machine.
-    mount: Option<Mount>,
-}
-
-/// Whether the block's files are this machine's.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Place {
-    Here,
-    Elsewhere,
-    /// On a host that only its server reaches.
-    Beyond,
 }
 
 pub struct Drags {
@@ -86,27 +59,7 @@ impl Drags {
 
     /// Learn whether the block has files to drag.
     pub async fn look(&mut self, control: &Control, block: &Block) -> Result<()> {
-        #[derive(Deserialize)]
-        struct Blocks {
-            blocks: Option<Vec<Listed>>,
-        }
-        #[derive(Deserialize)]
-        struct Listed {
-            block_id: String,
-            #[serde(default)]
-            drag: bool,
-            host: Option<String>,
-        }
-        let blocks: Blocks = control
-            .call("session.list_blocks", json!({"session_id": block.session}))
-            .await?;
-        let mut blocks = blocks.blocks.unwrap_or_default().into_iter();
-        let listed = blocks.find(|listed| listed.block_id == block.id && listed.drag);
-        self.place = listed.map(|listed| match listed.host {
-            Some(_) => Place::Beyond,
-            None if self.server.is_here() => Place::Here,
-            None => Place::Elsewhere,
-        });
+        self.place = files::place(&self.server, control, block).await?;
         Ok(())
     }
 
@@ -125,14 +78,12 @@ impl Drags {
         };
         match event {
             Event::Grabbed(at) => {
-                let grab = Grab {
-                    control: control.clone(),
-                    block: block.clone(),
-                    server: self.server.clone(),
-                    place,
-                    outcomes: self.outcomes.clone(),
-                };
-                self.spawn(async move { grab.offer(at).await });
+                let files = self.files(place, control, block);
+                let troubles = self.troubles();
+                self.spawn(async move {
+                    let offer = files.grab(at, troubles).await?;
+                    Ok(offer.map(Outcome::Offer))
+                });
             }
             Event::Refused | Event::Ended(End::Cancelled) => {
                 let mount = self.own.take().and_then(|offer| offer.mount);
@@ -163,9 +114,11 @@ impl Drags {
                 let Some((at, list)) = self.drop.take() else {
                     return Vec::new();
                 };
-                let (control, block) = (control.clone(), block.clone());
-                let server = self.server.clone();
-                self.spawn(async move { put(control, block, server, place, at, &list).await });
+                let files = self.files(place, control, block);
+                self.spawn(async move {
+                    let said = files.put(at, &dropped(&list)).await?;
+                    Ok(said.map(Outcome::Say))
+                });
                 return drag::finish(Verdict::Copy);
             }
             Event::Data(data) => {
@@ -201,6 +154,28 @@ impl Drags {
         }
     }
 
+    fn files(&self, place: Place, control: &Control, block: &Block) -> files::Files {
+        files::Files {
+            control: control.clone(),
+            block: block.clone(),
+            server: self.server.clone(),
+            place,
+        }
+    }
+
+    /// Where to tell what goes wrong with an offer later.
+    fn troubles(&self) -> mpsc::UnboundedSender<String> {
+        let (troubles, mut told) = mpsc::unbounded_channel();
+        let outcomes = self.outcomes.clone();
+        tokio::spawn(async move {
+            while let Some(trouble) = told.recv().await {
+                // Fails only once the pane is gone.
+                let _ = outcomes.send(Outcome::Say(trouble));
+            }
+        });
+        troubles
+    }
+
     fn spawn(&self, work: impl Future<Output = Result<Option<Outcome>>> + Send + 'static) {
         let outcomes = self.outcomes.clone();
         tokio::spawn(async move {
@@ -213,141 +188,6 @@ impl Drags {
             }
         });
     }
-}
-
-/// A drag that begins in the pane.
-struct Grab {
-    control: Control,
-    block: Block,
-    server: Server,
-    place: Place,
-    outcomes: mpsc::UnboundedSender<Outcome>,
-}
-
-impl Grab {
-    /// `None` when there is nothing to drag at `at`.
-    async fn offer(self, at: Cell) -> Result<Option<Outcome>> {
-        #[derive(Deserialize)]
-        struct Dragged {
-            items: Option<Vec<Item>>,
-        }
-        let args = json!({"at": {"x": at.x, "y": at.y}});
-        let dragged: Dragged = self.control.terminal(&self.block, "drag", args).await?;
-        let items = dragged.items.unwrap_or_default().into_iter();
-        let items: Vec<Item> = items.filter(|item| item.path.is_some()).collect();
-        if items.is_empty() {
-            return Ok(None);
-        }
-
-        let offer = match self.place {
-            Place::Here => {
-                let paths = items.into_iter().filter_map(|item| item.path);
-                Offer {
-                    files: paths.map(PathBuf::from).collect(),
-                    mount: None,
-                }
-            }
-            Place::Beyond => bail!("can't drag from another host yet"),
-            Place::Elsewhere => mount::show(&self.server, &items, self.outcomes).await?,
-        };
-        Ok(Some(Outcome::Offer(offer)))
-    }
-}
-
-/// What Rex tells of a file under the pointer.
-#[derive(Deserialize, Serialize)]
-struct Item {
-    kind: String,
-    path: Option<String>,
-    #[serde(default)]
-    size: u64,
-}
-
-/// Give the block what was dropped on it.
-async fn put(
-    control: Control,
-    block: Block,
-    server: Server,
-    place: Place,
-    at: Cell,
-    list: &[u8],
-) -> Result<Option<Outcome>> {
-    let files = dropped(list);
-    ensure!(!files.is_empty(), "only files can be dropped here");
-
-    match place {
-        Place::Beyond => bail!("can't copy to another host yet"),
-        // Rex copies them itself, and shows that in the pane.
-        Place::Here => {
-            let items: Vec<Value> = files.iter().map(|file| item(file)).collect();
-            let args = json!({"at": {"x": at.x, "y": at.y}, "items": items});
-            control.terminal::<Value>(&block, "drop", args).await?;
-            Ok(None)
-        }
-        Place::Elsewhere => {
-            let folder = folder(&control, &block).await?;
-            for file in &files {
-                let name = file.file_name().context("a file without a name")?;
-                let name = name.to_string_lossy();
-                ensure!(
-                    is_free(&control, &block, format!("{folder}/{name}")).await?,
-                    "{name} is already there"
-                );
-            }
-            let mut args: Vec<OsString> = files.iter().map(Into::into).collect();
-            args.push(format!(":{folder}/").into());
-            cp::run(&server, &args).await?;
-            // The browser doesn't notice them by itself. Before Rex 1.1.0-preview.3 it can't be told.
-            let _ = control.terminal::<Value>(&block, "reload", json!({})).await;
-            let copied = names(files.iter().map(|file| file.to_string_lossy()));
-            Ok(Some(Outcome::Say(format!("{copied} copied"))))
-        }
-    }
-}
-
-fn item(file: &Path) -> Value {
-    json!({
-        "kind": if file.is_dir() { DIRECTORY } else { "file" },
-        "name": file.file_name().map(OsStr::to_string_lossy),
-        "path": file.to_string_lossy(),
-    })
-}
-
-/// The folder a file browser shows.
-async fn folder(control: &Control, block: &Block) -> Result<String> {
-    let answer: Value = control.terminal(block, "pwd", json!({})).await?;
-    let url = answer["pwd"].as_str().context("the pane has no folder")?;
-    let path = path(url).context("the pane's folder has no path")?;
-    let path = path.to_str().context("the pane's folder isn't UTF-8")?;
-    Ok(path.trim_end_matches('/').into())
-}
-
-/// Whether nothing has this path yet: `rex cp` would replace it.
-async fn is_free(control: &Control, block: &Block, path: String) -> Result<bool> {
-    // Prepares a download, which Rex gives up when nobody comes for it. It refuses paths that
-    // don't exist.
-    let args = json!({
-        "ref": format!("download:{}", Uuid::new_v4()),
-        "paths": [cp::literal(&path)],
-        "recursive": true,
-    });
-    match control
-        .terminal::<Value>(block, "download_begin", args)
-        .await
-    {
-        Ok(_) => Ok(false),
-        Err(err) if err.is::<Refusal>() => Ok(true),
-        Err(err) => Err(err),
-    }
-}
-
-/// The names at the end of some paths.
-fn names(paths: impl IntoIterator<Item = impl AsRef<str>>) -> String {
-    let names = paths.into_iter().map(|path| {
-        let path = path.as_ref();
-        path.rsplit('/').next().unwrap_or(path).to_string()
-    });
-    names.collect::<Vec<_>>().join(", ")
 }
 
 /// A desktop notification: the pane's screen is its program's.
@@ -370,14 +210,6 @@ fn file_list(files: &[PathBuf]) -> String {
 fn dropped(list: &[u8]) -> Vec<PathBuf> {
     let list = String::from_utf8_lossy(list);
     list.lines().filter_map(path).collect()
-}
-
-/// The path of a `file://` URL, whatever host it names.
-fn path(url: &str) -> Option<PathBuf> {
-    let rest = url.trim().strip_prefix(FILE_SCHEME)?;
-    let path = &rest[rest.find('/')?..];
-    let path: Vec<u8> = percent_decode_str(path).collect();
-    Some(OsString::from_vec(path).into())
 }
 
 #[cfg(test)]

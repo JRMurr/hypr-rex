@@ -15,7 +15,6 @@ use tokio_tungstenite::tungstenite::http::Uri;
 
 use super::Daemon;
 use super::forwards::{Forwards, Route, Until};
-use super::ipc::{self, ListedPort, Listener};
 use super::kind;
 use super::launch::quote;
 use crate::listing::ForwardEntry;
@@ -25,6 +24,7 @@ use rex_client::{
     control::{Block, Control},
     cp,
 };
+use rextile_pane::ipc::{self, ListedPort, Listener};
 
 const FILE: &str = "file://";
 const HTTP_PORT: u16 = 80;
