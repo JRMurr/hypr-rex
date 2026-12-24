@@ -27912,6 +27912,7 @@ let
           }
         ];
         devDependencies = [
+          "hegeltest"
           "rex-fake"
         ];
 
