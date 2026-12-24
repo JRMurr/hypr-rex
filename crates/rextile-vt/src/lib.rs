@@ -9,5 +9,7 @@ pub mod mouse;
 pub mod picture;
 pub mod queries;
 pub mod screen;
+pub mod search;
+pub mod theme;
 pub mod title;
 pub mod tty;

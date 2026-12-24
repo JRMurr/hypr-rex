@@ -5,12 +5,14 @@ use ghostty_vt::terminal::Options;
 use hegel::generators::{integers, sampled_from, vecs};
 
 use super::*;
-use crate::grid::{Focus, Frame, Grid, RgbColor, Size, Theme};
+use crate::{
+    grid::{Focus, Frame, Grid, Size},
+    theme::Theme,
+};
 
 const CELL: (u32, u32) = (8, 16);
 const COLUMNS: u16 = 20;
 const ROWS: u16 = 6;
-const BLACK: RgbColor = RgbColor { r: 0, g: 0, b: 0 };
 /// Base64 that one command may carry.
 const CHUNK: usize = 4096;
 const RGB: u8 = 24;
@@ -23,11 +25,7 @@ fn grid(output: &[u8]) -> Grid {
         rows: ROWS,
         ..Options::default()
     };
-    let theme = Theme {
-        text: BLACK,
-        background: BLACK,
-        selection: BLACK,
-    };
+    let (theme, _) = Theme::new([]);
     let mut grid = Grid::new(Terminal::new(options).unwrap(), theme).unwrap();
     let size = Size {
         columns: COLUMNS,

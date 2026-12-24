@@ -31,6 +31,7 @@ let
             term = {
               enable = true;
               font = "Fira Code";
+              theme = "Nord";
             };
             settings = {
               inherit server;
@@ -70,7 +71,7 @@ pkgs.runCommand "rextile-hm-module" { } ''
   grep -qx 'server = "${server}"' $config
 
   grep -qx '"com.superlogical.viewer.file" = "my-viewer"' $config
-  grep -q "^term = .*/bin/rextile-term --font 'Fira Code' --font-size 14" $config
+  grep -q "^term = .*/bin/rextile-term --font 'Fira Code' --font-size 14 --themes ${terminal}/share/ghostty/themes --theme Nord" $config
 
   test -x ${home.config.home.path}/bin/rextile
   test -x ${home.config.home.path}/bin/rex-or

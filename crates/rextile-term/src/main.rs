@@ -1,5 +1,7 @@
 //! `rextile-term`: one Rex terminal block in a window of its own. All windows are one process's.
 
+mod bar;
+mod copied;
 mod font;
 mod grab;
 mod keys;
@@ -7,9 +9,10 @@ mod link;
 mod local;
 mod picture;
 mod share;
+mod theme;
 mod view;
 
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, ffi::OsString, path::PathBuf, rc::Rc};
 
 use anyhow::{Context, Result};
 use clap::Parser;
@@ -18,6 +21,7 @@ use gpui::{
 };
 use gpui_platform::application;
 use rex_client::{Server, control::Block};
+use rextile_vt::theme::Theme;
 use rextile_wm::model::block_class;
 use serde::{Deserialize, Serialize};
 use tokio::runtime::{Handle, Runtime};
@@ -25,10 +29,14 @@ use tokio::runtime::{Handle, Runtime};
 use font::Metrics;
 use link::Ends;
 use share::Turn;
+use theme::Source;
 use view::View;
 
 /// Until the window has its size.
 const FIRST_SIZE: link::Cells = (80, 24);
+
+/// Where data is shared by default.
+const SHARED: &str = "/usr/local/share:/usr/share";
 
 /// Rextile gives the programs it runs these as variables.
 #[derive(Parser, Serialize, Deserialize)]
@@ -48,6 +56,12 @@ struct Args {
     font: Option<String>,
     #[arg(long, default_value_t = 14.)]
     font_size: f32,
+    /// A Ghostty theme, as its `theme` setting takes it; by default the colors of Ghostty's config.
+    #[arg(long)]
+    theme: Option<String>,
+    /// A folder of themes, before the ones installed with Ghostty.
+    #[arg(long)]
+    themes: Option<PathBuf>,
     /// How many cells wide to open; by default the desktop decides.
     #[arg(long, requires = "rows")]
     columns: Option<u16>,
@@ -115,16 +129,35 @@ fn runtime() -> Result<Runtime> {
 }
 
 /// What the window shows. Needs a Tokio runtime.
-fn source(args: Args, size: link::Cells) -> Result<Ends> {
+fn source(args: Args, size: link::Cells, theme: Theme) -> Result<Ends> {
     if !args.program.is_empty() {
-        return local::run(&args.program, size);
+        return local::run(&args.program, size, theme);
     }
     let server = Server::any(args.endpoints.iter().map(String::as_str));
     let block = Block {
         session: args.session.context("which session?")?,
         id: args.block.context("which block?")?,
     };
-    Ok(link::follow(server, block, size))
+    Ok(link::follow(server, block, size, theme))
+}
+
+/// Where a window's colors come from.
+fn colors(args: &Args) -> Result<Source> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = home.context("HOME is not set")?;
+    let folder = |name: &str, usual: &str| {
+        let set = std::env::var_os(name).filter(|set| !set.is_empty());
+        set.map_or_else(|| home.join(usual), PathBuf::from)
+    };
+    let shared = std::env::var_os("XDG_DATA_DIRS").unwrap_or_else(|| SHARED.into());
+    let installed = std::iter::once(folder("XDG_DATA_HOME", ".local/share"))
+        .chain(std::env::split_paths::<OsString>(&shared))
+        .map(|data| data.join("ghostty/themes"));
+    Ok(Source {
+        theme: args.theme.clone(),
+        config: folder("XDG_CONFIG_HOME", ".config").join("ghostty"),
+        themes: args.themes.iter().cloned().chain(installed).collect(),
+    })
 }
 
 async fn open(args: Args, tokio: &Handle, cx: &AsyncApp) -> Result<()> {
@@ -139,6 +172,8 @@ async fn open(args: Args, tokio: &Handle, cx: &AsyncApp) -> Result<()> {
             Ok::<_, anyhow::Error>(WindowBounds::Windowed(Bounds::new(Point::default(), size)))
         })
         .transpose()?;
+    let colors = colors(&args)?;
+    let theme = colors.theme(view::scheme(cx.update(|cx| cx.window_appearance())));
     let class = args.class.clone();
     let options = WindowOptions {
         app_id: class.or_else(|| args.block.as_deref().map(block_class)),
@@ -148,12 +183,13 @@ async fn open(args: Args, tokio: &Handle, cx: &AsyncApp) -> Result<()> {
     };
     let ends = {
         let _entered = tokio.enter();
-        source(args, cells.unwrap_or(FIRST_SIZE))?
+        source(args, cells.unwrap_or(FIRST_SIZE), theme)?
     };
 
     let opened = cx.open_window(options, move |window, cx| {
         cx.new(|cx| {
-            let mut view = View::new(ends, family, font_size, window, cx).expect("a key encoder");
+            let mut view =
+                View::new(ends, colors, (family, font_size), window, cx).expect("a key encoder");
             view.listen(window, cx);
             view
         })

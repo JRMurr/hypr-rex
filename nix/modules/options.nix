@@ -18,6 +18,12 @@ let
     ++ [
       "--font-size"
       (toString cfg.term.fontSize)
+      "--themes"
+      "${cfg.terminal}/share/ghostty/themes"
+    ]
+    ++ lib.optionals (cfg.term.theme != null) [
+      "--theme"
+      cfg.term.theme
     ]
   );
   defaults = {
@@ -59,6 +65,13 @@ in
         type = lib.types.numbers.positive;
         default = 14;
         description = "Its font's size, in pixels.";
+      };
+
+      theme = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "light:Catppuccin Latte,dark:Catppuccin Mocha";
+        description = "A theme of Ghostty's, as its `theme` setting takes it; `null` for the colors of your Ghostty config.";
       };
     };
 

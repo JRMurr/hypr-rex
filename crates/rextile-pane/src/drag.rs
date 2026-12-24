@@ -139,8 +139,8 @@ impl Files {
         Ok(Some(offer))
     }
 
-    /// Give the block the files dropped at `at`. What to tell the user, if anything.
-    pub async fn put(self, at: Cell, files: &[PathBuf]) -> Result<Option<String>> {
+    /// Give the block the files dropped at `at`, or pasted. What to tell the user, if anything.
+    pub async fn put(self, at: Option<Cell>, files: &[PathBuf]) -> Result<Option<String>> {
         ensure!(!files.is_empty(), "only files can be dropped here");
         let Self {
             control,
@@ -154,7 +154,8 @@ impl Files {
             // Rex copies them itself, and shows that in the pane.
             Place::Here => {
                 let items: Vec<Value> = files.iter().map(|file| item(file)).collect();
-                let args = json!({"at": {"x": at.x, "y": at.y}, "items": items});
+                let at = at.map(|at| json!({"x": at.x, "y": at.y}));
+                let args = json!({"at": at, "items": items});
                 control.terminal::<Value>(block, "drop", args).await?;
                 Ok(None)
             }

@@ -1,6 +1,7 @@
 //! One block in a window: draws its terminal, and gives it the keyboard, mouse and clipboard.
 
 use std::{
+    collections::HashSet,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -8,41 +9,56 @@ use std::{
 use anyhow::{Context as _, Result, ensure};
 use gpui::{
     App, BorderStyle, Bounds, ClipboardEntry, ClipboardItem, ContentMask, Context, Corners,
-    CursorStyle, DispatchPhase, Empty, Entity, ExternalPaths, FileDropEvent, FocusHandle,
+    CursorStyle, DispatchPhase, Div, Empty, Entity, ExternalPaths, FileDropEvent, FocusHandle,
     Focusable, Hsla, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point, RenderImage, Rgba, ScrollDelta, ScrollEvent, SharedString,
-    TextRun, UnderlineStyle, WeakEntity, Window, canvas, div, fill, outline, point, prelude::*, px,
-    rgb, size,
+    TextRun, UnderlineStyle, WeakEntity, Window, WindowAppearance, canvas, div, fill, outline,
+    point, prelude::*, px, size,
 };
 use rex_client::apc::{Piece, Splitter};
 use rextile_pane::drag::{Part, Role};
 use rextile_vt::{
     drag::Cell,
     grid::{
-        ClipboardLocation, Copy, Cursor, Focus, Frame, Grid, RgbColor, Row, Rule, Ruled,
-        ScrollViewport, Shape, Size, Strength, Theme, Underline, Word,
+        ClipboardLocation, Copy, Cursor, Focus, Frame, Grid, Row, Rule, Ruled, ScrollViewport,
+        Shape, Size, Strength, Underline, Word,
     },
     hyperlink::Link,
     keys::{Action, Keyboard, Mods, Stroke},
     mouse::{Button, Motion, Spot, Told},
     picture::{Layer, Picture},
+    search::Found,
+    theme::{RgbColor, Theme},
     title::{DISCONNECTED, compose},
 };
 use rextile_wm::model::Labels;
 use tokio::sync::oneshot;
 
 use crate::{
+    bar::{self, Act, Bar},
+    copied,
     font::{Metrics, place},
     grab::Grab,
     keys::{Shortcut, shortcut},
     link::{Cells, Ends, Input, Update, Upload},
     picture::Gallery,
+    theme::{Scheme, Source},
 };
 
-const TEXT: u32 = 0xcdd6f4;
-const BACKGROUND: u32 = 0x1e1e2e;
-const SELECTION: u32 = 0x585b70;
-const PROBLEM: u32 = 0xf38ba8;
+/// For what went wrong, where the theme has no red.
+const PROBLEM: RgbColor = RgbColor {
+    r: 0xf3,
+    g: 0x8b,
+    b: 0xa8,
+};
+/// Its place in the palette.
+const RED: u8 = 1;
+/// How much a key changes the font's size.
+const FONT_STEP: Pixels = px(1.);
+const SMALLEST_FONT: Pixels = px(4.);
+const BIGGEST_FONT: Pixels = px(200.);
+/// Of a text to paste, shown before it is.
+const LINES_SHOWN: usize = 5;
 /// Around the cells.
 const PADDING: Pixels = px(2.);
 /// Between the lines that a drag past the top or bottom scrolls.
@@ -80,8 +96,13 @@ pub struct View {
     keyboard: Keyboard,
     focus: FocusHandle,
 
+    /// Where the colors come from.
+    source: Source,
+    theme: Theme,
     family: SharedString,
+    /// The font's size, and the one it starts with.
     font_size: Pixels,
+    usual_size: Pixels,
     /// For the display's scale, which it is read at.
     metrics: Option<(f32, Metrics)>,
     size: Option<Size>,
@@ -94,6 +115,9 @@ pub struct View {
     /// Whether a drag past the top or bottom is scrolling.
     scrolling: bool,
     notice: Option<Notice>,
+    bar: Option<Bar>,
+    /// Held keys that the program hears nothing of.
+    kept: HashSet<String>,
     title: String,
     labels: Option<Labels>,
     /// How the block takes part in drags; `None` until known.
@@ -109,7 +133,7 @@ pub struct View {
 /// What gpui drags: files of this view's block.
 struct Dragged(WeakEntity<View>);
 
-/// A line over the bottom of the terminal.
+/// A line over the terminal.
 enum Notice {
     Sending,
     /// Until the next key or click.
@@ -135,8 +159,8 @@ impl View {
     /// `updates` must reach [`View::take`].
     pub fn new(
         link: Ends,
-        family: SharedString,
-        font_size: Pixels,
+        source: Source,
+        (family, font_size): (SharedString, Pixels),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Self> {
@@ -152,6 +176,12 @@ impl View {
         })
         .detach();
 
+        cx.observe_window_appearance(window, |view, window, cx| {
+            view.recolor(scheme(window.appearance()), cx);
+        })
+        .detach();
+
+        let theme = link.theme.borrow().clone();
         Ok(Self {
             link,
             stream: Stream::Arriving {
@@ -164,8 +194,11 @@ impl View {
             live: false,
             keyboard: Keyboard::new()?,
             focus,
+            source,
+            theme,
             family,
             font_size,
+            usual_size: font_size,
             metrics: None,
             size: None,
             origin: Point::default(),
@@ -176,6 +209,8 @@ impl View {
             opened: Instant::now(),
             scrolling: false,
             notice: None,
+            bar: None,
+            kept: HashSet::new(),
             title: String::new(),
             labels: None,
             part: None,
@@ -243,12 +278,7 @@ impl View {
             Stream::Live(_) => bytes,
             Stream::Arriving { nonce, received } => {
                 received.extend(bytes);
-                let theme = Theme {
-                    text: color(TEXT),
-                    background: color(BACKGROUND),
-                    selection: color(SELECTION),
-                };
-                let opened = Grid::open(received, theme)
+                let opened = Grid::open(received, self.theme.clone())
                     .context("can't read Rex's snapshot; its Rex may be newer than this")?;
                 let Some((mut grid, len)) = opened else {
                     ensure!(
@@ -259,6 +289,9 @@ impl View {
                 };
                 if let Some(size) = self.size {
                     grid.resize(size)?;
+                }
+                if let Some(Bar::Find(needle)) = &self.bar {
+                    grid.find(needle)?;
                 }
                 self.grid = Some(grid);
                 let rest = received.split_off(len);
@@ -321,11 +354,13 @@ impl View {
         if action == Action::Press {
             self.dismiss(cx);
         }
-        if let Some(shortcut) = shortcut(key) {
-            // The program hears of neither its press nor its release.
-            if action != Action::Release {
-                self.act(shortcut, cx);
+        // The program hears of neither its press nor its release.
+        if action == Action::Release {
+            if self.kept.remove(&key.key) {
+                return;
             }
+        } else if self.keep(key, cx) {
+            self.kept.insert(key.key.clone());
             return;
         }
 
@@ -352,6 +387,49 @@ impl View {
         self.ask(Input::Typed(sent));
     }
 
+    /// Whether a key was for the window.
+    fn keep(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
+        if let Some(shortcut) = shortcut(key) {
+            self.act(shortcut, cx);
+            return true;
+        }
+        let Some(bar) = &mut self.bar else {
+            return false;
+        };
+        match bar.key(key) {
+            Act::Nothing => {}
+            Act::Close => self.close(),
+            Act::Find => self.find(),
+            Act::Step(step) => {
+                if let Some(grid) = &mut self.grid {
+                    report("searching", grid.step(step));
+                }
+            }
+            Act::Paste => {
+                if let Some(Bar::Paste(text)) = self.bar.take() {
+                    self.ask(Input::Paste(text));
+                }
+            }
+        }
+        cx.notify();
+        true
+    }
+
+    /// Find what the bar has now.
+    fn find(&mut self) {
+        if let (Some(Bar::Find(needle)), Some(grid)) = (&self.bar, &mut self.grid) {
+            report("searching", grid.find(needle));
+        }
+    }
+
+    /// Take the bar away.
+    fn close(&mut self) {
+        self.bar = None;
+        if let Some(grid) = &mut self.grid {
+            grid.stop_finding();
+        }
+    }
+
     /// Take away a notice once the user goes on.
     fn dismiss(&mut self, cx: &mut Context<Self>) {
         if matches!(self.notice, Some(Notice::Said(_) | Notice::Failed(_))) {
@@ -368,13 +446,39 @@ impl View {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                 }
             }
-            Shortcut::Paste => self.paste(cx.read_from_clipboard(), cx),
+            Shortcut::Paste => self.paste_copied(cx),
             Shortcut::PasteSelection => self.paste(cx.read_from_primary(), cx),
             Shortcut::PageUp => self.scroll(ScrollViewport::Delta(-page), cx),
             Shortcut::PageDown => self.scroll(ScrollViewport::Delta(page), cx),
             Shortcut::Top => self.scroll(ScrollViewport::Top, cx),
             Shortcut::Bottom => self.scroll(ScrollViewport::Bottom, cx),
+            Shortcut::Find => {
+                if !matches!(self.bar, Some(Bar::Find(_))) {
+                    self.bar = Some(Bar::Find(String::new()));
+                    cx.notify();
+                }
+            }
+            Shortcut::Bigger => self.resize_font(self.font_size + FONT_STEP, cx),
+            Shortcut::Smaller => self.resize_font(self.font_size - FONT_STEP, cx),
+            Shortcut::UsualSize => self.resize_font(self.usual_size, cx),
         }
+    }
+
+    fn resize_font(&mut self, size: Pixels, cx: &mut Context<Self>) {
+        self.font_size = size.clamp(SMALLEST_FONT, BIGGEST_FONT);
+        self.metrics = None;
+        cx.notify();
+    }
+
+    /// The desktop turned light or dark.
+    fn recolor(&mut self, scheme: Scheme, cx: &mut Context<Self>) {
+        self.theme = self.source.theme(scheme);
+        self.link.theme.send_replace(self.theme.clone());
+        self.ask(Input::Claim);
+        if let Some(grid) = &mut self.grid {
+            report("the colors", grid.recolor(self.theme.clone()));
+        }
+        cx.notify();
     }
 
     fn scroll(&mut self, to: ScrollViewport, cx: &mut Context<Self>) {
@@ -389,20 +493,61 @@ impl View {
         Some(text).filter(|text| !text.is_empty())
     }
 
+    /// Files copied in a file manager go the way of dropped ones.
+    fn paste_copied(&mut self, cx: &mut Context<Self>) {
+        let finding = matches!(self.bar, Some(Bar::Find(_)));
+        if finding || !copied::is_there() {
+            self.paste(cx.read_from_clipboard(), cx);
+            return;
+        }
+
+        cx.spawn(async move |view, cx| {
+            let reading = cx.background_executor().spawn(async { copied::files() });
+            let files = reading.await.unwrap_or_default();
+            // Fails once the window is gone.
+            let _ = view.update(cx, |view, cx| {
+                if files.is_empty() {
+                    view.paste(cx.read_from_clipboard(), cx);
+                } else {
+                    view.scroll(ScrollViewport::Bottom, cx);
+                    view.ask(Input::Drop { at: None, files });
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Give the program text, once the user agrees if it could run at once.
+    fn paste_text(&mut self, text: String) {
+        let grid = self.grid.as_ref();
+        if grid.is_some_and(|grid| grid.is_safe(&text).unwrap_or(false)) {
+            self.ask(Input::Paste(text));
+            return;
+        }
+        self.close();
+        self.bar = Some(Bar::Paste(text));
+    }
+
     /// Give the program what was copied: text as it is, an image as a file.
     fn paste(&mut self, item: Option<ClipboardItem>, cx: &mut Context<Self>) {
         let Some(item) = item else {
             return;
         };
+        if let Some(Bar::Find(needle)) = &mut self.bar {
+            bar::insert(needle, &item.text().unwrap_or_default());
+            self.find();
+            cx.notify();
+            return;
+        }
         self.scroll(ScrollViewport::Bottom, cx);
         for entry in item.entries {
             match entry {
-                ClipboardEntry::String(text) => self.ask(Input::Paste(text.text().clone())),
+                ClipboardEntry::String(text) => self.paste_text(text.text().clone()),
                 ClipboardEntry::Image(image) => self.ask(Input::Image {
                     name: format!("pasted.{}", image.format.extension()),
                     bytes: image.bytes,
                 }),
-                // TODO: upload copied files too; gpui gives none on Wayland so far.
+                // See `copied`: gpui gives none on Wayland.
                 ClipboardEntry::ExternalPaths(_) => {}
             }
         }
@@ -578,7 +723,7 @@ impl View {
 
     fn dropped(&mut self, files: &ExternalPaths, at: Point<Pixels>) {
         self.ask(Input::Drop {
-            at: self.cell(at),
+            at: Some(self.cell(at)),
             files: files.paths().to_vec(),
         });
     }
@@ -693,11 +838,50 @@ impl View {
             let ruled = Ruled {
                 rule: Rule::Under(Underline::Single),
                 columns: columns.clone(),
-                color: color(TEXT),
+                color: self.theme.text,
             };
             brush.rule((*row).into(), &ruled);
         }
         brush.pictures(&frame, Layer::AboveText, &self.gallery)
+    }
+}
+
+/// What is shown over the terminal.
+impl View {
+    fn line(&self) -> Div {
+        let line = div().absolute();
+        // A search is mostly after what is at the bottom.
+        let line = match self.bar {
+            Some(Bar::Find(_)) => line.top_0().right_0(),
+            _ => line.bottom_0().left_0(),
+        };
+        line.px_2()
+            .border_1()
+            .border_color(hsla(self.theme.text))
+            .bg(hsla(self.theme.background))
+            .text_color(hsla(self.theme.text))
+    }
+
+    fn problem(&self) -> Hsla {
+        hsla(self.theme.palette.get(&RED).copied().unwrap_or(PROBLEM))
+    }
+
+    fn lines(&self, bar: &Bar) -> Vec<String> {
+        match bar {
+            Bar::Find(needle) => {
+                let found = self.grid.as_ref().and_then(|grid| grid.found().ok());
+                let Found { at, of } = found.unwrap_or_default();
+                vec![format!("Find: {needle}▏ {at}/{of}")]
+            }
+            Bar::Paste(text) => {
+                let count = text.lines().count();
+                let shown = text.lines().take(LINES_SHOWN).map(Into::into);
+                let more = (count > LINES_SHOWN).then(|| "…".into());
+                let plural = if count == 1 { "" } else { "s" };
+                let question = format!("Paste {count} line{plural}? Enter: yes, Escape: no");
+                shown.chain(more).chain([question]).collect()
+            }
+        }
     }
 }
 
@@ -712,7 +896,7 @@ impl Render for View {
         let page = div()
             .id("terminal")
             .size_full()
-            .bg(rgb(BACKGROUND))
+            .bg(hsla(self.theme.background))
             .cursor(self.pointer())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, _, cx| {
@@ -750,22 +934,19 @@ impl Render for View {
             _ => page,
         };
         if let Stream::Failed(why) = &self.stream {
-            return page.p_4().text_color(rgb(PROBLEM)).child(why.clone());
+            return page.p_4().text_color(self.problem()).child(why.clone());
         }
 
-        let notice = self.notice.as_ref().map(|notice| {
-            let line = div()
-                .absolute()
-                .bottom_0()
-                .left_0()
-                .px_2()
-                .bg(rgb(SELECTION));
-            match notice {
-                Notice::Sending => line.text_color(rgb(TEXT)).child(SENDING),
-                Notice::Said(what) => line.text_color(rgb(TEXT)).child(what.clone()),
-                Notice::Failed(why) => line.text_color(rgb(PROBLEM)).child(why.clone()),
+        // A bar waits for keys, so it goes first.
+        let line = match (&self.bar, &self.notice) {
+            (Some(bar), _) => Some(self.line().children(self.lines(bar))),
+            (None, Some(Notice::Sending)) => Some(self.line().child(SENDING)),
+            (None, Some(Notice::Said(what))) => Some(self.line().child(what.clone())),
+            (None, Some(Notice::Failed(why))) => {
+                Some(self.line().text_color(self.problem()).child(why.clone()))
             }
-        });
+            (None, None) => None,
+        };
         let (fitted, painted) = (cx.entity(), cx.entity());
         let screen = canvas(
             move |bounds, window, cx| fitted.update(cx, |view, _| view.fit(bounds, window)).err(),
@@ -784,7 +965,7 @@ impl Render for View {
             },
         )
         .size_full();
-        page.child(screen).children(notice)
+        page.child(screen).children(line)
     }
 }
 
@@ -832,6 +1013,19 @@ fn listen_to_mouse(view: &Entity<View>, bounds: Bounds<Pixels>, window: &mut Win
             turned.update(cx, |view, cx| view.wheel(event, window, cx));
         }
     });
+}
+
+pub fn scheme(appearance: WindowAppearance) -> Scheme {
+    match appearance {
+        WindowAppearance::Light | WindowAppearance::VibrantLight => Scheme::Light,
+        WindowAppearance::Dark | WindowAppearance::VibrantDark => Scheme::Dark,
+    }
+}
+
+fn report(what: &str, done: Result<()>) {
+    if let Err(err) = done {
+        eprintln!("rextile-term: {what}: {err:#}");
+    }
 }
 
 fn focus(window: &Window) -> Focus {
@@ -1036,11 +1230,6 @@ fn mods(held: &Modifiers) -> Mods {
     .into_iter()
     .filter(|(held, _)| *held)
     .fold(Mods::empty(), |all, (_, one)| all | one)
-}
-
-fn color(hex: u32) -> RgbColor {
-    let [_, r, g, b] = hex.to_be_bytes();
-    RgbColor { r, g, b }
 }
 
 fn hsla(RgbColor { r, g, b }: RgbColor) -> Hsla {

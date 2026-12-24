@@ -5056,6 +5056,18 @@ let
         sha256 = "1hb0246jmyc8dd4baa85cg7mm9l7fq6xlv320jhsfjcbpjjqbpsb";
 
       };
+      "fixedbitset" = rec {
+        crateName = "fixedbitset";
+        version = "0.5.9";
+        edition = "2021";
+        readme = "README.md";
+        sha256 = "0xf1ip8a870acgz03jp5h6gfiqrbdlslsgim51wnsf68bisyq1ar";
+        authors = [ "bluss" ];
+        features = {
+          "default" = [ "std" ];
+          "serde" = [ "dep:serde" ];
+        };
+      };
       "flate2" = rec {
         crateName = "flate2";
         version = "1.1.11";
@@ -5219,7 +5231,18 @@ let
           "futures-sink"
         ];
       };
-      "foldhash" = rec {
+      "foldhash 0.1.5" = rec {
+        crateName = "foldhash";
+        version = "0.1.5";
+        edition = "2021";
+        readme = "README.md";
+        sha256 = "1wisr1xlc2bj7hk4rgkcjkz3j2x4dhd1h9lwk7mj8p71qpdgbi6r";
+        authors = [ "Orson Peters <orsonpeters@gmail.com>" ];
+        features = {
+          "default" = [ "std" ];
+        };
+      };
+      "foldhash 0.2.0" = rec {
         crateName = "foldhash";
         version = "0.2.0";
         edition = "2021";
@@ -9540,6 +9563,49 @@ let
         ];
 
       };
+      "hashbrown 0.15.5" = rec {
+        crateName = "hashbrown";
+        version = "0.15.5";
+        edition = "2021";
+        readme = "README.md";
+        sha256 = "189qaczmjxnikm9db748xyhiw04kpmhm9xj9k9hg0sgx7pjwyacj";
+        authors = [ "Amanieu d'Antras <amanieu@gmail.com>" ];
+        dependencies = [
+          {
+            name = "foldhash";
+            packageId = "foldhash 0.1.5";
+            optional = true;
+            usesDefaultFeatures = false;
+          }
+        ];
+        features = {
+          "alloc" = [ "dep:alloc" ];
+          "allocator-api2" = [ "dep:allocator-api2" ];
+          "core" = [ "dep:core" ];
+          "default" = [
+            "default-hasher"
+            "inline-more"
+            "allocator-api2"
+            "equivalent"
+            "raw-entry"
+          ];
+          "default-hasher" = [ "dep:foldhash" ];
+          "equivalent" = [ "dep:equivalent" ];
+          "nightly" = [ "bumpalo/allocator_api" ];
+          "rayon" = [ "dep:rayon" ];
+          "rustc-dep-of-std" = [
+            "nightly"
+            "core"
+            "alloc"
+            "rustc-internal-api"
+          ];
+          "serde" = [ "dep:serde" ];
+        };
+        resolvedDefaultFeatures = [
+          "default-hasher"
+          "inline-more"
+        ];
+      };
       "hashbrown 0.16.1" = rec {
         crateName = "hashbrown";
         version = "0.16.1";
@@ -9563,7 +9629,7 @@ let
           }
           {
             name = "foldhash";
-            packageId = "foldhash";
+            packageId = "foldhash 0.2.0";
             optional = true;
             usesDefaultFeatures = false;
           }
@@ -9615,7 +9681,7 @@ let
         dependencies = [
           {
             name = "foldhash";
-            packageId = "foldhash";
+            packageId = "foldhash 0.2.0";
             optional = true;
             usesDefaultFeatures = false;
           }
@@ -25141,6 +25207,35 @@ let
         ];
 
       };
+      "os_pipe" = rec {
+        crateName = "os_pipe";
+        version = "1.2.4";
+        edition = "2021";
+        readme = "README.md";
+        crateBin = [ ];
+        sha256 = "1jgic3fnkqcdk2dv22zwqa8xirnvg51chyysjv8xyichkk2m38sl";
+        authors = [ "Jack O'Connor" ];
+        dependencies = [
+          {
+            name = "libc";
+            packageId = "libc";
+            target = { target, features }: (!(target."windows" or false));
+          }
+          {
+            name = "windows-sys";
+            packageId = "windows-sys 0.101.0";
+            target = { target, features }: (target."windows" or false);
+            features = [
+              "Win32_Foundation"
+              "Win32_System_Pipes"
+              "Win32_Security"
+            ];
+          }
+        ];
+        features = {
+        };
+        resolvedDefaultFeatures = [ "io_safety" ];
+      };
       "parking" = rec {
         crateName = "parking";
         version = "2.2.1";
@@ -25362,6 +25457,81 @@ let
           "default"
           "std"
         ];
+      };
+      "petgraph" = rec {
+        crateName = "petgraph";
+        version = "0.8.3";
+        edition = "2021";
+        readme = "README.md";
+        sha256 = "0mblnaqbx1y20h5y7pz6y11hk9jjk6k87lsmn7jxaq3hm67ba0c7";
+        authors = [
+          "bluss"
+          "mitchmindtree"
+        ];
+        dependencies = [
+          {
+            name = "fixedbitset";
+            packageId = "fixedbitset";
+            usesDefaultFeatures = false;
+          }
+          {
+            name = "hashbrown";
+            packageId = "hashbrown 0.15.5";
+            usesDefaultFeatures = false;
+            features = [
+              "default-hasher"
+              "inline-more"
+            ];
+          }
+          {
+            name = "indexmap";
+            packageId = "indexmap";
+            usesDefaultFeatures = false;
+          }
+        ];
+        features = {
+          "all" = [
+            "unstable"
+            "quickcheck"
+            "matrix_graph"
+            "stable_graph"
+            "graphmap"
+            "rayon"
+            "dot_parser"
+          ];
+          "default" = [
+            "std"
+            "graphmap"
+            "stable_graph"
+            "matrix_graph"
+          ];
+          "dot_parser" = [
+            "std"
+            "dep:dot-parser"
+            "dep:dot-parser-macros"
+          ];
+          "quickcheck" = [
+            "std"
+            "dep:quickcheck"
+            "graphmap"
+            "stable_graph"
+          ];
+          "rayon" = [
+            "std"
+            "dep:rayon"
+            "indexmap/rayon"
+            "hashbrown/rayon"
+          ];
+          "serde" = [ "dep:serde" ];
+          "serde-1" = [
+            "serde"
+            "serde_derive"
+          ];
+          "serde_derive" = [ "dep:serde_derive" ];
+          "stable_graph" = [ "serde?/alloc" ];
+          "std" = [ "indexmap/std" ];
+          "unstable" = [ "generate" ];
+        };
       };
       "phf" = rec {
         crateName = "phf";
@@ -26890,7 +27060,7 @@ let
           "bytemuck"
           {
             name = "foldhash";
-            packageId = "foldhash";
+            packageId = "foldhash 0.2.0";
             optional = true;
             usesDefaultFeatures = false;
           }
@@ -27813,6 +27983,7 @@ let
               "time"
             ];
           }
+          "wl-clipboard-rs"
           "zed-font-kit"
         ];
         devDependencies = [
@@ -29146,7 +29317,7 @@ let
         dependencies = [
           {
             name = "foldhash";
-            packageId = "foldhash";
+            packageId = "foldhash 0.2.0";
             optional = true;
             usesDefaultFeatures = false;
           }
@@ -32030,6 +32201,29 @@ let
           "valuable" = [ "dep:valuable" ];
         };
         resolvedDefaultFeatures = [ "std" ];
+      };
+      "tree_magic_mini" = rec {
+        crateName = "tree_magic_mini";
+        version = "3.2.2";
+        edition = "2024";
+        readme = "README.md";
+        sha256 = "19nm2hkspb8p4gxgk442b1hmbbh9l5fnf7w3nli6rfhw0s85nxmq";
+        authors = [
+          "Matt Brubeck <mbrubeck@limpet.net>"
+          "Allison Hancock <aahancoc@umich.edu>"
+        ];
+        dependencies = [
+          "memchr"
+          "nom"
+          {
+            name = "petgraph";
+            packageId = "petgraph";
+            usesDefaultFeatures = false;
+          }
+        ];
+        features = {
+          "with-gpl-data" = [ "dep:tree_magic_db" ];
+        };
       };
       "ttf-parser" = rec {
         crateName = "ttf-parser";
@@ -39767,6 +39961,7 @@ let
           "Win32_System_IO"
           "Win32_System_LibraryLoader"
           "Win32_System_Memory"
+          "Win32_System_Pipes"
           "Win32_System_Threading"
           "Win32_System_WindowsProgramming"
           "Win32_UI"
@@ -40700,6 +40895,59 @@ let
             "dep:core"
             "dep:alloc"
           ];
+        };
+      };
+      "wl-clipboard-rs" = rec {
+        crateName = "wl-clipboard-rs";
+        version = "0.9.5";
+        edition = "2021";
+        readme = "README.md";
+        sha256 = "0j38mackj73qzdvvzk3y1csq6awvy8baqj3lg97qdpmgp31pm74m";
+        authors = [ "Ivan Molodetskikh <yalterz@gmail.com>" ];
+        dependencies = [
+          "libc"
+          "log"
+          {
+            name = "os_pipe";
+            packageId = "os_pipe";
+            features = [ "io_safety" ];
+          }
+          {
+            name = "rustix";
+            packageId = "rustix";
+            features = [
+              "fs"
+              "event"
+            ];
+          }
+          {
+            name = "thiserror";
+            packageId = "thiserror 2.0.21";
+          }
+          "tree_magic_mini"
+          "wayland-backend"
+          "wayland-client"
+          {
+            name = "wayland-protocols";
+            packageId = "wayland-protocols";
+            features = [
+              "client"
+              "staging"
+            ];
+          }
+          {
+            name = "wayland-protocols-wlr";
+            packageId = "wayland-protocols-wlr";
+            features = [ "client" ];
+          }
+        ];
+        features = {
+          "dlopen" = [
+            "native_lib"
+            "wayland-backend/dlopen"
+            "wayland-backend/dlopen"
+          ];
+          "native_lib" = [ "wayland-backend/client_system" ];
         };
       };
       "writeable" = rec {

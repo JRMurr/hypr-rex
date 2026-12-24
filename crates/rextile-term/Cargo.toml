@@ -19,6 +19,7 @@ rextile-wm.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+wl-clipboard-rs = "0.9"
 # Finds the default monospace font; the one gpui uses.
 zed-font-kit = "0.3.0"
 

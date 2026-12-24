@@ -263,6 +263,7 @@ this in the Nix modules, and remove it to go back:
 services.rextile.term = {
   enable = true;
   font = "Fira Code"; # as `fc-list : family` names it; by default the system's monospace font
+  theme = "Nord"; # as Ghostty's `theme` takes it; by default the colors of your Ghostty config
 };
 ```
 
@@ -272,7 +273,15 @@ text pastes with the middle button. Ctrl with a click opens a link, with Shift t
 takes the mouse; it goes the way of `rex open`, so another machine's `localhost` pages work. Pasting
 an image puts it on the pane's machine and types its path, which is how Claude Code there takes one.
 Files dropped on a pane go the same way, and those dropped on Rex's file browser are copied to its
-folder.
+folder; pasting files copied in a file manager does the same.
+
+Ctrl+Shift+F finds text, scrollback included: Enter goes to older matches, Shift+Enter to newer ones,
+and Escape ends it. Ctrl with +, - or 0 changes the font's size in one window. A paste that could run
+at once, such as several lines in a program that doesn't expect pastes, waits for Enter.
+
+Themes are Ghostty's own: its built-in ones, those in `~/.config/ghostty/themes`, a file's path, or
+`light:one,dark:another` to follow the desktop. Rex is told the colors, for programs that ask. A
+changed config shows in new windows.
 
 One process draws all its windows, which saves memory. If it crashes, they all close and open again;
 the panes run on in Rex meanwhile. After an update, new windows get a new process.

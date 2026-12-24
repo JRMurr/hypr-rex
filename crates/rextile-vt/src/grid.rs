@@ -4,7 +4,7 @@ use std::{ops::Range, time::Duration};
 
 use anyhow::Result;
 use ghostty_vt::{
-    RenderState, Terminal, focus,
+    RenderState, Terminal, focus, paste,
     render::{CellIteration, CellIterator, CursorVisualStyle, Dirty, RowIterator, Snapshot},
     screen::CellWide,
     selection::FormatOptions,
@@ -12,7 +12,7 @@ use ghostty_vt::{
     terminal::{Event, Mode},
 };
 pub use ghostty_vt::{
-    style::{RgbColor, Underline},
+    style::Underline,
     terminal::{ClipboardLocation, ScrollViewport},
 };
 
@@ -21,22 +21,18 @@ use crate::{
     mouse::{self, Motion, Mouse, Spot, Told},
     picture::{self, Album, Picture, Pixels},
     screen::decode,
+    search::{Finder, Found, Mark, Place, Step},
+    theme::{Pair, RgbColor, Theme},
 };
 
 /// Until the first resize.
 const UNKNOWN_CELL: (u32, u32) = (1, 1);
 /// The media type of the copies that count.
 const PLAIN: &str = "text/plain";
+/// What ends a paste that a program asked to be marked: text with it could go on as typing.
+const PASTE_END: &str = "\x1b[201~";
 /// Room for a report of the focus, in bytes.
 const LONGEST_REPORT: usize = 8;
-
-/// The colors of cells that set none, and behind selected ones.
-#[derive(Clone, Copy, Debug)]
-pub struct Theme {
-    pub text: RgbColor,
-    pub background: RgbColor,
-    pub selection: RgbColor,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Size {
@@ -152,7 +148,8 @@ pub struct Grid {
     terminal: Terminal,
     size: Size,
     mouse: Mouse,
-    selection: RgbColor,
+    theme: Theme,
+    finder: Option<Finder>,
     state: RenderState,
     rows: RowIterator,
     cells: CellIterator,
@@ -176,9 +173,7 @@ impl Grid {
     }
 
     pub(crate) fn new(mut terminal: Terminal, theme: Theme) -> Result<Self> {
-        terminal
-            .set_default_fg_color(Some(theme.text))?
-            .set_default_bg_color(Some(theme.background))?;
+        put_on(&mut terminal, &theme)?;
         picture::allow(&mut terminal)?;
         let size = Size {
             columns: terminal.cols()?,
@@ -189,7 +184,8 @@ impl Grid {
             terminal,
             size,
             mouse: Mouse::new()?,
-            selection: theme.selection,
+            theme,
+            finder: None,
             state: RenderState::new()?,
             rows: RowIterator::new()?,
             cells: CellIterator::new()?,
@@ -202,6 +198,52 @@ impl Grid {
 
     pub fn terminal(&self) -> &Terminal {
         &self.terminal
+    }
+
+    /// Take on other colors.
+    pub fn recolor(&mut self, theme: Theme) -> Result<()> {
+        put_on(&mut self.terminal, &theme)?;
+        self.theme = theme;
+        self.frame.rows.clear();
+        Ok(())
+    }
+
+    /// Whether `text` can be pasted without parts of it running at once: programs that ask for
+    /// pastes to be marked wait for Enter.
+    pub fn is_safe(&self, text: &str) -> Result<bool> {
+        if self.terminal.mode(Mode::BRACKETED_PASTE)? {
+            return Ok(!text.contains(PASTE_END));
+        }
+        Ok(paste::is_safe(text) && !text.contains('\r'))
+    }
+
+    /// Show where `needle` is, scrollback included, and go to the newest. Case doesn't matter.
+    pub fn find(&mut self, needle: &str) -> Result<()> {
+        let finder = match &mut self.finder {
+            Some(finder) => finder,
+            none => none.insert(Finder::new(&self.terminal)?),
+        };
+        finder.find(&self.terminal, needle)
+    }
+
+    /// Go to the next place found.
+    pub fn step(&mut self, step: Step) -> Result<()> {
+        match &mut self.finder {
+            Some(finder) => finder.step(&self.terminal, step),
+            None => Ok(()),
+        }
+    }
+
+    pub fn found(&self) -> Result<Found> {
+        self.finder
+            .as_ref()
+            .map_or(Ok(Found::default()), Finder::found)
+    }
+
+    pub fn stop_finding(&mut self) {
+        self.finder = None;
+        // Drawn anew, without the marks.
+        self.frame.rows.clear();
     }
 
     /// Show a program's output. Gives what it copied.
@@ -293,22 +335,30 @@ impl Grid {
     }
 
     pub fn frame(&mut self, focus: Focus) -> Result<&Frame> {
+        let marks = match &mut self.finder {
+            Some(finder) => finder.marks(&self.terminal, self.size)?,
+            None => Vec::new(),
+        };
         let snapshot = self.state.update(&self.terminal)?;
         let colors = snapshot.colors()?;
         let palette = Palette(colors.palette);
-        let theme = Theme {
+        // Programs can change these.
+        let inks = Inks {
+            theme: &self.theme,
             text: colors.foreground,
             background: colors.background,
-            selection: self.selection,
+            palette: &palette,
         };
-        let cursor = cursor(&snapshot, focus, colors.cursor.unwrap_or(theme.text))?;
+        let cursor = cursor(&snapshot, focus, colors.cursor.unwrap_or(inks.text))?;
         // Only a block hides the text under it, which is then drawn again on top.
         let split = cursor
             .as_ref()
             .filter(|cursor| cursor.shape == Shape::Block)
             .map(|cursor| (cursor.row, cursor.columns.start));
 
-        let all = snapshot.dirty()? == Dirty::Full;
+        // Marks move without their rows changing.
+        let all =
+            snapshot.dirty()? == Dirty::Full || self.finder.is_some() || self.frame.rows.is_empty();
         self.frame
             .rows
             .resize_with(snapshot.rows()?.into(), Row::default);
@@ -325,7 +375,8 @@ impl Grid {
             }
 
             let selected = row.selection()?.map(|range| range.start_x..range.end_x + 1);
-            let mut painter = Painter::new(theme, &palette, under, selected);
+            let marks = marks.iter().filter(|mark| mark.row == y).collect();
+            let mut painter = Painter::new(inks, under, selected, marks);
             let mut cells = self.cells.update(row)?;
             let mut column = 0;
             while let Some(cell) = cells.next() {
@@ -338,7 +389,7 @@ impl Grid {
         snapshot.clean()?;
 
         self.split = split.map(|(row, _)| row);
-        self.frame.background = theme.background;
+        self.frame.background = inks.background;
         self.frame.cursor = cursor;
         Ok(&self.frame)
     }
@@ -380,13 +431,32 @@ fn cursor(snapshot: &Snapshot, focus: Focus, color: RgbColor) -> Result<Option<C
     }))
 }
 
+/// Have cells that set no colors show in the theme's.
+fn put_on(terminal: &mut Terminal, theme: &Theme) -> Result<()> {
+    terminal
+        .set_default_fg_color(Some(theme.text))?
+        .set_default_bg_color(Some(theme.background))?
+        .set_default_cursor_color(theme.cursor)?
+        .set_default_color_palette(Some(theme.full_palette()))?;
+    Ok(())
+}
+
+/// The colors to draw in.
+#[derive(Clone, Copy)]
+struct Inks<'a> {
+    theme: &'a Theme,
+    text: RgbColor,
+    background: RgbColor,
+    palette: &'a Palette,
+}
+
 /// Gathers a row's cells, left to right.
 struct Painter<'a> {
-    theme: Theme,
-    palette: &'a Palette,
+    inks: Inks<'a>,
     /// The column of a block cursor on this row.
     under: Option<u16>,
     selected: Option<Range<u16>>,
+    marks: Vec<&'a Mark>,
     row: Row,
     /// Whether the last cell's word may go on.
     open: bool,
@@ -394,36 +464,55 @@ struct Painter<'a> {
 
 impl<'a> Painter<'a> {
     fn new(
-        theme: Theme,
-        palette: &'a Palette,
+        inks: Inks<'a>,
         under: Option<u16>,
         selected: Option<Range<u16>>,
+        marks: Vec<&'a Mark>,
     ) -> Self {
         Self {
-            theme,
-            palette,
+            inks,
             under,
             selected,
+            marks,
             row: Row::default(),
             open: false,
+        }
+    }
+
+    /// The colors a selected or found cell gets in place of its own.
+    fn over(&self, column: u16) -> Option<Pair> {
+        let theme = self.inks.theme;
+        let mark = self
+            .marks
+            .iter()
+            .filter(|mark| mark.columns.contains(&column));
+        let place = mark.map(|mark| mark.place).max();
+        let selected = self.selected.as_ref();
+        match place {
+            Some(Place::Current) => Some(theme.current),
+            _ if selected.is_some_and(|columns| columns.contains(&column)) => Some(theme.selection),
+            Some(Place::Other) => Some(theme.found),
+            None => None,
         }
     }
 
     fn cell(&mut self, cell: &CellIteration, column: u16) -> Result<()> {
         let wide = cell.raw_cell()?.wide()?;
         let style = cell.style()?;
-        let text = cell.fg_color()?.unwrap_or(self.theme.text);
+        let text = cell.fg_color()?.unwrap_or(self.inks.text);
         let own = cell.bg_color()?;
-        let selected = self
-            .selected
-            .as_ref()
-            .is_some_and(|columns| columns.contains(&column));
-        let (text, fill) = if selected {
-            (text, Some(self.theme.selection))
-        } else if style.inverse {
-            (own.unwrap_or(self.theme.background), Some(text))
+        let (text, fill) = if style.inverse {
+            (own.unwrap_or(self.inks.background), Some(text))
         } else {
             (text, own)
+        };
+        let behind = fill.unwrap_or(self.inks.background);
+        let (text, fill) = match self.over(column) {
+            Some(pair) => (
+                pair.text.on(text, behind),
+                Some(pair.background.on(text, behind)),
+            ),
+            None => (text, fill),
         };
 
         if let Some(color) = fill {
@@ -436,7 +525,11 @@ impl<'a> Painter<'a> {
             return Ok(());
         }
         let cursor = self.under == Some(column);
-        let color = if cursor { self.theme.background } else { text };
+        let color = if cursor {
+            self.inks.theme.under_cursor.on(text, behind)
+        } else {
+            text
+        };
         self.text(cell, column, look(&style, color), style.invisible)?;
         if cursor {
             self.open = false;
@@ -461,7 +554,7 @@ impl<'a> Painter<'a> {
             let color = match style.underline_color {
                 StyleColor::None => text,
                 StyleColor::Rgb(color) => color,
-                StyleColor::Palette(index) => self.palette.get(index),
+                StyleColor::Palette(index) => self.inks.palette.get(index),
             };
             self.rule(Rule::Under(style.underline), column, color);
         }

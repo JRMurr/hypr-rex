@@ -15,13 +15,20 @@ pkgs.testers.runNixOSTest {
     imports = [ base.machine ];
     services.rextile = {
       enable = true;
-      term.enable = true;
+      term = {
+        enable = true;
+        theme = "Nord";
+      };
       settings = {
         server = base.rexSocket;
         spawn_timeout_secs = 300;
       };
     };
-    environment.systemPackages = [ pkgs.wtype ];
+    environment.systemPackages = [
+      pkgs.grim
+      pkgs.wl-clipboard
+      pkgs.wtype
+    ];
   };
 
   testScript = ''
@@ -108,12 +115,94 @@ pkgs.testers.runNixOSTest {
         wait_for(lambda: "typed-42" in rex(f"capture -b {block}"), "the typing")
         machine.screenshot("term")
 
+    def shown():
+        return rex(f"capture -b {block}")
+
+    def press(keys):
+        machine.succeed(f"as-user wtype {keys}")
+        time.sleep(SLOW)
+
+    def area():
+        """The corner and size of the focused window."""
+        clients = json.loads(machine.succeed("as-user hyprctl clients -j"))
+        [client] = [c for c in clients if c["class"] == block_class(block)]
+        return *client["at"], *client["size"]
+
+    def pixels(x, y, width, height):
+        """The colors in part of the screen."""
+        image = f"as-user grim -t ppm -g '{x},{y} {width}x{height}' - | tail -c {3 * width * height}"
+        dump = machine.succeed(f"{image} | od -An -v -tx1 -w3").replace(" ", "")
+        return set(dump.split())
+
+    NORD = "2e3440"
+    # Ghostty's for the match a search is at, and for the others.
+    CURRENT, FOUND = "f2a57e", "ffe082"
+
+    with subtest("a theme colors the window, and programs hear of it"):
+        left, top, _, _ = area()
+        assert pixels(left + 1, top + 1, 1, 1) == {NORD}, pixels(left + 1, top + 1, 1, 1)
+        ask = r"clear; printf '\e]11;?\e\\'; IFS= read -rsd '\' -t 5 told; echo ''${told#*]}"
+        machine.succeed(f"cat > /tmp/ask <<'EOF'\n{ask}\nEOF")
+        rex(f"send -b {block} --submit '. /tmp/ask'")
+        wait_for(lambda: "11;rgb:2e2e/3434/4040" in shown(), "the background")
+
+    with subtest("keys size the font"):
+        def columns():
+            method = "size"
+            of = {"session_id": session_id("play"), "block_id": block, "method": method}
+            return rex_call("block.method", of | {"args": {}})["columns"]
+
+        usual = columns()
+        press("-M ctrl -k equal -k equal -k equal -m ctrl")
+        wait_for(lambda: columns() < usual, f"fewer columns than {usual}")
+        press("-M ctrl -k 0 -m ctrl")
+        wait_for(lambda: columns() == usual, f"{usual} columns again")
+
+    with subtest("a paste of several lines waits for Enter"):
+        paste = "-M ctrl -M shift -k v -m shift -m ctrl"
+        rex(f"send -b {block} --submit 'clear; cat'")
+        machine.succeed("as-user sh -c \"printf 'uno\\ndos\\n' | wl-copy\"")
+        press(paste)
+        machine.screenshot("paste")
+        press("-k Escape")
+        assert "uno" not in shown(), shown()
+        press(paste)
+        press("-k Return")
+        wait_for(lambda: "dos" in shown(), "the paste")
+        rex(f"send -b {block} $'\\003'")
+
+    with subtest("files copied elsewhere are pasted as paths"):
+        copied = "file:///etc/os-release"
+        machine.succeed(f"as-user sh -c \"echo {copied} | wl-copy --type text/uri-list\"")
+        rex(f"send -b {block} --submit clear")
+        press(paste)
+        wait_for(lambda: "'/etc/os-release'" in shown(), "the path")
+        press("-M ctrl -k c -m ctrl")
+
+    with subtest("a search goes to what scrolled away"):
+        rex(f"send -b {block} --submit 'clear; echo needle needle; seq 200; echo needle'")
+        wait_for(lambda: "200" in shown(), "the numbers")
+        def colors():
+            return pixels(*area())
+
+        press("-M ctrl -M shift -k f -m shift -m ctrl")
+        press("needle")
+        wait_for(lambda: CURRENT in colors(), "the newest match")
+        assert FOUND not in colors(), "the older ones are out of view"
+        press("-k Return")
+        wait_for(lambda: {CURRENT, FOUND} <= colors(), "the two older ones")
+        machine.screenshot("search")
+
+        press("-k Escape")
+        assert not {CURRENT, FOUND} & colors(), "marks stay"
+        press("'echo typed-$((40 + 3))' -k Return")
+        wait_for(lambda: "typed-43" in shown(), "the typing")
+
     with subtest("a link opens with Ctrl and a click"):
         LINK = "https://rex.example/docs"
         rex(f"send -b {block} --submit 'clear; echo {LINK}'")
         wait_for(lambda: rex(f"capture -b {block}").startswith(LINK), "the link")
-        clients = json.loads(machine.succeed("as-user hyprctl clients -j"))
-        [(left, top)] = [c["at"] for c in clients if c["class"] == block_class(block)]
+        left, top, _, _ = area()
 
         move(left + 40, top + 10)
         time.sleep(SLOW)

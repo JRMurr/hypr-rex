@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result};
 use pty_process::{Command, OwnedReadPty, OwnedWritePty, Size};
-use rextile_vt::{input::marked, screen::blank};
+use rextile_vt::{input::marked, screen::blank, theme::Theme};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     process::Child,
@@ -17,7 +17,7 @@ const READ: usize = 8 << 10;
 /// Run `program` until it ends or the window's ends are dropped. Needs a Tokio runtime.
 ///
 /// It gets no answers to what it asks the terminal, and all pastes marked.
-pub fn run(program: &[String], size: Cells) -> Result<Ends> {
+pub fn run(program: &[String], size: Cells, theme: Theme) -> Result<Ends> {
     let (name, args) = program.split_first().context("no program to run")?;
     let (pty, pts) = pty_process::open()?;
     pty.resize(Size::new(size.1, size.0))?;
@@ -55,6 +55,8 @@ pub fn run(program: &[String], size: Cells) -> Result<Ends> {
         updates: received,
         input,
         size: sized,
+        // The program can't ask for it.
+        theme: watch::channel(theme).0,
     })
 }
 
@@ -131,8 +133,12 @@ mod tests {
     const SIZE: Cells = (90, 7);
     const PATIENCE: Duration = Duration::from_secs(10);
 
+    fn theme() -> Theme {
+        Theme::new([]).0
+    }
+
     fn sh(script: &str) -> Ends {
-        run(&["sh".into(), "-c".into(), script.into()], SIZE).unwrap()
+        run(&["sh".into(), "-c".into(), script.into()], SIZE, theme()).unwrap()
     }
 
     /// What is written until `until` is, or the program ends.
@@ -201,6 +207,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_program_that_isnt_there_opens_no_window() {
-        assert!(run(&["no-such-program".into()], SIZE).is_err());
+        assert!(run(&["no-such-program".into()], SIZE, theme()).is_err());
     }
 }

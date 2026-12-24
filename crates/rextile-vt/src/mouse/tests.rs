@@ -2,7 +2,10 @@ use ghostty_vt::terminal::{Options, ScrollViewport};
 use hegel::generators::{floats, integers, sampled_from, vecs};
 
 use super::*;
-use crate::grid::{Focus, Grid, RgbColor, Theme};
+use crate::{
+    grid::{Focus, Grid},
+    theme::{RgbColor, Theme, settings},
+};
 
 const COLUMNS: u16 = 20;
 const ROWS: u16 = 4;
@@ -14,11 +17,6 @@ const SIZE: Size = Size {
 };
 const NONE: Mods = Mods::empty();
 const SELECTION: RgbColor = RgbColor { r: 1, g: 2, b: 3 };
-const THEME: Theme = Theme {
-    text: RgbColor { r: 9, g: 9, b: 9 },
-    background: RgbColor { r: 0, g: 0, b: 0 },
-    selection: SELECTION,
-};
 /// Longer than between the clicks of a double click.
 const LATER: Duration = Duration::from_secs(5);
 
@@ -35,7 +33,8 @@ impl Desk {
             rows: ROWS,
             ..Options::default()
         };
-        let mut grid = Grid::new(Terminal::new(options).unwrap(), THEME).unwrap();
+        let (theme, _) = Theme::new(&settings("selection-background = 010203"));
+        let mut grid = Grid::new(Terminal::new(options).unwrap(), theme).unwrap();
         grid.resize(SIZE).unwrap();
         grid.write(output.as_bytes());
         Self {

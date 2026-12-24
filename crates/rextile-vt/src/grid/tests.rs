@@ -2,13 +2,11 @@ use ghostty_vt::terminal::Options;
 use hegel::generators::{integers, sampled_from, vecs};
 
 use super::*;
+use crate::theme::settings;
 
 const SHELL: &[u8] = include_bytes!("../../../../fixtures/stream/shell.bin");
-const THEME: Theme = Theme {
-    text: rgb(0xcd, 0xd6, 0xf4),
-    background: rgb(0x1e, 0x1e, 0x2e),
-    selection: rgb(0x58, 0x5b, 0x70),
-};
+const TEXT: RgbColor = rgb(0xcd, 0xd6, 0xf4);
+const BACKGROUND: RgbColor = rgb(0x1e, 0x1e, 0x2e);
 const RED: RgbColor = rgb(0xff, 0, 0);
 const COLUMNS: u16 = 20;
 const ROWS: u16 = 4;
@@ -17,13 +15,21 @@ const fn rgb(r: u8, g: u8, b: u8) -> RgbColor {
     RgbColor { r, g, b }
 }
 
+fn theme() -> Theme {
+    colored("foreground = cdd6f4\nbackground = 1e1e2e")
+}
+
+fn colored(file: &str) -> Theme {
+    Theme::new(&settings(file)).0
+}
+
 fn grid(output: &str) -> Grid {
     let size = Options {
         cols: COLUMNS,
         rows: ROWS,
         ..Options::default()
     };
-    let mut grid = Grid::new(Terminal::new(size).unwrap(), THEME).unwrap();
+    let mut grid = Grid::new(Terminal::new(size).unwrap(), theme()).unwrap();
     grid.write(output.as_bytes());
     grid
 }
@@ -51,7 +57,7 @@ fn a_ligature_s_cells_stay_in_one_word() {
 fn a_change_of_look_splits_a_word() {
     let row = row("-\x1b[38;2;255;0;0m>\r\n");
     assert_eq!(texts(&row), [(0, "-"), (1, ">")]);
-    assert_eq!(row.words[0].look.color, THEME.text);
+    assert_eq!(row.words[0].look.color, TEXT);
     assert_eq!(row.words[1].look.color, RED);
 }
 
@@ -72,7 +78,7 @@ fn fills_and_rules_dont_split_a_word() {
         [Ruled {
             rule: Rule::Under(Underline::Single),
             columns: 1..2,
-            color: THEME.text,
+            color: TEXT,
         }]
     );
 }
@@ -82,7 +88,7 @@ fn a_block_cursor_splits_a_word_and_takes_the_background_s_color() {
     let mut grid = grid("=>\x1b[D");
     let frame = grid.frame(Focus::Here).unwrap();
     assert_eq!(texts(&frame.rows[0]), [(0, "="), (1, ">")]);
-    assert_eq!(frame.rows[0].words[1].look.color, THEME.background);
+    assert_eq!(frame.rows[0].words[1].look.color, BACKGROUND);
     let cursor = frame.cursor.as_ref().unwrap();
     assert_eq!((cursor.row, cursor.columns.clone()), (0, 1..2));
     assert_eq!(cursor.shape, Shape::Block);
@@ -119,21 +125,21 @@ fn wide_characters_take_two_columns() {
 #[test]
 fn inverse_swaps_colors() {
     let row = row("\x1b[7mx\r\n");
-    assert_eq!(row.words[0].look.color, THEME.background);
+    assert_eq!(row.words[0].look.color, BACKGROUND);
     assert_eq!(
         row.fills,
         [Fill {
             columns: 0..1,
-            color: THEME.text
+            color: TEXT
         }]
     );
 }
 
 #[test]
 fn opens_from_what_rex_sends_and_waits_for_all_of_it() {
-    let (_, len) = Grid::open(SHELL, THEME).unwrap().expect("a snapshot");
-    assert!(Grid::open(&SHELL[..len - 1], THEME).unwrap().is_none());
-    let (mut grid, _) = Grid::open(&SHELL[..len], THEME).unwrap().unwrap();
+    let (_, len) = Grid::open(SHELL, theme()).unwrap().expect("a snapshot");
+    assert!(Grid::open(&SHELL[..len - 1], theme()).unwrap().is_none());
+    let (mut grid, _) = Grid::open(&SHELL[..len], theme()).unwrap().unwrap();
     let frame = grid.frame(Focus::Here).unwrap();
     assert!(frame.rows.iter().any(|row| !row.words.is_empty()));
 }
@@ -249,4 +255,43 @@ fn inked(terminal: &Terminal, y: u16) -> Vec<u16> {
             cell.has_text().unwrap() && cell.codepoint().unwrap() != u32::from(' ')
         })
         .collect()
+}
+
+#[test]
+fn a_theme_colors_the_palette_unless_the_program_did() {
+    let mut grid = grid("\x1b]4;2;#010203\x07\x1b[31mr\x1b[32mg\r\n");
+    grid.recolor(colored("palette = 1=#aa0000\npalette = 2=#00aa00"))
+        .unwrap();
+    let row = &grid.frame(Focus::Here).unwrap().rows[0];
+    let colors: Vec<_> = row.words.iter().map(|word| word.look.color).collect();
+    assert_eq!(colors, [rgb(0xaa, 0, 0), rgb(1, 2, 3)]);
+}
+
+#[test]
+fn a_theme_colors_the_cursor_and_the_text_under_it() {
+    let mut grid = grid("a\x1b[D");
+    grid.recolor(colored("cursor-color = ff0000\ncursor-text = 00ff00"))
+        .unwrap();
+    let frame = grid.frame(Focus::Here).unwrap();
+    assert_eq!(frame.cursor.as_ref().unwrap().color, RED);
+    assert_eq!(frame.rows[0].words[0].look.color, rgb(0, 0xff, 0));
+}
+
+#[test]
+fn new_colors_show_on_rows_that_didnt_change() {
+    let mut grid = grid("kept\r\n");
+    grid.frame(Focus::Here).unwrap();
+    grid.recolor(colored("foreground = ff0000")).unwrap();
+    let row = &grid.frame(Focus::Here).unwrap().rows[0];
+    assert_eq!(row.words[0].look.color, RED);
+}
+
+#[test]
+fn several_lines_are_safe_to_paste_only_if_the_program_marks_pastes() {
+    let safe = |output: &str, text: &str| grid(output).is_safe(text).unwrap();
+    assert!(safe("", "one line"));
+    assert!(!safe("", "rm -rf a\n"));
+    assert!(!safe("", "rm -rf a\r"));
+    assert!(safe("\x1b[?2004h", "one\ntwo\n"));
+    assert!(!safe("\x1b[?2004h", "one\x1b[201~\ntwo"));
 }

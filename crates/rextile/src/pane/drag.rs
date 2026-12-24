@@ -117,7 +117,7 @@ impl Drags {
                 };
                 let files = self.files(place, control, block);
                 self.spawn(async move {
-                    let said = files.put(at, &dropped(&list)).await?;
+                    let said = files.put(Some(at), &dropped(&list)).await?;
                     Ok(said.map(Outcome::Say))
                 });
                 return drag::finish(Verdict::Copy);

@@ -20,7 +20,10 @@ use rextile_pane::{
     ipc::{self, Open, Request},
     session::{Change, arrival, change, labels},
 };
-use rextile_vt::drag::Cell;
+use rextile_vt::{
+    drag::Cell,
+    theme::{RgbColor, Theme},
+};
 use rextile_wm::{model::Labels, wm};
 use serde_json::{Value, json};
 use tokio::{
@@ -85,14 +88,14 @@ pub enum Input {
         at: Cell,
         offer: oneshot::Sender<Offer>,
     },
-    /// Files of this machine that were dropped at a cell.
+    /// Files of this machine that were dropped at a cell, or pasted.
     Drop {
-        at: Cell,
+        at: Option<Cell>,
         files: Vec<PathBuf>,
     },
     /// A link the user clicked.
     Open(String),
-    /// Own the block, at the window's size.
+    /// Own the block, at the window's size and in its colors.
     Claim,
 }
 
@@ -104,13 +107,23 @@ pub struct Ends {
     pub updates: mpsc::Receiver<Update>,
     pub input: mpsc::UnboundedSender<Input>,
     pub size: watch::Sender<Cells>,
+    pub theme: watch::Sender<Theme>,
+}
+
+/// How the window shows the block.
+#[derive(Clone)]
+struct Looks {
+    size: watch::Receiver<Cells>,
+    theme: watch::Receiver<Theme>,
 }
 
 /// Follow `block` until it closes or the window's ends are dropped. Needs a Tokio runtime.
-pub fn follow(server: Server, block: Block, size: Cells) -> Ends {
+pub fn follow(server: Server, block: Block, size: Cells, theme: Theme) -> Ends {
     let (updates, received) = mpsc::channel(HELD);
     let (input, asked) = mpsc::unbounded_channel();
     let (sized, size) = watch::channel(size);
+    let (themed, theme) = watch::channel(theme);
+    let looks = Looks { size, theme };
     let (control, to) = watch::channel(None);
     let (moved, asked_of) = watch::channel(block.clone());
     let (taking, part) = watch::channel(None);
@@ -119,17 +132,17 @@ pub fn follow(server: Server, block: Block, size: Cells) -> Ends {
         block: asked_of,
         part,
         control: to,
-        size: size.clone(),
+        looks: looks.clone(),
         updates: updates.downgrade(),
     };
     tokio::spawn(asker.answer(asked));
-    tokio::spawn(tell_resizes(size.clone()));
+    tokio::spawn(tell_resizes(looks.size.clone()));
     let link = Link {
         server,
         block,
         moved,
         part: taking,
-        size,
+        looks,
         control,
         updates,
         stream: None,
@@ -142,6 +155,7 @@ pub fn follow(server: Server, block: Block, size: Cells) -> Ends {
         updates: received,
         input,
         size: sized,
+        theme: themed,
     }
 }
 
@@ -152,7 +166,7 @@ struct Asker {
     block: watch::Receiver<Block>,
     part: watch::Receiver<Option<Part>>,
     control: watch::Receiver<Option<Control>>,
-    size: watch::Receiver<Cells>,
+    looks: Looks,
     /// Weak: the updates end with the link.
     updates: mpsc::WeakSender<Update>,
 }
@@ -171,7 +185,7 @@ impl Asker {
                 }
                 (Input::Claim, Some(control)) => {
                     let block = self.block.borrow().clone();
-                    let _ = claim(&control, &block, &self.size).await;
+                    let _ = claim(&control, &block, &self.looks).await;
                 }
                 (Input::Typed(_) | Input::Claim | Input::Grab { .. }, None) => {}
                 (Input::Open(url), _) => {
@@ -281,7 +295,7 @@ impl Asker {
 
     /// Give the block files dropped at `at`: a browser copies them, any other program gets their
     /// paths.
-    async fn put(&self, control: Control, at: Cell, files: &[PathBuf]) -> Result<Update> {
+    async fn put(&self, control: Control, at: Option<Cell>, files: &[PathBuf]) -> Result<Update> {
         let part = *self.part.borrow();
         let part = part.context("Rex doesn't tell where the pane is")?;
         if part.role == Drags::Browser {
@@ -370,15 +384,35 @@ async fn tell_resizes(mut size: watch::Receiver<Cells>) {
     }
 }
 
-/// Own the block, taking it from any other client, and size it to the window.
-async fn claim(control: &Control, block: &Block, size: &watch::Receiver<Cells>) -> Result<()> {
+/// Own the block, taking it from any other client, and have it look as the window does.
+async fn claim(control: &Control, block: &Block, looks: &Looks) -> Result<()> {
     let owned = json!({"session_id": block.session, "block_ids": [block.id]});
     control.call::<Value>("session.own_block", owned).await?;
 
-    let (columns, rows) = *size.borrow();
+    let (columns, rows) = *looks.size.borrow();
     let size = json!({"columns": columns, "rows": rows});
     control.terminal::<Value>(block, "resize", size).await?;
+    // Rex answers programs that ask for the colors.
+    let colors = colors(&looks.theme.borrow());
+    control
+        .terminal::<Value>(block, "set_theme", colors)
+        .await?;
     Ok(())
+}
+
+/// Colors as Rex takes them.
+fn colors(theme: &Theme) -> Value {
+    let hex = |RgbColor { r, g, b }: RgbColor| format!("#{r:02x}{g:02x}{b:02x}");
+    let palette = theme.palette.iter();
+    let palette: Vec<String> = palette
+        .map(|(index, &color)| format!("{index}={}", hex(color)))
+        .collect();
+    json!({
+        "foreground": hex(theme.text),
+        "background": hex(theme.background),
+        "cursor": hex(theme.cursor.unwrap_or(theme.text)),
+        "palette": palette,
+    })
 }
 
 /// The window or the block is gone.
@@ -390,7 +424,7 @@ struct Link {
     /// The block, for the asker: its session changes when its tab moves to another.
     moved: watch::Sender<Block>,
     part: watch::Sender<Option<Part>>,
-    size: watch::Receiver<Cells>,
+    looks: Looks,
     /// The connection to Rex; `None` while it is away.
     control: watch::Sender<Option<Control>>,
     updates: mpsc::Sender<Update>,
@@ -517,7 +551,7 @@ impl Link {
     async fn attach(&self, control: &Control) -> Result<()> {
         let session = json!({"session_id": self.block.session});
         control.call::<Value>("session.attach", session).await?;
-        claim(control, &self.block, &self.size).await
+        claim(control, &self.block, &self.looks).await
     }
 
     /// Tell what Rex knows of the block.
@@ -593,6 +627,7 @@ mod tests {
     };
 
     use rex_fake::{Answer, PATIENCE, Play, fake_rex_streaming, scratch};
+    use rextile_vt::theme::settings;
     use tokio::time::timeout;
 
     use super::*;
@@ -643,7 +678,14 @@ mod tests {
             session: "session:a".into(),
             id: "block:1".into(),
         };
-        (follow(Server::parse(&endpoint), block, SIZE), calls)
+        (
+            follow(Server::parse(&endpoint), block, SIZE, theme("")),
+            calls,
+        )
+    }
+
+    fn theme(file: &str) -> Theme {
+        Theme::new(&settings(file)).0
     }
 
     async fn next(ends: &mut Ends) -> Update {
@@ -683,6 +725,32 @@ mod tests {
         ends.size.send_replace((100, 30));
         ends.input.send(Input::Claim).unwrap();
         called(&calls, ("resize", json!({"columns": 100, "rows": 30}))).await;
+    }
+
+    /// For Rex to tell programs that ask.
+    #[tokio::test]
+    async fn the_block_takes_the_window_s_colors() {
+        let (mut ends, calls) = linked("term-colors", |_| Play::Hold(Vec::new()));
+        while next(&mut ends).await != Update::Live(true) {}
+        let plain = json!({
+            "foreground": "#ffffff",
+            "background": "#282c34",
+            "cursor": "#ffffff",
+            "palette": [],
+        });
+        called(&calls, ("set_theme", plain)).await;
+
+        let file =
+            "foreground = 010203\nbackground = fafafa\ncursor-color = 0a0b0c\npalette = 9=#0d0e0f";
+        ends.theme.send_replace(theme(file));
+        ends.input.send(Input::Claim).unwrap();
+        let light = json!({
+            "foreground": "#010203",
+            "background": "#fafafa",
+            "cursor": "#0a0b0c",
+            "palette": ["9=#0d0e0f"],
+        });
+        called(&calls, ("set_theme", light)).await;
     }
 
     #[tokio::test]
@@ -835,7 +903,12 @@ mod tests {
     async fn drop_on(ends: &mut Ends, files: Vec<PathBuf>) {
         while next(ends).await != Update::Live(true) {}
         let at = Cell { x: 0, y: 0 };
-        ends.input.send(Input::Drop { at, files }).unwrap();
+        ends.input
+            .send(Input::Drop {
+                at: Some(at),
+                files,
+            })
+            .unwrap();
     }
 
     #[tokio::test]
@@ -936,7 +1009,7 @@ mod tests {
             .await
             .expect("the program to start");
 
-        let mut ends = follow(server, block, SIZE);
+        let mut ends = follow(server, block, SIZE, theme(""));
         let image: Vec<u8> = (0..200_000u32).map(|at| at as u8).collect();
         let told = paste(&mut ends, &image).await;
         assert_eq!(told, [Upload::Begun, Upload::Done].map(Update::Sent));
