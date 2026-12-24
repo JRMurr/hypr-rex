@@ -266,11 +266,13 @@ services.rextile.term = {
 };
 ```
 
-Its keys are Ghostty's: Ctrl+Shift+C and Ctrl+Shift+V copy and paste, Shift+PageUp and Shift+PageDown
-scroll, and Shift with the mouse selects in a program that takes the mouse. Selected text pastes with
-the middle button. Pasting an image puts it on the pane's machine and types its path, which is how
-Claude Code there takes one. Files dropped on a pane go the same way, and those dropped on Rex's file
-browser are copied to its folder.
+Its keys are Ghostty's: Ctrl+Shift+C and Ctrl+Shift+V copy and paste, Shift+PageUp and
+Shift+PageDown scroll, and Shift with the mouse selects in a program that takes the mouse. Selected
+text pastes with the middle button. Ctrl with a click opens a link, with Shift too in a program that
+takes the mouse; it goes the way of `rex open`, so another machine's `localhost` pages work. Pasting
+an image puts it on the pane's machine and types its path, which is how Claude Code there takes one.
+Files dropped on a pane go the same way, and those dropped on Rex's file browser are copied to its
+folder.
 
 One process draws all its windows, which saves memory. If it crashes, they all close and open again;
 the panes run on in Rex meanwhile. After an update, new windows get a new process.

@@ -16,7 +16,10 @@ use ghostty_vt::{
     terminal::{Mode, Point, PointCoordinate, ScrollViewport},
 };
 
-use crate::grid::Size;
+use crate::{
+    grid::Size,
+    hyperlink::{self, Link},
+};
 
 /// The longest time between the clicks of a double click.
 const DOUBLE_CLICK: Duration = Duration::from_millis(500);
@@ -282,6 +285,24 @@ impl Mouse {
             _ => Told::Nothing,
         })
     }
+}
+
+/// See [`crate::grid::Grid::link`].
+pub(crate) fn link(terminal: &Terminal, size: Size, spot: Spot) -> Result<Option<Link>> {
+    // With Alt too it selects a block.
+    if !spot.mods.contains(Mods::CTRL) || block(spot) || asks(terminal, spot)? {
+        return Ok(None);
+    }
+    let (width, height) = (
+        size.cell.0 * u32::from(size.columns),
+        size.cell.1 * u32::from(size.rows),
+    );
+    let (x, y) = spot.at;
+    let inside = (0. ..f64::from(width)).contains(&x) && (0. ..f64::from(height)).contains(&y);
+    if !inside {
+        return Ok(None);
+    }
+    hyperlink::at(terminal, size, cell(size, spot))
 }
 
 /// Whether the program gets the mouse. Shift keeps it from it.

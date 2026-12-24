@@ -17,7 +17,8 @@ pub use ghostty_vt::{
 };
 
 use crate::{
-    mouse::{Motion, Mouse, Spot, Told},
+    hyperlink::Link,
+    mouse::{self, Motion, Mouse, Spot, Told},
     picture::{self, Album, Picture, Pixels},
     screen::decode,
 };
@@ -223,6 +224,12 @@ impl Grid {
     pub fn mouse(&mut self, motion: Motion, spot: Spot, time: Duration) -> Result<Told> {
         self.mouse
             .moved(&self.terminal, self.size, motion, spot, time)
+    }
+
+    /// The link at `spot` that a click there opens: one with Ctrl held, and Shift too where the
+    /// program takes the mouse.
+    pub fn link(&self, spot: Spot) -> Result<Option<Link>> {
+        mouse::link(&self.terminal, self.size, spot)
     }
 
     /// Turn the wheel by `lines`, up if positive.

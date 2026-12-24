@@ -22,6 +22,7 @@ use rextile_vt::{
         ClipboardLocation, Copy, Cursor, Focus, Frame, Grid, RgbColor, Row, Rule, Ruled,
         ScrollViewport, Shape, Size, Strength, Theme, Underline, Word,
     },
+    hyperlink::Link,
     keys::{Action, Keyboard, Mods, Stroke},
     mouse::{Button, Motion, Spot, Told},
     picture::{Layer, Picture},
@@ -101,6 +102,8 @@ pub struct View {
     pressed: Cell,
     /// The drag that began here.
     grab: Option<Grab>,
+    /// The link under the pointer when the left button went down.
+    clicked: Option<Link>,
 }
 
 /// What gpui drags: files of this view's block.
@@ -178,6 +181,7 @@ impl View {
             part: None,
             pressed: Cell { x: 0, y: 0 },
             grab: None,
+            clicked: None,
         })
     }
 
@@ -413,6 +417,10 @@ impl View {
         cx: &mut Context<Self>,
     ) {
         self.spot = self.spot(at, held, window);
+        if held.control {
+            // For the link there.
+            cx.notify();
+        }
         match motion {
             Motion::Press(button) => {
                 self.dismiss(cx);
@@ -429,6 +437,10 @@ impl View {
                 }
             }
         }
+        if self.click(motion) {
+            cx.notify();
+            return;
+        }
 
         let Some(grid) = &mut self.grid else {
             return;
@@ -441,6 +453,38 @@ impl View {
             self.scrolling = true;
             self.drag_on(cx);
         }
+    }
+
+    /// The link that a click where the mouse is opens.
+    fn link(&self) -> Option<Link> {
+        self.grid.as_ref()?.link(self.spot).ok()?
+    }
+
+    /// Whether the mouse is on a link, whose clicks nothing else hears of.
+    fn click(&mut self, motion: Motion) -> bool {
+        match motion {
+            Motion::Press(Button::Left) => {
+                self.clicked = self.link();
+                self.clicked.is_some()
+            }
+            Motion::Release(Button::Left) => {
+                let Some(clicked) = self.clicked.take() else {
+                    return false;
+                };
+                if self.link().as_ref() == Some(&clicked) {
+                    self.ask(Input::Open(clicked.url));
+                }
+                true
+            }
+            Motion::Move => self.clicked.is_some(),
+            _ => false,
+        }
+    }
+
+    /// Links show while Ctrl is held.
+    fn held(&mut self, held: &Modifiers, cx: &mut Context<Self>) {
+        self.spot.mods = mods(held);
+        cx.notify();
     }
 
     /// Scroll for as long as a drag is past the top or bottom, though the mouse stays still.
@@ -541,6 +585,9 @@ impl View {
 
     /// Whether the program takes the mouse, for its pointer to look the part.
     fn pointer(&self) -> CursorStyle {
+        if self.link().is_some() {
+            return CursorStyle::PointingHand;
+        }
         let terminal = self.grid.as_ref().map(Grid::terminal);
         match terminal.map(|terminal| terminal.is_mouse_tracking()) {
             Some(Ok(true)) => CursorStyle::Arrow,
@@ -613,6 +660,7 @@ impl View {
     }
 
     fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window) -> Result<()> {
+        let link = self.link();
         let (Some(grid), Some((_, metrics))) = (&mut self.grid, &self.metrics) else {
             return Ok(());
         };
@@ -640,6 +688,14 @@ impl View {
             for word in &row.words {
                 brush.word(y, word)?;
             }
+        }
+        for (row, columns) in link.iter().flat_map(|link| &link.pieces) {
+            let ruled = Ruled {
+                rule: Rule::Under(Underline::Single),
+                columns: columns.clone(),
+                color: color(TEXT),
+            };
+            brush.rule((*row).into(), &ruled);
         }
         brush.pictures(&frame, Layer::AboveText, &self.gallery)
     }
@@ -670,6 +726,11 @@ impl Render for View {
             .on_key_up(cx.listener(|view, event: &gpui::KeyUpEvent, _, cx| {
                 view.key(Action::Release, &event.keystroke, cx);
             }))
+            .on_modifiers_changed(cx.listener(
+                |view, event: &gpui::ModifiersChangedEvent, _, cx| {
+                    view.held(&event.modifiers, cx);
+                },
+            ))
             .on_drop(cx.listener(|view, files: &ExternalPaths, window, _| {
                 view.dropped(files, window.mouse_position());
             }));

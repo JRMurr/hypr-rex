@@ -59,6 +59,27 @@ pkgs.testers.runNixOSTest {
         wait_for(lambda: len(running()) == 1, f"one process, not {running()}")
         return running()[0]
 
+    MONITOR_HEIGHT = 800
+    QEMU_AXIS_MAX = 0x7FFF
+
+    def device(*events):
+        assert machine.qmp_client
+        # Typed as if all arguments were strings.
+        machine.qmp_client.send("input-send-event", {"events": list(events)})  # ty: ignore[invalid-argument-type]
+
+    def move(x, y):
+        device(*(
+            {"type": "abs", "data": {"axis": axis, "value": at * QEMU_AXIS_MAX // size}}
+            for axis, at, size in [("x", x, MONITOR_WIDTH), ("y", y, MONITOR_HEIGHT)]
+        ))
+
+    def click():
+        for down in [True, False]:
+            device({"type": "btn", "data": {"button": "left", "down": down}})
+
+    def ctrl(down):
+        device({"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": "ctrl"}}})
+
     start_session()
     wait_for_daemon()
     work, play = new_tab("work"), new_tab("play")
@@ -87,11 +108,31 @@ pkgs.testers.runNixOSTest {
         wait_for(lambda: "typed-42" in rex(f"capture -b {block}"), "the typing")
         machine.screenshot("term")
 
+    with subtest("a link opens with Ctrl and a click"):
+        LINK = "https://rex.example/docs"
+        rex(f"send -b {block} --submit 'clear; echo {LINK}'")
+        wait_for(lambda: rex(f"capture -b {block}").startswith(LINK), "the link")
+        clients = json.loads(machine.succeed("as-user hyprctl clients -j"))
+        [(left, top)] = [c["at"] for c in clients if c["class"] == block_class(block)]
+
+        move(left + 40, top + 10)
+        time.sleep(SLOW)
+        click()
+        time.sleep(SLOW)
+        assert machine.execute("test -e /tmp/opened")[0] != 0, "a click alone opens it"
+
+        ctrl(down=True)
+        time.sleep(SLOW)
+        machine.screenshot("link")
+        click()
+        ctrl(down=False)
+        machine.wait_until_succeeds(f"grep -qx {LINK} /tmp/opened", timeout=10 * PATIENCE)
+
     with subtest("the panes outlive the process, and open again in another"):
         machine.succeed(f"kill -9 {first}")
         killed = int(first)
         expect([work, play])
-        assert "typed-42" in rex(f"capture -b {block}")
+        assert LINK in rex(f"capture -b {block}")
         assert process() != first
   '';
 }

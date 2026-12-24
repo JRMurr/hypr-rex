@@ -17,7 +17,7 @@ use rex_client::{
 use rextile_pane::{
     call::Call,
     drag::{Files, Offer, Part, Place, Role as Drags, part},
-    ipc::{self, Request},
+    ipc::{self, Open, Request},
     session::{Change, arrival, change, labels},
 };
 use rextile_vt::drag::Cell;
@@ -90,6 +90,8 @@ pub enum Input {
         at: Cell,
         files: Vec<PathBuf>,
     },
+    /// A link the user clicked.
+    Open(String),
     /// Own the block, at the window's size.
     Claim,
 }
@@ -172,6 +174,10 @@ impl Asker {
                     let _ = claim(&control, &block, &self.size).await;
                 }
                 (Input::Typed(_) | Input::Claim | Input::Grab { .. }, None) => {}
+                (Input::Open(url), _) => {
+                    let asker = self.clone();
+                    tokio::spawn(async move { asker.open(url).await });
+                }
 
                 (Input::Paste(text), Some(control)) => {
                     if let Err(err) = self.paste(&control, &text).await {
@@ -295,6 +301,20 @@ impl Asker {
                 .with_context(|| format!("Can't send {name}"))?;
         }
         Ok(Update::Sent(Upload::Done))
+    }
+
+    /// As a program in the block would with `rex open`: the daemon knows where links lead.
+    async fn open(&self, url: String) {
+        let block = self.block.borrow().id.clone();
+        let failed = format!("Can't open {url}");
+        let open = Request::Open(Open {
+            block,
+            url,
+            back: None,
+        });
+        if let Err(err) = ipc::send(&open).await.context(failed) {
+            self.tell(Update::Failed(format!("{err:#}"))).await;
+        }
     }
 
     async fn conclude(&self, done: Result<Update>) {

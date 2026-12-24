@@ -2,6 +2,7 @@
 
 pub mod drag;
 pub mod grid;
+pub mod hyperlink;
 pub mod input;
 pub mod keys;
 pub mod mouse;

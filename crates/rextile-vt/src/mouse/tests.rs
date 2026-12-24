@@ -299,3 +299,24 @@ fn no_motion_fails(tc: hegel::TestCase) {
         desk.selected();
     }
 }
+
+/// Where the program takes the mouse, Shift keeps it from it, for links too.
+#[test]
+fn a_link_takes_ctrl_and_shift_in_a_program_with_the_mouse() {
+    let at = (5., 5.);
+    let has = |desk: &Desk, mods| desk.grid.link(Spot { at, mods }).unwrap().is_some();
+
+    let plain = Desk::new("https://a.b");
+    assert!(!has(&plain, NONE));
+    assert!(has(&plain, Mods::CTRL));
+
+    let taken = Desk::new("\x1b[?1000h\x1b[?1006hhttps://a.b");
+    assert!(!has(&taken, Mods::CTRL));
+    assert!(has(&taken, Mods::CTRL | Mods::SHIFT));
+
+    let outside = Spot {
+        at: (-5., 5.),
+        mods: Mods::CTRL,
+    };
+    assert_eq!(plain.grid.link(outside).unwrap(), None);
+}
