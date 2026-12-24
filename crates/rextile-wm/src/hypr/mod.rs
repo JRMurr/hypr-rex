@@ -41,6 +41,7 @@ pub struct Hypr {
 struct Client {
     address: String,
     class: String,
+    pid: i32,
     /// The monitor it is on, or was last if hidden.
     monitor: i64,
     workspace: WorkspaceRef,
@@ -305,6 +306,7 @@ impl Wm for Hypr {
             address: client.address,
             class: client.class,
             hidden: special_name(&client.workspace.name),
+            pid: client.pid,
         });
         Ok(placed.collect())
     }

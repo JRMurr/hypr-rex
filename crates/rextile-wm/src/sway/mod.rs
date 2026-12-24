@@ -95,7 +95,7 @@ struct Node {
     #[serde(default)]
     deco_rect: Rect,
     /// Only a window's container has one.
-    pid: Option<i64>,
+    pid: Option<i32>,
     /// A Wayland window's class.
     app_id: Option<String>,
     /// An X11 window's.
@@ -546,11 +546,12 @@ impl Node {
             "workspace" => self.name.as_deref(),
             _ => workspace,
         };
-        if self.pid.is_some() {
+        if let Some(pid) = self.pid {
             windows.push(Placed {
                 address: self.id.to_string(),
                 class: self.class().unwrap_or_default().into(),
                 hidden: workspace.filter(|w| is_workspace(w)).map(str::to_string),
+                pid,
             });
         }
         for child in self.children() {

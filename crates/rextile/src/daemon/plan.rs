@@ -183,6 +183,7 @@ mod tests {
             address: address.into(),
             class: class.into(),
             hidden: hidden.map(str::to_string),
+            pid: 0,
         }
     }
 

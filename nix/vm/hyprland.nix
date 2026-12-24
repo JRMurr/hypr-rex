@@ -381,6 +381,19 @@ pkgs.testers.runNixOSTest {
           rextile("kill lone")
           wait_for(lambda: workspace_of(lone["blocks"][0]) is None, "the lone session to go")
 
+      # rextile-term holds every pane in one process, which is never killed.
+      if "${terminal}" == "ghostty":
+          with subtest("a frozen terminal goes with its session"):
+              rextile("new frozen")
+              [block] = tab("frozen")["blocks"]
+              wait_for(lambda: workspace_of(block) is not None, "the pane to freeze")
+              clients = json.loads(machine.succeed("as-user hyprctl clients -j"))
+              [pid] = [c["pid"] for c in clients if c["class"] == block_class(block)]
+              machine.succeed(f"kill -STOP {pid}")
+              rextile("kill frozen")
+              wait_for(lambda: workspace_of(block) is None, "the frozen window to go", 20)
+              machine.succeed("as-user journalctl --user -u rextile | grep -q 'ignored being closed'")
+
       with subtest("killing the session leaves no windows"):
           rex("kill work")
           wait_panes(0)

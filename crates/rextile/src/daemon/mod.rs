@@ -2,6 +2,7 @@
 //! them out, and serves the CLI.
 
 mod arrange;
+mod closing;
 mod customs;
 mod float;
 mod forwards;
@@ -32,11 +33,13 @@ use crate::model::{LOCAL, PROMPT_CLASS, Session, Tree, block_class, class_block,
 use crate::prompt::Question;
 use crate::status::{Report, Reports, Sight};
 use crate::wm::{self, Event, Placed, Wm};
+use closing::{Closing, Step};
 use float::{Floated, Left};
 use forwards::Forwards;
 use hosts::{Hosts, Listed};
 use last::Last;
 pub use launch::Launcher;
+use launch::kill_terminal;
 use plan::{Action, Known, Pane, World, adopted, plan};
 use prompts::{Prompts, Reply};
 use reader::{News, Read, Up};
@@ -67,6 +70,7 @@ struct Daemon {
     /// What programs report, by block.
     reports: BTreeMap<String, Reports>,
     windows: Vec<Placed>,
+    closing: Closing,
     floated: Floated,
     /// The block whose window the user drags now.
     held: Option<String>,
@@ -137,6 +141,7 @@ async fn run_in(
         sessions: Sessions::default(),
         reports: BTreeMap::new(),
         windows: Vec::new(),
+        closing: Closing::default(),
         floated: Floated::default(),
         opened: BTreeSet::new(),
         spawning: BTreeMap::new(),
@@ -177,7 +182,8 @@ async fn run_in(
             _ = daemon.forwards.changed() => {}
             _ = tick.tick() => {
                 daemon.decline_late();
-                if daemon.expire() {
+                let expired = daemon.expire();
+                if expired || daemon.closing.late(Instant::now()) {
                     logged(daemon.sync().await);
                 }
             }
@@ -539,6 +545,12 @@ impl Daemon {
             held: self.held.as_ref(),
         });
 
+        let closes = actions.iter().filter_map(|action| match action {
+            Action::Close { address } => Some(address),
+            _ => None,
+        });
+        self.closing.keep(&closes.collect());
+
         // Before the trees, which are of what is left tiled.
         self.float().await;
         // Trees first, so that each window lands in place as it opens.
@@ -635,10 +647,25 @@ impl Daemon {
     async fn act(&mut self, action: Action) -> Result<()> {
         match action {
             Action::Spawn(pane) => self.launch(pane).await?,
-            Action::Close { address } => self.wm.close(&address).await?,
+            Action::Close { address } => match self.closing.step(&address, Instant::now()) {
+                Step::Ask => self.wm.close(&address).await?,
+                Step::Kill => self.kill_frozen(&address)?,
+            },
             Action::Move { address, workspace } => self.wm.move_to(&address, &workspace).await?,
         }
         Ok(())
+    }
+
+    /// Kill the terminal of a window that ignores being closed, unless it has a window to keep.
+    fn kill_frozen(&self, address: &str) -> Result<()> {
+        let Some(window) = self.windows.iter().find(|w| w.address == address) else {
+            return Ok(());
+        };
+        let mut windows = self.windows.iter().filter(|w| w.pid == window.pid);
+        if windows.any(|w| !self.closing.holds(&w.address)) {
+            return Ok(());
+        }
+        kill_terminal(window.pid, &window.class)
     }
 
     /// Open a pane's window in its tab's workspace.

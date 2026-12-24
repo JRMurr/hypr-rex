@@ -13,6 +13,8 @@ use crate::wm::{Event, Events, Manner, Placed, Rearranged, Wm};
 
 /// Where a floating window ends up once it goes to another workspace.
 const ASTRAY: [f64; 4] = [0.9, 0.9, 1.0, 1.0];
+/// The process of a window that has none.
+const NOBODY: i32 = 0;
 
 /// Clones share one state: a test keeps one and gives the daemon another.
 #[derive(Clone, Default)]
@@ -21,6 +23,8 @@ pub struct FakeWm(Arc<Mutex<State>>);
 #[derive(Default)]
 struct State {
     windows: Vec<Placed>,
+    /// The addresses of windows that ignore being closed.
+    frozen: BTreeSet<String>,
     /// Windows opened so far, which numbers the next.
     opened: usize,
     /// The class of each window opened, oldest first.
@@ -182,6 +186,16 @@ impl FakeWm {
         }
     }
 
+    /// The window of `class`, which process `pid` opened, freezes.
+    pub fn freeze(&self, class: &str, pid: i32) {
+        let mut state = self.state();
+        let mut windows = state.windows.iter_mut();
+        let window = windows.find(|w| w.class == class).expect("it is open");
+        window.pid = pid;
+        let address = window.address.clone();
+        state.frozen.insert(address);
+    }
+
     /// The classes of the windows in a tab.
     pub fn classes(&self, tab: &str) -> BTreeSet<String> {
         let state = self.state();
@@ -222,6 +236,7 @@ impl Wm for FakeWm {
             address: address.clone(),
             class: class.into(),
             hidden: Some(tab.into()),
+            pid: NOBODY,
         });
         state.tell(Event::WindowOpened {
             address,
@@ -280,6 +295,7 @@ impl Wm for FakeWm {
             address: address.clone(),
             class: class.into(),
             hidden,
+            pid: NOBODY,
         });
         state.tell(Event::WindowOpened {
             address,
@@ -319,6 +335,9 @@ impl Wm for FakeWm {
 
     async fn close(&self, address: &str) -> Result<()> {
         let mut state = self.state();
+        if state.frozen.contains(address) {
+            return Ok(());
+        }
         let before = state.windows.len();
         state.windows.retain(|w| w.address != address);
         ensure!(state.windows.len() < before, "no window {address}");

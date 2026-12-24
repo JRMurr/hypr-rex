@@ -10,6 +10,7 @@ use rextile_pane::ipc::{MoveTab, NewSession, Rename, RunAction, open};
 use rextile_pane::ipc::{Request, send};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -415,6 +416,58 @@ async fn a_program_that_quit_runs_again_when_its_tab_is_shown() {
     rig.wm.show(&tab).await.unwrap();
     eventually("the program again", || rig.wm.classes(&tab) == both).await;
     assert_eq!(rig.wm.spawns(&page), 2);
+}
+
+/// A process with `args`, which a shell ignores, that runs until it is killed.
+fn idle(args: &[&str]) -> Child {
+    let mut command = Command::new("sh");
+    command.args(["-c", "read line", "sh"]).args(args);
+    command.stdin(Stdio::piped()).spawn().unwrap()
+}
+
+/// As Ghostty 1.4 does at times. A user's program that stays open may be asking the user.
+#[tokio::test]
+async fn a_terminal_that_ignores_being_closed_is_killed() {
+    const PAGE: &str = "block:00000000-0000-0000-0000-00000000dddd";
+    const KEPT: &str = "block:00000000-0000-0000-0000-00000000eeee";
+    let ended = Arc::new(AtomicBool::new(false));
+    let gone = ended.clone();
+    let rig = Rig::start("frozen", move |method, payload| match method {
+        "session.view" if gone.load(Ordering::SeqCst) => Answer::Ok(view(SESSION, TAB, &[KEPT])),
+        "session.view" => Answer::Ok(view(SESSION, TAB, &[BLOCK, PAGE, KEPT])),
+        "session.set_label" => {
+            gone.store(true, Ordering::SeqCst);
+            Answer::Ok(json!({}))
+        }
+        _ => one_session(method, payload),
+    })
+    .await;
+    rig.until(|listing| listing.contains(PAGE)).await;
+
+    let tab = workspace(SESSION, TAB);
+    let (shell, page) = (block_class(BLOCK), block_class(PAGE));
+    rig.wm.show(&tab).await.unwrap();
+    eventually("the windows", || rig.wm.classes(&tab).len() == 3).await;
+
+    let class = format!("--class={shell}");
+    let mut terminal = idle(&[&class, "--confirm-close-surface=false"]);
+    let mut program = idle(&["my-canvas"]);
+    rig.wm.freeze(&shell, terminal.id() as i32);
+    rig.wm.freeze(&page, program.id() as i32);
+    let rename = Rename {
+        target: SESSION.into(),
+        label: "ends the blocks".into(),
+    };
+    send(&Request::Rename(rename)).await.unwrap();
+
+    eventually("the terminal to end", || {
+        terminal.try_wait().unwrap().is_some()
+    })
+    .await;
+    tokio::time::sleep(2 * super::TICK).await;
+    let left = program.try_wait().unwrap();
+    program.kill().unwrap();
+    assert_eq!(left, None);
 }
 
 /// The arguments of each `client.reply`.

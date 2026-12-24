@@ -565,6 +565,22 @@ pkgs.testers.runNixOSTest {
         sway(f"output {side} unplug")
         wait_for(lambda: len(visible()) == 1, "the second output to go")
 
+    # rextile-term holds every pane in one process, which is never killed.
+    if "${terminal}" == "ghostty":
+        with subtest("a frozen terminal goes with its session"):
+            new("frozen")
+            rextile("show frozen")
+            [frozen] = [block_class(b) for b in blocks("frozen")]
+            wait_for(lambda: frozen in panes(), "the pane to freeze")
+            pid = json.loads(machine.succeed(
+                f"as-user swaymsg -r -t get_tree | jq '.. | objects | select(.app_id? == \"{frozen}\") | .pid'"
+            ))
+            machine.succeed(f"kill -STOP {pid}")
+            rextile("kill frozen")
+            wait_for(lambda: frozen not in panes(), "the frozen window to go", 20)
+            machine.succeed("as-user journalctl --user -u rextile | grep -q 'ignored being closed'")
+            rextile("show work")
+
     with subtest("killing the shown session gives the screen back"):
         assert on_screen() == work, visible()
         rextile("kill work")

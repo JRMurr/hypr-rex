@@ -4,12 +4,17 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use anyhow::{Context, Result};
+use rustix::process::{Pid, Signal, kill_process};
+
 use super::plan::Pane;
 use crate::model::Programs;
 use crate::model::{PROMPT_CLASS, block_class};
 
 /// The width of a question's window, in cells.
 const PROMPT_COLUMNS: u16 = 90;
+/// Closing the window only detaches, the program runs on in Rex.
+const NO_CONFIRM: &str = "--confirm-close-surface=false";
 
 #[derive(Clone)]
 pub struct Launcher {
@@ -34,9 +39,8 @@ impl Launcher {
         match (&pane.program, &self.term) {
             (Some(program), _) => run(program, pane, endpoints),
             (None, Some(term)) => format!("{term} --class={class} {}", reach(pane, endpoints)),
-            // No confirmation: closing the window only detaches, the program runs on in Rex.
             (None, None) => format!(
-                "{} --class={class} --confirm-close-surface=false -e {} pane {}",
+                "{} --class={class} {NO_CONFIRM} -e {} pane {}",
                 self.terminal,
                 self.rextile(),
                 reach(pane, endpoints)
@@ -53,7 +57,7 @@ impl Launcher {
                 "{term} --class={PROMPT_CLASS} --columns={PROMPT_COLUMNS} --rows={height} -- {ask}"
             ),
             None => format!(
-                "{} --class={PROMPT_CLASS} --title=Rex --confirm-close-surface=false \
+                "{} --class={PROMPT_CLASS} --title=Rex {NO_CONFIRM} \
                  --window-width={PROMPT_COLUMNS} --window-height={height} -e {ask}",
                 self.terminal,
             ),
@@ -63,6 +67,27 @@ impl Launcher {
     fn rextile(&self) -> String {
         quote(&self.exe.to_string_lossy())
     }
+}
+
+/// Kill process `pid` if it is a terminal opened for one pane, of `class`. Others may hold more:
+/// `rextile-term` has every pane, and a user's program may be asking whether to save.
+pub(super) fn kill_terminal(pid: i32, class: &str) -> Result<()> {
+    let Ok(line) = std::fs::read_to_string(format!("/proc/{pid}/cmdline")) else {
+        return Ok(());
+    };
+    if !is_terminal(&line.split('\0').collect::<Vec<_>>(), class) {
+        return Ok(());
+    }
+
+    eprintln!("rextile: {class}'s terminal ignored being closed; killing it");
+    let pid = Pid::from_raw(pid).context("no such process")?;
+    kill_process(pid, Signal::KILL).context("killing a terminal")
+}
+
+/// Whether `words` are of a command that opens a pane of `class` in the configured terminal.
+fn is_terminal(words: &[&str], class: &str) -> bool {
+    let class = format!("--class={class}");
+    words.contains(&class.as_str()) && words.contains(&NO_CONFIRM)
 }
 
 /// The arguments that name a pane and where its host is.
@@ -196,6 +221,20 @@ mod tests {
                 "it's 1",
             ]
         );
+    }
+
+    #[test]
+    fn only_a_pane_s_own_terminal_is_killed() {
+        let killed = |term, program, block| {
+            let command = launcher(term).command(&pane(program), &[]);
+            let words = words(&command);
+            let words: Vec<&str> = words.iter().map(String::as_str).collect();
+            is_terminal(&words, &block_class(block))
+        };
+        assert!(killed(None, None, "block:01a2-b"));
+        assert!(!killed(None, None, "block:other"));
+        assert!(!killed(Some("rextile-term"), None, "block:01a2-b"));
+        assert!(!killed(None, Some("my-canvas"), "block:01a2-b"));
     }
 
     #[test]

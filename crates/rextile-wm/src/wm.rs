@@ -27,6 +27,8 @@ pub struct Placed {
     pub class: String,
     /// The hidden workspace it sits in, by name; `None` on one the user sees as usual.
     pub hidden: Option<String>,
+    /// The process that opened it, which may have others.
+    pub pid: i32,
 }
 
 /// How a window sits in its tab.
