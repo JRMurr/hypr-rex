@@ -20,6 +20,8 @@ pub struct Config {
     pub server: Option<String>,
     /// The Ghostty command: panes open with options only Ghostty takes.
     pub terminal: String,
+    /// The `rextile-term` command, which opens panes and questions in place of `terminal`.
+    pub term: Option<String>,
     /// The `rex` command, which forwards ports and copies files from other machines.
     pub rex: String,
     /// The picker `rextile menu` runs through `sh -c`.
@@ -38,6 +40,7 @@ impl Default for Config {
         Self {
             server: None,
             terminal: DEFAULT_TERMINAL.into(),
+            term: None,
             rex: DEFAULT_REX.into(),
             menu: DEFAULT_MENU.into(),
             spawn_timeout_secs: DEFAULT_SPAWN_TIMEOUT_SECS,
@@ -87,6 +90,7 @@ mod tests {
             Config {
                 server: Some("unix:///run/rex/server.sock".into()),
                 terminal: "ghostty".into(),
+                term: None,
                 rex: DEFAULT_REX.into(),
                 menu: DEFAULT_MENU.into(),
                 spawn_timeout_secs: DEFAULT_SPAWN_TIMEOUT_SECS,

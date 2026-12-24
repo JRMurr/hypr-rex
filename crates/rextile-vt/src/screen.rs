@@ -9,7 +9,7 @@ use ghostty_vt::{
     Error, Terminal,
     fmt::{Format, Formatter, FormatterOptions},
     screen::{CellContentTag, Screen},
-    snapshot::Decoder,
+    snapshot::{self, Decoder},
     style::RgbColor,
     terminal::{Mode, ModeKind, Options, Point, PointCoordinate},
 };
@@ -281,6 +281,16 @@ fn write_mode(mode: Mode, value: bool, out: &mut Vec<u8>) {
     };
     let action = if value { 'h' } else { 'l' };
     out.extend_from_slice(format!("\x1b[{private}{}{action}", mode.value()).as_bytes());
+}
+
+/// The snapshot of a terminal that nothing has been written to.
+pub fn blank(columns: u16, rows: u16) -> Result<Vec<u8>> {
+    let size = Options {
+        cols: columns,
+        rows,
+        ..Options::default()
+    };
+    Ok(snapshot::encode(&Terminal::new(size)?)?.to_vec())
 }
 
 /// The snapshot at the start of `stream` and its length; `None` if `stream` ends before it does.

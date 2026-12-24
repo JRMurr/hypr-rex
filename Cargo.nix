@@ -25994,6 +25994,46 @@ let
         features = {
         };
       };
+      "pty-process" = rec {
+        crateName = "pty-process";
+        version = "0.5.4";
+        edition = "2024";
+        readme = "README.md";
+        sha256 = "02swa7m2h9azr8vzm6sfjf4hh65sdmyyzyjbw564ckqrnm4zy32z";
+        authors = [ "Jesse Luehrs <doy@tozt.net>" ];
+        dependencies = [
+          {
+            name = "rustix";
+            packageId = "rustix";
+            features = [
+              "pty"
+              "process"
+              "fs"
+              "termios"
+            ];
+          }
+          {
+            name = "tokio";
+            packageId = "tokio";
+            optional = true;
+            features = [
+              "fs"
+              "process"
+              "net"
+            ];
+          }
+        ];
+        features = {
+          "async" = [ "tokio" ];
+          "default" = [ ];
+          "tokio" = [ "dep:tokio" ];
+        };
+        resolvedDefaultFeatures = [
+          "async"
+          "default"
+          "tokio"
+        ];
+      };
       "pxfm" = rec {
         crateName = "pxfm";
         version = "0.2.3";
@@ -27740,6 +27780,16 @@ let
             usesDefaultFeatures = false;
             features = [ "wayland" ];
           }
+          {
+            name = "image";
+            packageId = "image";
+            usesDefaultFeatures = false;
+          }
+          {
+            name = "pty-process";
+            packageId = "pty-process";
+            features = [ "async" ];
+          }
           "rex-client"
           "rextile-pane"
           "rextile-vt"
@@ -27790,6 +27840,7 @@ let
             packageId = "ghostty-vt-sys";
             features = [ "pkg-config" ];
           }
+          "png"
         ];
         devDependencies = [
           "hegeltest"

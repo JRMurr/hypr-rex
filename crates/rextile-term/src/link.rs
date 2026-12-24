@@ -31,7 +31,7 @@ use tokio::{
 const FIRST_RETRY: Duration = Duration::from_millis(100);
 const LONGEST_RETRY: Duration = Duration::from_secs(5);
 /// Most updates held for the window. A program that writes faster than it draws waits.
-const HELD: usize = 64;
+pub const HELD: usize = 64;
 /// Rex's limit for a file it pastes.
 const LARGEST_UPLOAD: u64 = 100 << 20;
 /// How long a window's size must stay before the daemon is told of it: a border being dragged

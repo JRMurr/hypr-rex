@@ -53,6 +53,7 @@ impl Rig {
         let wm = FakeWm::default();
         let launcher = Launcher {
             terminal: "ghostty".into(),
+            term: None,
             rex: "rex".into(),
             exe: "rextile".into(),
             spawn_timeout: Duration::from_secs(60),

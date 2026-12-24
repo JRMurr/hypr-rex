@@ -232,6 +232,7 @@ it instead. The home-manager module writes this file from `settings` and `termin
 ```toml
 server = "unix:///run/user/<user id>/rex/server.sock"
 terminal = "ghostty"  # or a path to it; other terminals don't work
+term = "rextile-term"  # opens panes in place of `terminal`; see below
 # dmenu-style picker run through sh -c; the prompt is in $REXTILE_PROMPT.
 menu = 'rofi -dmenu -i -p "$REXTILE_PROMPT"'
 rex = "rex"  # forwards ports and copies files for `rex open`
@@ -245,18 +246,18 @@ hook = '~/.local/bin/rextile-hook'
 
 The daemon reads this file when it starts, and `rextile menu` uses the running daemon's `menu`.
 
-In [kitty](https://sw.kovidgoyal.net/kitty/), you can drag files in and out of Rex's file browser;
-Ghostty can't do that yet. Kitty garbles side-by-side splits in Neovim and tmux, so keep Ghostty for
-shells:
+Files can't be dragged in and out of Rex's file browser in Ghostty yet. They can in `rextile-term`,
+below, and in [kitty](https://sw.kovidgoyal.net/kitty/). Kitty garbles side-by-side splits in Neovim
+and tmux, so use it only for the browser:
 
 ```toml
 [programs]
 "com.superlogical.fs.browser" = 'kitty --class "$REXTILE_CLASS" rextile pane "$REX_SESSION" "$REX_BLOCK"'
 ```
 
-rextile has a terminal of its own, `rextile-term`, which will one day replace Ghostty. It draws
-ligatures, but shows no images and opens no links yet. To try it for shells, set this in the Nix
-modules, and remove it to go back:
+rextile has a terminal of its own, `rextile-term`, which will one day replace Ghostty. It shows every
+type of pane, ligatures and pictures included, and the questions Rex's actions ask. To try it, set
+this in the Nix modules, and remove it to go back:
 
 ```nix
 services.rextile.term = {
@@ -268,15 +269,14 @@ services.rextile.term = {
 Its keys are Ghostty's: Ctrl+Shift+C and Ctrl+Shift+V copy and paste, Shift+PageUp and Shift+PageDown
 scroll, and Shift with the mouse selects in a program that takes the mouse. Selected text pastes with
 the middle button. Pasting an image puts it on the pane's machine and types its path, which is how
-Claude Code there takes one.
+Claude Code there takes one. Files dropped on a pane go the same way, and those dropped on Rex's file
+browser are copied to its folder.
 
-One process draws all its windows, which saves memory. If it crashes, they all close, but the panes
-run on in Rex: hide and show the tab to open them again. After an update, new windows get a new
-process.
+One process draws all its windows, which saves memory. If it crashes, they all close and open again;
+the panes run on in Rex meanwhile. After an update, new windows get a new process.
 
 Elsewhere, build it with `cargo build --release -p rextile-term`, which needs the development packages
-of Wayland, xkbcommon, Fontconfig and FreeType, and name it for `com.superlogical.terminal.shell` in
-`[programs]`.
+of Wayland, xkbcommon, Fontconfig and FreeType, and set `term` to it.
 
 To drag files out of another machine's folders, you also need `rextile-mount`, the flake's `mount`
 package, on your `PATH`. It shows them in a folder here, and copies them once an app reads them. In

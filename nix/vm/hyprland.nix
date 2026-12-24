@@ -5,6 +5,8 @@
   pkgs,
   rex,
   module,
+  # What shows panes and questions: "ghostty" or "rextile-term".
+  terminal ? "ghostty",
 }:
 let
   base = import ./base.nix { inherit pkgs rex module; };
@@ -80,7 +82,7 @@ let
   '';
 in
 pkgs.testers.runNixOSTest {
-  name = "rextile-vm";
+  name = "rextile-vm${pkgs.lib.optionalString (terminal != "ghostty") "-${terminal}"}";
 
   nodes.machine =
     { ... }:
@@ -92,6 +94,7 @@ pkgs.testers.runNixOSTest {
 
       services.rextile = {
         enable = true;
+        term.enable = terminal == "rextile-term";
         settings = {
           server = rexSocket;
           menu = "${stubPicker}";

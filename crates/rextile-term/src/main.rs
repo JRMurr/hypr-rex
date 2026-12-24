@@ -4,6 +4,7 @@ mod font;
 mod grab;
 mod keys;
 mod link;
+mod local;
 mod picture;
 mod share;
 mod view;
@@ -12,13 +13,17 @@ use std::{cell::Cell, rc::Rc};
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use gpui::{App, AppContext, AsyncApp, WindowDecorations, WindowOptions, px};
+use gpui::{
+    App, AppContext, AsyncApp, Bounds, Point, WindowBounds, WindowDecorations, WindowOptions, px,
+};
 use gpui_platform::application;
 use rex_client::{Server, control::Block};
 use rextile_wm::model::block_class;
 use serde::{Deserialize, Serialize};
 use tokio::runtime::{Handle, Runtime};
 
+use font::Metrics;
+use link::Ends;
 use share::Turn;
 use view::View;
 
@@ -29,7 +34,11 @@ const FIRST_SIZE: link::Cells = (80, 24);
 #[derive(Parser, Serialize, Deserialize)]
 struct Args {
     /// Where Rex listens; several are tried in order.
-    #[arg(long = "endpoint", env = "REX_SERVER", required = true)]
+    #[arg(
+        long = "endpoint",
+        env = "REX_SERVER",
+        required_unless_present = "program"
+    )]
     endpoints: Vec<String>,
     /// The window's app ID; by default the one rextile places it by.
     #[arg(long, env = "REXTILE_CLASS")]
@@ -39,10 +48,18 @@ struct Args {
     font: Option<String>,
     #[arg(long, default_value_t = 14.)]
     font_size: f32,
-    #[arg(env = "REX_SESSION")]
-    session: String,
-    #[arg(env = "REX_BLOCK")]
-    block: String,
+    /// How many cells wide to open; by default the desktop decides.
+    #[arg(long, requires = "rows")]
+    columns: Option<u16>,
+    #[arg(long, requires = "columns")]
+    rows: Option<u16>,
+    #[arg(env = "REX_SESSION", required_unless_present = "program")]
+    session: Option<String>,
+    #[arg(env = "REX_BLOCK", required_unless_present = "program")]
+    block: Option<String>,
+    /// A program of this machine to run in place of a block.
+    #[arg(last = true, requires = "class")]
+    program: Vec<String>,
 }
 
 fn main() -> Result<()> {
@@ -97,22 +114,41 @@ fn runtime() -> Result<Runtime> {
     Ok(runtime)
 }
 
+/// What the window shows. Needs a Tokio runtime.
+fn source(args: Args, size: link::Cells) -> Result<Ends> {
+    if !args.program.is_empty() {
+        return local::run(&args.program, size);
+    }
+    let server = Server::any(args.endpoints.iter().map(String::as_str));
+    let block = Block {
+        session: args.session.context("which session?")?,
+        id: args.block.context("which block?")?,
+    };
+    Ok(link::follow(server, block, size))
+}
+
 async fn open(args: Args, tokio: &Handle, cx: &AsyncApp) -> Result<()> {
+    let font_size = px(args.font_size);
+    let family = font::family(args.font.clone());
+    let cells = args.columns.zip(args.rows);
+    let bounds = cells
+        .map(|cells| {
+            let text = cx.update(|cx| cx.text_system().clone());
+            let metrics = Metrics::new(family.clone(), font_size, 1., &text)?;
+            let size = view::room(cells, &metrics);
+            Ok::<_, anyhow::Error>(WindowBounds::Windowed(Bounds::new(Point::default(), size)))
+        })
+        .transpose()?;
+    let class = args.class.clone();
     let options = WindowOptions {
-        app_id: Some(args.class.unwrap_or_else(|| block_class(&args.block))),
+        app_id: class.or_else(|| args.block.as_deref().map(block_class)),
+        window_bounds: bounds,
         window_decorations: Some(WindowDecorations::Server),
         ..WindowOptions::default()
     };
-    let block = Block {
-        session: args.session,
-        id: args.block,
-    };
-    let font_size = px(args.font_size);
-    let family = font::family(args.font);
     let ends = {
         let _entered = tokio.enter();
-        let server = Server::any(args.endpoints.iter().map(String::as_str));
-        link::follow(server, block, FIRST_SIZE)
+        source(args, cells.unwrap_or(FIRST_SIZE))?
     };
 
     let opened = cx.open_window(options, move |window, cx| {

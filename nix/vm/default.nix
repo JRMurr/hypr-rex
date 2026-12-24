@@ -17,6 +17,10 @@ in
   vm-open = vmTest ./open.nix { };
   vm-ssh = vmTest ./ssh.nix { };
   vm-term = vmTest ./term.nix { };
+  vm-term-hyprland = vmTest ./hyprland.nix { terminal = "rextile-term"; };
+  vm-term-open = vmTest ./open.nix { terminal = "rextile-term"; };
+  vm-term-sway = vmTest ./sway.nix { terminal = "rextile-term"; };
+  vm-term-viewer = vmTest ./viewer.nix { terminal = "rextile-term"; };
   vm-viewer = vmTest ./viewer.nix { };
   vm-drag = vmTest ./drag.nix { inherit mountTests; };
   vm-term-drag = vmTest ./drag.nix {

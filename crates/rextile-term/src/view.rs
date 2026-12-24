@@ -34,7 +34,7 @@ use crate::{
     font::{Metrics, place},
     grab::Grab,
     keys::{Shortcut, shortcut},
-    link::{Ends, Input, Update, Upload},
+    link::{Cells, Ends, Input, Update, Upload},
     picture::Gallery,
 };
 
@@ -113,6 +113,19 @@ enum Notice {
     Said(String),
     /// Likewise.
     Failed(String),
+}
+
+/// Room for at least `cells`, whatever the display's scale: a window learns that only once open.
+pub fn room(cells: Cells, metrics: &Metrics) -> gpui::Size<Pixels> {
+    let (columns, rows) = cells;
+    let along = |cell: Pixels, count: u16| {
+        // Rounded to device pixels, a cell is up to a pixel bigger than here.
+        (cell + px(1.)) * f32::from(count) + PADDING * 2.
+    };
+    size(
+        along(metrics.cell.width, columns),
+        along(metrics.cell.height, rows),
+    )
 }
 
 impl View {
@@ -274,7 +287,7 @@ impl View {
         let program = program.unwrap_or_default();
         let title = match &self.labels {
             Some(labels) => compose(&labels.session, &labels.tab, &labels.block, &program),
-            None => compose("", "", "", &program),
+            None => program,
         };
         let title = format!("{away}{title}");
         if title != self.title {
@@ -539,7 +552,12 @@ impl View {
     fn fit(&mut self, bounds: Bounds<Pixels>, window: &Window) -> Result<()> {
         let scale = window.scale_factor();
         if self.metrics.as_ref().is_none_or(|(at, _)| *at != scale) {
-            let metrics = Metrics::new(self.family.clone(), self.font_size, window)?;
+            let metrics = Metrics::new(
+                self.family.clone(),
+                self.font_size,
+                scale,
+                window.text_system(),
+            )?;
             self.metrics = Some((scale, metrics));
         }
         let (_, metrics) = self.metrics.as_ref().context("just measured")?;

@@ -4,6 +4,8 @@
   pkgs,
   rex,
   module,
+  # What shows panes and questions: "ghostty" or "rextile-term".
+  terminal ? "ghostty",
 }:
 let
   base = import ./base.nix { inherit pkgs rex module; };
@@ -48,12 +50,13 @@ let
   '';
 in
 pkgs.testers.runNixOSTest {
-  name = "rextile-vm-viewer";
+  name = "rextile-vm-viewer${pkgs.lib.optionalString (terminal != "ghostty") "-${terminal}"}";
 
   nodes.machine = {
     imports = [ base.machine ];
     services.rextile = {
       enable = true;
+      term.enable = terminal == "rextile-term";
       settings = {
         server = base.rexSocket;
         spawn_timeout_secs = 300;
@@ -133,10 +136,8 @@ pkgs.testers.runNixOSTest {
     with subtest("typing in the browser opens a file in a viewer's window"):
         wait_for(lambda: "sales.csv" in screen(browser), "the files to be listed")
         focus(browser)
-        machine.send_chars("/sales\n")
-        time.sleep(SLOW)
         before = set(blocks())
-        machine.send_key("ret")
+        machine.send_chars("/sales\n")
         wait_for(lambda: set(blocks()) - before, "the viewer")
         table = (set(blocks()) - before).pop()
         shown_titled(table, "sales.csv")

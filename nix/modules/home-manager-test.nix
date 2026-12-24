@@ -70,9 +70,7 @@ pkgs.runCommand "rextile-hm-module" { } ''
   grep -qx 'server = "${server}"' $config
 
   grep -qx '"com.superlogical.viewer.file" = "my-viewer"' $config
-
-  # Beside the user's own programs.
-  grep -q "^\"com.superlogical.terminal.shell\" = .*/bin/rextile-term --font 'Fira Code' --font-size 14" $config
+  grep -q "^term = .*/bin/rextile-term --font 'Fira Code' --font-size 14" $config
 
   test -x ${home.config.home.path}/bin/rextile
   test -x ${home.config.home.path}/bin/rex-or

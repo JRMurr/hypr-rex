@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 use gpui::{
-    Font, FontId, FontStyle, FontWeight, Pixels, SharedString, Size, Window, font, px, size,
+    Font, FontId, FontStyle, FontWeight, Pixels, SharedString, Size, TextSystem, font, px, size,
 };
 use rextile_vt::grid::Word;
 use zed_font_kit::{family_name::FamilyName, properties::Properties, source::SystemSource};
@@ -47,11 +47,9 @@ pub struct Metrics {
 }
 
 impl Metrics {
-    pub fn new(family: SharedString, size_: Pixels, window: &Window) -> Result<Self> {
+    pub fn new(family: SharedString, size_: Pixels, scale: f32, text: &TextSystem) -> Result<Self> {
         let regular = font(family);
-        let text = window.text_system();
         let id: FontId = text.resolve_font(&regular);
-        let scale = window.scale_factor();
         // Whole device pixels, for cells to meet without seams.
         let whole = |length: Pixels| px((length.as_f32() * scale).round().max(1.) / scale);
 

@@ -271,8 +271,9 @@ impl Wm for Hypr {
         self.dispatch(&focus(address)).await
     }
 
-    async fn popup(&self, command: &str, _class: &str) -> Result<()> {
-        self.dispatch(&exec_floating(command)).await
+    async fn popup(&self, command: &str, class: &str) -> Result<()> {
+        self.eval(&rule(class, FLOATS)).await?;
+        self.dispatch(&exec(command)).await
     }
 
     async fn show(&self, tab: &str) -> Result<()> {
@@ -425,25 +426,22 @@ fn exec(command: &str) -> String {
     format!("hl.dsp.exec_cmd({})", lua_string(command))
 }
 
-/// Lua that has the window of `class` open in `workspace`. Not a rule of `exec_cmd`'s: that is for
-/// windows of the process it starts, and one that already runs may open this one.
+const FLOATS: &str = "float = true";
+
+/// Lua that has the window of `class` open in `workspace`.
 fn place(class: &str, workspace: &str, manner: Manner) -> String {
+    let workspace = lua_string(&format!("{} silent", special(workspace)));
+    let float = manner == Manner::Floating;
+    rule(class, &format!("workspace = {workspace}, float = {float}"))
+}
+
+/// Lua that has windows of `class` do as `effects` say. Not a rule of `exec_cmd`'s: that is for
+/// windows of the process it starts, and one that already runs may open this one.
+fn rule(class: &str, effects: &str) -> String {
     // By name, so that it replaces the class's last one.
     let name = lua_string(class);
     let class = lua_string(&class.replace('.', r"\."));
-    let workspace = lua_string(&format!("{} silent", special(workspace)));
-    let float = manner == Manner::Floating;
-    format!(
-        "hl.window_rule({{ name = {name}, match = {{ class = {class} }}, \
-         workspace = {workspace}, float = {float} }})"
-    )
-}
-
-fn exec_floating(command: &str) -> String {
-    format!(
-        "hl.dsp.exec_cmd({}, {{ float = true }})",
-        lua_string(command)
-    )
+    format!("hl.window_rule({{ name = {name}, match = {{ class = {class} }}, {effects} }})")
 }
 
 fn toggle_special(name: &str) -> String {
@@ -618,8 +616,8 @@ mod tests {
             r#"hl.window_rule({ name = "dev.rextile.b1-a", match = { class = "dev\\.rextile\\.b1-a" }, workspace = "special:rex-a silent", float = true })"#
         );
         assert_eq!(
-            exec_floating("ghostty -e x"),
-            r#"hl.dsp.exec_cmd("ghostty -e x", { float = true })"#
+            rule("dev.rextile.prompt", FLOATS),
+            r#"hl.window_rule({ name = "dev.rextile.prompt", match = { class = "dev\\.rextile\\.prompt" }, float = true })"#
         );
         assert_eq!(
             toggle_special("rex-a"),

@@ -37,10 +37,13 @@ pkgs.testers.runNixOSTest {
         [tab] = listed(label)["windows"]
         return "special:" + tab["workspace"], [pane["block_id"] for pane in tab["blocks"]]
 
+    # Its windows may be listed for a moment more.
+    killed = None
+
     def homes():
         """The workspace of each window, by class."""
         clients = json.loads(machine.succeed("as-user hyprctl clients -j"))
-        return {c["class"]: c["workspace"]["name"] for c in clients}
+        return {c["class"]: c["workspace"]["name"] for c in clients if c["pid"] != killed}
 
     def expect(tabs):
         want = {block_class(block): home for home, blocks in tabs for block in blocks}
@@ -86,10 +89,8 @@ pkgs.testers.runNixOSTest {
 
     with subtest("the panes outlive the process, and open again in another"):
         machine.succeed(f"kill -9 {first}")
-        wait_for(lambda: not homes(), "the windows to close")
-        rextile("hide play")
-        rextile("show play")
-        expect([play])
+        killed = int(first)
+        expect([work, play])
         assert "typed-42" in rex(f"capture -b {block}")
         assert process() != first
   '';

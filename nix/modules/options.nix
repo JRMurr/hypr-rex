@@ -9,8 +9,6 @@
 let
   toml = pkgs.formats.toml { };
 
-  # The type of a pane that runs a shell or a command.
-  shell = "com.superlogical.terminal.shell";
   termCommand = lib.escapeShellArgs (
     [ (lib.getExe' cfg.term.package "rextile-term") ]
     ++ lib.optionals (cfg.term.font != null) [
@@ -25,7 +23,7 @@ let
   defaults = {
     terminal = lib.getExe cfg.terminal;
   }
-  // lib.optionalAttrs cfg.term.enable { programs.${shell} = termCommand; };
+  // lib.optionalAttrs cfg.term.enable { term = termCommand; };
 in
 {
   options = {
@@ -42,7 +40,7 @@ in
     };
 
     term = {
-      enable = lib.mkEnableOption "rextile's own terminal for shells, in place of Ghostty. It is experimental: it shows no images and opens no links yet";
+      enable = lib.mkEnableOption "rextile's own terminal for every pane and question, in place of Ghostty. It is experimental";
 
       package = lib.mkOption {
         type = lib.types.package;
