@@ -2,7 +2,10 @@
 
 use gpui::Keystroke;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// How much a key changes the font's size.
+const FONT_STEP: f32 = 1.;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Shortcut {
     Copy,
     Paste,
@@ -13,9 +16,8 @@ pub enum Shortcut {
     Top,
     Bottom,
     Find,
-    /// Of the font.
-    Bigger,
-    Smaller,
+    /// The font, by so much.
+    Resize(f32),
     UsualSize,
 }
 
@@ -26,8 +28,8 @@ pub fn shortcut(key: &Keystroke) -> Option<Shortcut> {
     }
     // Which of these need Shift depends on the keyboard's layout.
     match key.key.as_str() {
-        "=" | "+" if held.control => return Some(Shortcut::Bigger),
-        "-" if held.control => return Some(Shortcut::Smaller),
+        "=" | "+" if held.control => return Some(Shortcut::Resize(FONT_STEP)),
+        "-" if held.control => return Some(Shortcut::Resize(-FONT_STEP)),
         "0" if held.control => return Some(Shortcut::UsualSize),
         _ if !held.shift => return None,
         _ => {}
@@ -66,9 +68,9 @@ mod tests {
 
     #[test]
     fn sizes_the_font_with_control() {
-        assert_eq!(pressed("ctrl-="), Some(Shortcut::Bigger));
-        assert_eq!(pressed("ctrl-shift-+"), Some(Shortcut::Bigger));
-        assert_eq!(pressed("ctrl--"), Some(Shortcut::Smaller));
+        assert_eq!(pressed("ctrl-="), Some(Shortcut::Resize(1.)));
+        assert_eq!(pressed("ctrl-shift-+"), Some(Shortcut::Resize(1.)));
+        assert_eq!(pressed("ctrl--"), Some(Shortcut::Resize(-1.)));
         assert_eq!(pressed("ctrl-0"), Some(Shortcut::UsualSize));
         assert_eq!(pressed("="), None);
         assert_eq!(pressed("ctrl-alt-0"), None);

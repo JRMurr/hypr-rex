@@ -3,7 +3,7 @@ use hegel::generators::{floats, integers, sampled_from, vecs};
 
 use super::*;
 use crate::{
-    grid::{Focus, Grid},
+    grid::{Did, Focus, Grid},
     theme::{RgbColor, Theme, settings},
 };
 
@@ -266,8 +266,10 @@ fn a_drag_past_the_top_scrolls_and_selects_on() {
 fn a_program_s_copy_is_told() {
     let mut desk = Desk::new("");
     let copied = desk.grid.write(b"\x1b]52;c;aGVsbG8=\x07");
-    let copied: Vec<_> = copied.iter().map(|copy| copy.text.as_str()).collect();
-    assert_eq!(copied, ["hello"]);
+    let [Did::Copied(copy)] = &copied[..] else {
+        panic!("{copied:?}");
+    };
+    assert_eq!(copy.text, "hello");
 }
 
 /// Wherever the mouse goes, nothing fails: a drag can leave the window, and a resize comes

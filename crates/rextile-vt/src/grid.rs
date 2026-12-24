@@ -139,8 +139,25 @@ pub struct Frame {
     pub background: RgbColor,
     pub rows: Vec<Row>,
     pub cursor: Option<Cursor>,
+    /// Whether the cursor goes away and comes back, by [`Grid::beat`].
+    pub blinks: bool,
     /// In the order to draw them.
     pub pictures: Vec<Picture>,
+}
+
+/// Where a blinking cursor is at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Beat {
+    On,
+    Off,
+}
+
+/// What a program does besides drawing.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Did {
+    Copied(Copy),
+    /// It wants the user's attention.
+    Rang,
 }
 
 /// What a program copied.
@@ -166,6 +183,7 @@ struct Canvas {
     size: Size,
     theme: Theme,
     focus: Focus,
+    beat: Beat,
     finder: Option<Finder>,
     state: RenderState,
     rows: RowIterator,
@@ -272,11 +290,22 @@ impl Grid {
         canvas.frame.rows.clear();
     }
 
-    /// Show a program's output. Gives what it copied.
-    pub fn write(&mut self, output: &[u8]) -> Vec<Copy> {
+    /// Whether the cursor blinks where the program doesn't say.
+    pub fn blink(&mut self, blinks: bool) -> Result<()> {
+        self.terminal.set_default_cursor_blink(Some(blinks))?;
+        Ok(())
+    }
+
+    /// Draw a blinking cursor from now on as it is at `beat`.
+    pub fn beat(&mut self, beat: Beat) {
+        self.canvas().beat = beat;
+    }
+
+    /// Show a program's output. Gives what else it did.
+    pub fn write(&mut self, output: &[u8]) -> Vec<Did> {
         self.terminal.vt_write(output);
         // Answers to what programs ask are Rex's to give.
-        self.terminal.events().filter_map(copy).collect()
+        self.terminal.events().filter_map(did).collect()
     }
 
     pub fn resize(&mut self, size: Size) -> Result<()> {
@@ -372,6 +401,11 @@ impl Grid {
         Ok(Ref::map(self.canvas.borrow(), |canvas| &canvas.frame))
     }
 
+    /// Whether the last frame's cursor blinks.
+    pub fn blinks(&self) -> bool {
+        self.canvas.borrow().frame.blinks
+    }
+
     /// How long the frame may stay as it is while the program redraws; `None` if it doesn't.
     pub fn held(&self) -> Result<Option<Duration>> {
         if !self.terminal.mode(Mode::SYNC_OUTPUT)? {
@@ -389,6 +423,7 @@ impl Canvas {
             size,
             theme,
             focus: Focus::Elsewhere,
+            beat: Beat::On,
             finder: None,
             state: RenderState::new()?,
             rows: RowIterator::new()?,
@@ -426,7 +461,10 @@ impl Canvas {
             background: colors.background,
             palette: &palette,
         };
+        let blinks = snapshot.cursor()?.blinking && self.focus == Focus::Here;
         let cursor = cursor(&snapshot, self.focus, colors.cursor.unwrap_or(inks.text))?;
+        let blinks = blinks && cursor.is_some();
+        let cursor = cursor.filter(|_| !blinks || self.beat == Beat::On);
         // Only a block hides the text under it, which is then drawn again on top.
         let split = cursor
             .as_ref()
@@ -468,20 +506,23 @@ impl Canvas {
         self.split = split.map(|(row, _)| row);
         self.frame.background = inks.background;
         self.frame.cursor = cursor;
+        self.frame.blinks = blinks;
         Ok(())
     }
 }
 
-fn copy(event: Event) -> Option<Copy> {
-    let Event::ClipboardWrite(write) = event else {
-        return None;
+fn did(event: Event) -> Option<Did> {
+    let write = match event {
+        Event::Bell => return Some(Did::Rang),
+        Event::ClipboardWrite(write) => write,
+        _ => return None,
     };
     let mut contents = write.contents.into_iter();
     let plain = contents.find(|content| content.mime.starts_with(PLAIN))?;
-    Some(Copy {
+    Some(Did::Copied(Copy {
         to: write.location,
         text: String::from_utf8(plain.data).ok()?,
-    })
+    }))
 }
 
 fn cursor(snapshot: &Snapshot, focus: Focus, color: RgbColor) -> Result<Option<Cursor>> {

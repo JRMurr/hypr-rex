@@ -87,6 +87,11 @@ pkgs.testers.runNixOSTest {
     def ctrl(down):
         device({"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": "ctrl"}}})
 
+    machine.succeed("as-user sh -c 'mkdir -p ~/.config/ghostty'")
+    bind = r"keybind = ctrl+shift+e=text:echo bound-$((4 + 5))\r"
+    machine.succeed(f"cat > /tmp/config <<'EOF'\n{bind}\nEOF")
+    machine.succeed("as-user sh -c 'cp /tmp/config ~/.config/ghostty/config'")
+
     start_session()
     wait_for_daemon()
     work, play = new_tab("work"), new_tab("play")
@@ -157,6 +162,45 @@ pkgs.testers.runNixOSTest {
         wait_for(lambda: columns() < usual, f"fewer columns than {usual}")
         press("-M ctrl -k 0 -m ctrl")
         wait_for(lambda: columns() == usual, f"{usual} columns again")
+
+    with subtest("the user's Ghostty config binds keys"):
+        press("-M ctrl -M shift -k e -m shift -m ctrl")
+        wait_for(lambda: "\nbound-9" in shown(), "the text of the key")
+
+    def title():
+        clients = json.loads(machine.succeed("as-user hyprctl clients -j"))
+        [title] = [c["title"] for c in clients if c["class"] == block_class(block)]
+        return title
+
+    with subtest("a bell marks the title until a key"):
+        assert "🔔" not in title(), title()
+        rex(f"send -b {block} --submit \"clear; printf '\\a'\"")
+        wait_for(lambda: title().startswith("🔔"), "the bell")
+        press("-k Return")
+        wait_for(lambda: "🔔" not in title(), "the title as before")
+
+    with subtest("the cursor blinks unless the program has it steady"):
+        def looks():
+            """How many ways the window looks while nothing happens."""
+            time.sleep(SLOW)
+            left, top, width, height = area()
+            grim = f"as-user grim -t ppm -g '{left},{top} {width}x{height}' - | md5sum"
+            return len(set(machine.succeed(f"for _ in $(seq 12); do {grim}; sleep 0.2; done").split("\n")) - {""})
+
+        rex(f"send -b {block} --submit \"clear; printf '\\e[1 q'\"")
+        assert looks() == 2, "it doesn't blink"
+        rex(f"send -b {block} --submit \"clear; printf '\\e[2 q'\"")
+        assert looks() == 1, "it blinks"
+        rex(f"send -b {block} --submit \"clear; printf '\\e[0 q'\"")
+        assert looks() == 2, "it doesn't blink by default"
+
+    with subtest("underlines come in styles"):
+        styles = r"clear; for n in 1 2 3 4 5; do printf '\e[4:%dmunderlined\e[0m\n\n' $n; done"
+        machine.succeed(f"cat > /tmp/styles <<'EOF'\n{styles}\nEOF")
+        rex(f"send -b {block} --submit '. /tmp/styles'")
+        wait_for(lambda: shown().count("underlined") == 5, "the lines")
+        time.sleep(SLOW)
+        machine.screenshot("underlines")
 
     with subtest("a paste of several lines waits for Enter"):
         paste = "-M ctrl -M shift -k v -m shift -m ctrl"

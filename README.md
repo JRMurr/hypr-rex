@@ -283,6 +283,12 @@ Themes are Ghostty's own: its built-in ones, those in `~/.config/ghostty/themes`
 `light:one,dark:another` to follow the desktop. Rex is told the colors, for programs that ask. A
 changed config shows in new windows.
 
+From your Ghostty config it also takes `cursor-style-blink`, the `title` and `system` of
+`bell-features`, and `keybind`, for these actions: `copy_to_clipboard`, `paste_from_clipboard`,
+`paste_from_selection`, `scroll_page_up`, `scroll_page_down`, `scroll_to_top`, `scroll_to_bottom`,
+`start_search`, `increase_font_size`, `decrease_font_size`, `reset_font_size`, `text`, `csi`, `esc`,
+`ignore` and `unbind`. Key sequences, key tables and prefixes such as `global:` don't work.
+
 One process draws all its windows, which saves memory. If it crashes, they all close and open again;
 the panes run on in Rex meanwhile. After an update, new windows get a new process.
 

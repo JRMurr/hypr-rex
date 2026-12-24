@@ -20,8 +20,8 @@ use rextile_pane::drag::{Part, Role};
 use rextile_vt::{
     drag::Cell,
     grid::{
-        ClipboardLocation, Copy, Cursor, Focus, Frame, Grid, Row, Rule, Ruled, ScrollViewport,
-        Shape, Size, Strength, Underline, Word,
+        Beat, ClipboardLocation, Copy, Cursor, Did, Focus, Frame, Grid, Row, Rule, Ruled,
+        ScrollViewport, Shape, Size, Strength, Underline, Word,
     },
     hyperlink::Link,
     keys::{Action, Keyboard, Mods, Stroke},
@@ -36,13 +36,14 @@ use tokio::sync::oneshot;
 
 use crate::{
     bar::{self, Act, Bar},
+    binding::{Bindings, Does},
     copied,
     font::{Metrics, place},
     grab::Grab,
-    keys::{Shortcut, shortcut},
+    keys::Shortcut,
     link::{Cells, Ends, Input, Update, Upload},
     picture::Gallery,
-    theme::{Scheme, Source},
+    theme::{Bell, Scheme, Source},
 };
 
 /// For what went wrong, where the theme has no red.
@@ -53,8 +54,6 @@ const PROBLEM: RgbColor = RgbColor {
 };
 /// Its place in the palette.
 const RED: u8 = 1;
-/// How much a key changes the font's size.
-const FONT_STEP: Pixels = px(1.);
 const SMALLEST_FONT: Pixels = px(4.);
 const BIGGEST_FONT: Pixels = px(200.);
 /// Of a text to paste, shown before it is.
@@ -65,6 +64,12 @@ const PADDING: Pixels = px(2.);
 const DRAG_SCROLL: Duration = Duration::from_millis(15);
 /// Of a moving picture.
 const SHORTEST_FRAME: Duration = Duration::from_millis(10);
+/// Between a blinking cursor's going and coming, as Ghostty has it.
+const BLINK: Duration = Duration::from_millis(600);
+/// Goes before the title until the user looks.
+const RANG: &str = "🔔 ";
+/// How many times faster a touchpad scrolls than the fingers on it, as gpui counts them.
+const TOUCHPAD_SPEED: f32 = 1.7;
 const SENDING: &str = "Sending the file…";
 const FAINT: f32 = 0.5;
 /// A damaged snapshot can claim to be longer than any real one; scrollback takes 10 MB by default.
@@ -92,15 +97,23 @@ pub struct View {
     playing: bool,
     /// Whether a redraw that may take too long is awaited.
     waiting: bool,
+    /// Whether a blinking cursor's going or coming is awaited.
+    blinking: bool,
+    /// When a blinking cursor last came to stay for a while.
+    lit: Instant,
     /// Whether what is shown is up to date.
     live: bool,
 
     keyboard: Keyboard,
+    bindings: Bindings,
     focus: FocusHandle,
 
     /// Where the colors come from.
     source: Source,
     theme: Theme,
+    /// Whether the cursor blinks where the program doesn't say.
+    blinks: bool,
+    bell: Bell,
     family: SharedString,
     /// The font's size, and the one it starts with.
     font_size: Pixels,
@@ -121,6 +134,8 @@ pub struct View {
     /// Held keys that the program hears nothing of.
     kept: HashSet<String>,
     title: String,
+    /// Whether a bell awaits the user.
+    rang: bool,
     labels: Option<Labels>,
     /// How the block takes part in drags; `None` until known.
     part: Option<Part>,
@@ -172,6 +187,8 @@ impl View {
         cx.observe_window_activation(window, |view, window, cx| {
             if window.is_window_active() {
                 view.ask(Input::Claim);
+                view.lit = Instant::now();
+                view.notice_bell(window);
             }
             view.tell_focus(window);
             cx.notify();
@@ -184,6 +201,11 @@ impl View {
         .detach();
 
         let theme = link.theme.borrow().clone();
+        let config = source.config();
+        let (bindings, problems) = Bindings::new(&config);
+        for problem in problems {
+            eprintln!("rextile-term: keys: {problem}");
+        }
         Ok(Self {
             link,
             stream: Stream::Arriving {
@@ -194,11 +216,16 @@ impl View {
             gallery: Gallery::default(),
             playing: false,
             waiting: false,
+            blinking: false,
+            lit: Instant::now(),
             live: false,
             keyboard: Keyboard::new()?,
+            bindings,
             focus,
             source,
             theme,
+            blinks: Source::blinks(&config),
+            bell: Source::bell(&config),
             family,
             font_size,
             usual_size: font_size,
@@ -215,6 +242,7 @@ impl View {
             bar: None,
             kept: HashSet::new(),
             title: String::new(),
+            rang: false,
             labels: None,
             part: None,
             pressed: Cell { x: 0, y: 0 },
@@ -257,7 +285,10 @@ impl View {
                 };
             }
             Update::Bytes(bytes) => match self.show(bytes) {
-                Ok(copies) => copies.into_iter().for_each(|copy| put(copy, cx)),
+                Ok(done) => done.into_iter().for_each(|did| match did {
+                    Did::Copied(copy) => put(copy, cx),
+                    Did::Rang => self.ring(window),
+                }),
                 Err(err) => {
                     self.grid = None;
                     self.stream = Stream::Failed(format!("{err:#}"));
@@ -274,8 +305,10 @@ impl View {
         }
     }
 
-    /// Gives what programs copied.
-    fn show(&mut self, bytes: Vec<u8>) -> Result<Vec<Copy>> {
+    /// Gives what programs did besides drawing.
+    fn show(&mut self, bytes: Vec<u8>) -> Result<Vec<Did>> {
+        // While output comes, the cursor stays.
+        self.lit = Instant::now();
         let output = match &mut self.stream {
             Stream::Failed(_) => return Ok(Vec::new()),
             Stream::Live(_) => bytes,
@@ -290,6 +323,7 @@ impl View {
                     );
                     return Ok(Vec::new());
                 };
+                grid.blink(self.blinks)?;
                 if let Some(size) = self.size {
                     grid.resize(size)?;
                 }
@@ -306,16 +340,30 @@ impl View {
         let (Stream::Live(splitter), Some(grid)) = (&mut self.stream, &mut self.grid) else {
             return Ok(Vec::new());
         };
-        let mut copies = Vec::new();
+        let mut done = Vec::new();
         for piece in splitter.split(&output) {
             match piece {
-                Piece::Output(output) => copies.extend(grid.write(&output)),
+                Piece::Output(output) => done.extend(grid.write(&output)),
                 // None is needed: the window sets the size, and the stream's end tells of the
                 // block's.
                 Piece::Message(_) => {}
             }
         }
-        Ok(copies)
+        Ok(done)
+    }
+
+    fn ring(&mut self, window: &Window) {
+        self.rang |= self.bell.title;
+        if self.bell.system {
+            window.play_system_bell();
+        }
+    }
+
+    /// The user is at the window.
+    fn notice_bell(&mut self, window: &mut Window) {
+        if std::mem::take(&mut self.rang) {
+            self.retitle(window);
+        }
     }
 
     fn retitle(&mut self, window: &mut Window) {
@@ -329,7 +377,8 @@ impl View {
             Some(labels) => compose(&labels.session, &labels.tab, &labels.block, &program),
             None => program,
         };
-        let title = format!("{away}{title}");
+        let rang = if self.rang { RANG } else { "" };
+        let title = format!("{rang}{away}{title}");
         if title != self.title {
             window.set_window_title(&title);
             self.title = title;
@@ -352,10 +401,17 @@ impl View {
         let _ = self.link.input.send(input);
     }
 
-    fn key(&mut self, action: Action, key: &Keystroke, cx: &mut Context<Self>) {
+    fn key(
+        &mut self,
+        action: Action,
+        key: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         cx.stop_propagation();
         if action == Action::Press {
             self.dismiss(cx);
+            self.notice_bell(window);
         }
         // The program hears of neither its press nor its release.
         if action == Action::Release {
@@ -392,9 +448,19 @@ impl View {
 
     /// Whether a key was for the window.
     fn keep(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
-        if let Some(shortcut) = shortcut(key) {
-            self.act(shortcut, cx);
-            return true;
+        match self.bindings.find(key) {
+            Some(Does::Act(shortcut)) => {
+                self.act(shortcut, cx);
+                return true;
+            }
+            Some(Does::Nothing) => return true,
+            // A bar takes what is typed.
+            Some(Does::Type(text)) if self.bar.is_none() => {
+                self.scroll(ScrollViewport::Bottom, cx);
+                self.ask(Input::Typed(text));
+                return true;
+            }
+            Some(Does::Type(_)) | None => {}
         }
         let Some(bar) = &mut self.bar else {
             return false;
@@ -461,8 +527,7 @@ impl View {
                     cx.notify();
                 }
             }
-            Shortcut::Bigger => self.resize_font(self.font_size + FONT_STEP, cx),
-            Shortcut::Smaller => self.resize_font(self.font_size - FONT_STEP, cx),
+            Shortcut::Resize(points) => self.resize_font(self.font_size + px(points), cx),
             Shortcut::UsualSize => self.resize_font(self.usual_size, cx),
         }
     }
@@ -572,6 +637,7 @@ impl View {
         match motion {
             Motion::Press(button) => {
                 self.dismiss(cx);
+                self.notice_bell(window);
                 if button == Button::Left {
                     self.pressed = self.cell(at);
                 }
@@ -663,7 +729,7 @@ impl View {
         };
         let lines = match event.delta {
             ScrollDelta::Lines(lines) => lines.y,
-            ScrollDelta::Pixels(pixels) => pixels.y / metrics.cell.height,
+            ScrollDelta::Pixels(pixels) => pixels.y / metrics.cell.height * TOUCHPAD_SPEED,
         };
         let told = grid.wheel(lines.into(), self.spot);
         self.told(told, cx);
@@ -827,11 +893,35 @@ impl View {
         Ok(())
     }
 
+    /// Draw again when a blinking cursor next goes or comes.
+    fn blink(&mut self, cx: &mut Context<Self>) -> Result<()> {
+        let Some(grid) = &mut self.grid else {
+            return Ok(());
+        };
+        if self.blinking || !grid.blinks() {
+            return Ok(());
+        }
+
+        self.blinking = true;
+        let left = until_beat(self.lit.elapsed());
+        cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(left).await;
+            // Fails once the window is gone.
+            let _ = view.update(cx, |view, cx| {
+                view.blinking = false;
+                cx.notify();
+            });
+        })
+        .detach();
+        Ok(())
+    }
+
     fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window) -> Result<()> {
         let link = self.link();
         let (Some(grid), Some((_, metrics))) = (&mut self.grid, &self.metrics) else {
             return Ok(());
         };
+        grid.beat(beat(self.lit.elapsed()));
         let frame = grid.frame(focus(window))?.clone();
         self.gallery.hang(&frame.pictures, grid, window)?;
         window.paint_quad(fill(bounds, hsla(frame.background)));
@@ -922,16 +1012,16 @@ impl Render for View {
             .bg(hsla(self.theme.background))
             .cursor(self.pointer())
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
                 let action = if event.is_held {
                     Action::Repeat
                 } else {
                     Action::Press
                 };
-                view.key(action, &event.keystroke, cx);
+                view.key(action, &event.keystroke, window, cx);
             }))
-            .on_key_up(cx.listener(|view, event: &gpui::KeyUpEvent, _, cx| {
-                view.key(Action::Release, &event.keystroke, cx);
+            .on_key_up(cx.listener(|view, event: &gpui::KeyUpEvent, window, cx| {
+                view.key(Action::Release, &event.keystroke, window, cx);
             }))
             .on_modifiers_changed(cx.listener(
                 |view, event: &gpui::ModifiersChangedEvent, _, cx| {
@@ -980,7 +1070,8 @@ impl Render for View {
                     None => painted.update(cx, |view, cx| {
                         view.play(cx)?;
                         view.wait(cx)?;
-                        view.paint(bounds, window)
+                        view.paint(bounds, window)?;
+                        view.blink(cx)
                     }),
                 };
                 if let Err(err) = drawn {
@@ -1058,6 +1149,20 @@ fn focus(window: &Window) -> Focus {
     } else {
         Focus::Elsewhere
     }
+}
+
+/// Of a cursor that has blinked for so long.
+fn beat(lit: Duration) -> Beat {
+    if (lit.as_millis() / BLINK.as_millis()).is_multiple_of(2) {
+        Beat::On
+    } else {
+        Beat::Off
+    }
+}
+
+fn until_beat(lit: Duration) -> Duration {
+    let since = lit.as_millis() % BLINK.as_millis();
+    BLINK - Duration::from_millis(since as u64)
 }
 
 fn button(button: MouseButton) -> Option<Button> {
@@ -1202,7 +1307,15 @@ impl Brush<'_> {
                 let from = cells.origin + point(px(0.), under);
                 self.window.paint_underline(from, cells.size.width, &style);
             }
-            // TODO: draw dotted and dashed underlines as such.
+            Rule::Under(broken @ (Underline::Dotted | Underline::Dashed)) => {
+                for column in ruled.columns.clone() {
+                    for mark in self.metrics.marks(broken) {
+                        let from = self.at(column, y) + point(mark.start, under);
+                        let mark = Bounds::new(from, size(mark.end - mark.start, stroke));
+                        self.window.paint_quad(fill(mark, color));
+                    }
+                }
+            }
             Rule::Under(_) => line(under),
         }
     }
@@ -1259,4 +1372,21 @@ fn mods(held: &Modifiers) -> Mods {
 fn hsla(RgbColor { r, g, b }: RgbColor) -> Hsla {
     let [r, g, b] = [r, g, b].map(|part| f32::from(part) / 255.);
     Rgba { r, g, b, a: 1. }.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use hegel::generators::integers;
+
+    use super::*;
+
+    /// It stays for a beat after anything happens, then goes; each wait ends as the beat turns.
+    #[hegel::test]
+    fn a_cursor_blinks_from_when_it_was_lit(tc: hegel::TestCase) {
+        assert_eq!(beat(Duration::ZERO), Beat::On);
+        let lit = Duration::from_millis(tc.draw(integers::<u32>()).into());
+        let turned = lit + until_beat(lit);
+        assert!(turned > lit);
+        assert_ne!(beat(turned), beat(lit));
+    }
 }

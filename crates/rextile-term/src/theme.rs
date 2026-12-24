@@ -17,6 +17,8 @@ selection-background = 585b70
 /// In the order Ghostty reads them.
 const CONFIGS: [&str; 2] = ["config", "config.ghostty"];
 const THEME: &str = "theme";
+const BLINK: &str = "cursor-style-blink";
+const BELL: &str = "bell-features";
 const INCLUDE: &str = "config-file";
 /// Marks an include that may be missing.
 const OPTIONAL: char = '?';
@@ -26,6 +28,24 @@ const OPTIONAL: char = '?';
 pub enum Scheme {
     Light,
     Dark,
+}
+
+/// What a program's bell does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bell {
+    /// It marks the window's title.
+    pub title: bool,
+    /// The desktop makes its sound.
+    pub system: bool,
+}
+
+impl Default for Bell {
+    fn default() -> Self {
+        Self {
+            title: true,
+            system: false,
+        }
+    }
 }
 
 /// Where to look.
@@ -77,8 +97,36 @@ impl Source {
         found.map(|file| settings(&file))
     }
 
+    /// Whether the cursor blinks where the program doesn't say, as Ghostty's does.
+    pub fn blinks(config: &[Setting]) -> bool {
+        let set = config.iter().rfind(|(key, _)| key == BLINK);
+        set.is_none_or(|(_, value)| value != "false")
+    }
+
+    /// What a bell does, as Ghostty's `bell-features` says.
+    pub fn bell(config: &[Setting]) -> Bell {
+        let mut bell = Bell::default();
+        let Some((_, value)) = config.iter().rfind(|(key, _)| key == BELL) else {
+            return bell;
+        };
+        for feature in value.split(',').map(str::trim) {
+            let (feature, on) = match feature.strip_prefix("no-") {
+                Some(feature) => (feature, false),
+                None => (feature, true),
+            };
+            match feature {
+                "title" => bell.title = on,
+                "system" => bell.system = on,
+                "true" => (bell.title, bell.system) = (true, true),
+                "false" => (bell.title, bell.system) = (false, false),
+                _ => {}
+            }
+        }
+        bell
+    }
+
     /// Ghostty's config, with the files it includes after it.
-    fn config(&self) -> Vec<Setting> {
+    pub fn config(&self) -> Vec<Setting> {
         let mut files: VecDeque<PathBuf> = CONFIGS.map(|name| self.config.join(name)).into();
         let (mut read, mut all) = (Vec::new(), Vec::new());
         while let Some(path) = files.pop_front() {
@@ -142,6 +190,31 @@ mod tests {
             r: level,
             g: level,
             b: level,
+        }
+    }
+
+    #[test]
+    fn the_cursor_blinks_unless_told_not_to() {
+        for (file, blinks) in [
+            ("", true),
+            ("cursor-style-blink = false", false),
+            ("cursor-style-blink = false\ncursor-style-blink =", true),
+        ] {
+            assert_eq!(Source::blinks(&settings(file)), blinks, "{file}");
+        }
+    }
+
+    #[test]
+    fn a_bell_does_what_its_features_say() {
+        for (file, title, system) in [
+            ("", true, false),
+            ("bell-features =", true, false),
+            ("bell-features = system,no-title", false, true),
+            ("bell-features = no-attention, system", true, true),
+            ("bell-features = false", false, false),
+        ] {
+            let bell = Source::bell(&settings(file));
+            assert_eq!(bell, Bell { title, system }, "{file}");
         }
     }
 

@@ -1,15 +1,21 @@
 //! The font and the cells it makes, and where a word's glyphs go in them.
 
+use std::ops::Range;
+
 use anyhow::Result;
 use gpui::{
     Font, FontId, FontStyle, FontWeight, Pixels, SharedString, Size, TextSystem, font, px, size,
 };
-use rextile_vt::grid::Word;
+use rextile_vt::grid::{Underline, Word};
 use zed_font_kit::{family_name::FamilyName, properties::Properties, source::SystemSource};
 
 const FALLBACK: &str = "DejaVu Sans Mono";
 /// Its width is a cell's.
 const TYPICAL: char = 'M';
+/// Of a cell's width.
+const DASH: f32 = 0.6;
+/// From dot to dot, in strokes.
+const DOT_STEP: f32 = 2.;
 
 /// `wanted`, if it is installed; else the system's monospace font. gpui itself would fall back to a
 /// proportional one.
@@ -78,6 +84,20 @@ impl Metrics {
         }
         font
     }
+
+    /// The pieces of a dotted or dashed underline in each cell. They fall on whole device pixels.
+    pub fn marks(&self, under: Underline) -> Vec<Range<Pixels>> {
+        let strokes = (self.cell.width / self.stroke).floor();
+        let (length, every) = match under {
+            Underline::Dashed => ((strokes * DASH).round().max(1.), strokes),
+            _ => (1., DOT_STEP),
+        };
+        let count = (strokes / every).floor().max(1.) as u16;
+        let starts = (0..count).map(|mark| self.stroke * (f32::from(mark) * every));
+        starts
+            .map(|start| start..start + self.stroke * length)
+            .collect()
+    }
 }
 
 /// Where glyphs go, from the left edge of the terminal, given each one's column and where it was
@@ -133,6 +153,29 @@ mod tests {
     #[test]
     fn an_accent_stays_on_its_letter() {
         assert_eq!(placed(&[(0, 0.), (1, 9.), (1, 11.)]), [0., 8., 10.]);
+    }
+
+    /// So that no two touch, next to another cell's neither.
+    #[hegel::test]
+    fn an_underline_s_marks_stay_apart(tc: hegel::TestCase) {
+        let stroke = tc.draw(integers::<u8>().min_value(1).max_value(5));
+        let width = tc.draw(integers::<u8>().min_value(stroke * 3).max_value(60));
+        let metrics = Metrics {
+            regular: font("any"),
+            size: px(14.),
+            cell: size(px(width.into()), px(20.)),
+            baseline: px(15.),
+            stroke: px(stroke.into()),
+        };
+        for under in [Underline::Dotted, Underline::Dashed] {
+            let marks = metrics.marks(under);
+            let next = marks[0].start + metrics.cell.width;
+            let starts = marks.iter().skip(1).map(|mark| mark.start).chain([next]);
+            for (mark, start) in marks.iter().zip(starts) {
+                assert!(mark.end - mark.start >= metrics.stroke, "{marks:?}");
+                assert!(start > mark.end, "{under:?} {marks:?}");
+            }
+        }
     }
 
     /// However wide the font's glyphs are, cells don't drift.

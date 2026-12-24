@@ -146,6 +146,50 @@ fn without_focus_the_cursor_is_hollow_and_splits_nothing() {
     assert_eq!(frame.cursor.as_ref().unwrap().shape, Shape::Hollow);
 }
 
+/// Away, it hides nothing: the text under it is drawn as ever.
+#[test]
+fn a_blinking_cursor_goes_away_and_comes_back() {
+    let mut grid = grid("=>\x1b[D\x1b[1 q");
+    let mut at = |beat| {
+        grid.beat(beat);
+        let frame = grid.frame(Focus::Here).unwrap();
+        assert!(frame.blinks);
+        (frame.cursor.is_some(), frame.rows[0].words.len())
+    };
+    assert_eq!(at(Beat::On), (true, 2));
+    assert_eq!(at(Beat::Off), (false, 1));
+    assert_eq!(at(Beat::On), (true, 2));
+
+    // Without the focus it stays.
+    grid.beat(Beat::Off);
+    let frame = grid.frame(Focus::Elsewhere).unwrap();
+    assert!(!frame.blinks && frame.cursor.is_some());
+}
+
+#[test]
+fn the_cursor_blinks_as_the_program_says_or_else_the_user() {
+    for (output, usual, blinks) in [
+        ("", true, true),
+        ("", false, false),
+        ("\x1b[2 q", true, false),
+        ("\x1b[1 q", false, true),
+        ("\x1b[2 q\x1b[0 q", true, true),
+        ("\x1b[?25l", true, false),
+    ] {
+        let mut grid = grid(output);
+        grid.blink(usual).unwrap();
+        let frame = grid.frame(Focus::Here).unwrap();
+        assert_eq!(frame.blinks, blinks, "{output:?} {usual}");
+    }
+}
+
+#[test]
+fn a_bell_is_told() {
+    assert_eq!(grid("").write(b"a\x07b"), [Did::Rang]);
+    // This one ends a title.
+    assert_eq!(grid("").write(b"\x1b]2;title\x07"), []);
+}
+
 #[test]
 fn wide_characters_take_two_columns() {
     let row = row("\x1b[41m漢x\r\n");
