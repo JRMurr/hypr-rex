@@ -261,7 +261,7 @@ this in the Nix modules, and remove it to go back:
 ```nix
 services.rextile.term = {
   enable = true;
-  font = "Fira Code"; # by default the system's monospace font
+  font = "Fira Code"; # as `fc-list : family` names it; by default the system's monospace font
 };
 ```
 

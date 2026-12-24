@@ -11,8 +11,23 @@ const FALLBACK: &str = "DejaVu Sans Mono";
 /// Its width is a cell's.
 const TYPICAL: char = 'M';
 
+/// `wanted`, if it is installed; else the system's monospace font. gpui itself would fall back to a
+/// proportional one.
+pub fn family(wanted: Option<String>) -> SharedString {
+    let Some(wanted) = wanted else {
+        return default();
+    };
+    if SystemSource::new().select_family_by_name(&wanted).is_ok() {
+        return wanted.into();
+    }
+
+    let instead = default();
+    eprintln!("rextile-term: no font {wanted:?} here; using {instead:?}");
+    instead
+}
+
 /// The font the system uses where a monospace one is asked for.
-pub fn default() -> SharedString {
+fn default() -> SharedString {
     SystemSource::new()
         .select_best_match(&[FamilyName::Monospace], &Properties::new())
         .ok()
@@ -99,6 +114,17 @@ mod tests {
         let glyphs = glyphs.iter().map(|&(column, x)| (column, px(x)));
         let places = place(glyphs, CELL);
         places.into_iter().map(Pixels::as_f32).collect()
+    }
+
+    #[test]
+    fn a_font_that_isnt_installed_gives_way_to_the_systems() {
+        assert_eq!(family(Some("No Such Font".into())), default());
+    }
+
+    #[test]
+    fn an_installed_font_is_kept() {
+        let installed = default();
+        assert_eq!(family(Some(installed.to_string())), installed);
     }
 
     #[test]

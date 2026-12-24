@@ -49,7 +49,7 @@ fn main() -> Result<()> {
         id: args.block,
     };
     let font_size = px(args.font_size);
-    let family = args.font.map_or_else(font::default, Into::into);
+    let family = font::family(args.font);
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
