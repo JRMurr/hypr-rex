@@ -1,6 +1,11 @@
 //! A block's terminal as a window draws it: each row as words to shape, over fills and rules.
 
-use std::{ops::Range, time::Duration};
+use std::{
+    cell::{Ref, RefCell, RefMut},
+    ops::Range,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use anyhow::Result;
 use ghostty_vt::{
@@ -33,6 +38,8 @@ const PLAIN: &str = "text/plain";
 const PASTE_END: &str = "\x1b[201~";
 /// Room for a report of the focus, in bytes.
 const LONGEST_REPORT: usize = 8;
+/// How long a program may take to redraw before what it has done is shown, as in Ghostty.
+const LONGEST_REDRAW: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Size {
@@ -148,7 +155,17 @@ pub struct Grid {
     terminal: Terminal,
     size: Size,
     mouse: Mouse,
+    canvas: Rc<RefCell<Canvas>>,
+    /// `None` until known.
+    focus: Option<Focus>,
+}
+
+/// Where the terminal is drawn. Shared with the terminal, which has a frame drawn when a program
+/// begins to redraw: that one is shown until it is done.
+struct Canvas {
+    size: Size,
     theme: Theme,
+    focus: Focus,
     finder: Option<Finder>,
     state: RenderState,
     rows: RowIterator,
@@ -158,8 +175,8 @@ pub struct Grid {
     frame: Frame,
     /// The row that was drawn around the cursor.
     split: Option<u16>,
-    /// `None` until known.
-    focus: Option<Focus>,
+    /// When the program last began to redraw.
+    redrawing: Option<Instant>,
 }
 
 impl Grid {
@@ -180,18 +197,18 @@ impl Grid {
             rows: terminal.rows()?,
             cell: UNKNOWN_CELL,
         };
+        let canvas = Rc::new(RefCell::new(Canvas::new(size, theme)?));
+        let drawn = Rc::downgrade(&canvas);
+        terminal.set_render_hold(Some(Box::new(move |terminal, held| {
+            if let Some(canvas) = drawn.upgrade() {
+                canvas.borrow_mut().hold(terminal, held);
+            }
+        })));
         Ok(Self {
             terminal,
             size,
             mouse: Mouse::new()?,
-            theme,
-            finder: None,
-            state: RenderState::new()?,
-            rows: RowIterator::new()?,
-            cells: CellIterator::new()?,
-            album: Album::new()?,
-            frame: Frame::default(),
-            split: None,
+            canvas,
             focus: None,
         })
     }
@@ -200,11 +217,17 @@ impl Grid {
         &self.terminal
     }
 
+    /// Not to be kept while the terminal is written to, which may draw.
+    fn canvas(&self) -> RefMut<'_, Canvas> {
+        self.canvas.borrow_mut()
+    }
+
     /// Take on other colors.
     pub fn recolor(&mut self, theme: Theme) -> Result<()> {
         put_on(&mut self.terminal, &theme)?;
-        self.theme = theme;
-        self.frame.rows.clear();
+        let mut canvas = self.canvas();
+        canvas.theme = theme;
+        canvas.frame.rows.clear();
         Ok(())
     }
 
@@ -219,7 +242,8 @@ impl Grid {
 
     /// Show where `needle` is, scrollback included, and go to the newest. Case doesn't matter.
     pub fn find(&mut self, needle: &str) -> Result<()> {
-        let finder = match &mut self.finder {
+        let mut canvas = self.canvas();
+        let finder = match &mut canvas.finder {
             Some(finder) => finder,
             none => none.insert(Finder::new(&self.terminal)?),
         };
@@ -228,22 +252,24 @@ impl Grid {
 
     /// Go to the next place found.
     pub fn step(&mut self, step: Step) -> Result<()> {
-        match &mut self.finder {
+        match &mut self.canvas().finder {
             Some(finder) => finder.step(&self.terminal, step),
             None => Ok(()),
         }
     }
 
     pub fn found(&self) -> Result<Found> {
-        self.finder
+        self.canvas()
+            .finder
             .as_ref()
             .map_or(Ok(Found::default()), Finder::found)
     }
 
     pub fn stop_finding(&mut self) {
-        self.finder = None;
+        let mut canvas = self.canvas();
+        canvas.finder = None;
         // Drawn anew, without the marks.
-        self.frame.rows.clear();
+        canvas.frame.rows.clear();
     }
 
     /// Show a program's output. Gives what it copied.
@@ -259,6 +285,7 @@ impl Grid {
             .resize(size.columns, size.rows, width, height)?;
         self.terminal.events();
         self.size = size;
+        self.canvas().size = size;
         Ok(())
     }
 
@@ -334,12 +361,62 @@ impl Grid {
         Ok(due.map(Duration::from_millis))
     }
 
-    pub fn frame(&mut self, focus: Focus) -> Result<&Frame> {
+    pub fn frame(&mut self, focus: Focus) -> Result<Ref<'_, Frame>> {
+        let held = self.held()?.is_some();
+        let mut canvas = self.canvas();
+        canvas.focus = focus;
+        if !held || canvas.frame.rows.is_empty() {
+            canvas.draw(&self.terminal)?;
+        }
+        drop(canvas);
+        Ok(Ref::map(self.canvas.borrow(), |canvas| &canvas.frame))
+    }
+
+    /// How long the frame may stay as it is while the program redraws; `None` if it doesn't.
+    pub fn held(&self) -> Result<Option<Duration>> {
+        if !self.terminal.mode(Mode::SYNC_OUTPUT)? {
+            return Ok(None);
+        }
+        let since = self.canvas().redrawing;
+        let left = since.and_then(|since| LONGEST_REDRAW.checked_sub(since.elapsed()));
+        Ok(left.filter(|left| !left.is_zero()))
+    }
+}
+
+impl Canvas {
+    fn new(size: Size, theme: Theme) -> Result<Self> {
+        Ok(Self {
+            size,
+            theme,
+            focus: Focus::Elsewhere,
+            finder: None,
+            state: RenderState::new()?,
+            rows: RowIterator::new()?,
+            cells: CellIterator::new()?,
+            album: Album::new()?,
+            frame: Frame::default(),
+            split: None,
+            redrawing: None,
+        })
+    }
+
+    /// The program begins to redraw, or is done.
+    fn hold(&mut self, terminal: &Terminal, held: bool) {
+        self.redrawing = held.then(Instant::now);
+        if !held {
+            return;
+        }
+        if let Err(err) = self.draw(terminal) {
+            eprintln!("rextile: drawing a terminal: {err:#}");
+        }
+    }
+
+    fn draw(&mut self, terminal: &Terminal) -> Result<()> {
         let marks = match &mut self.finder {
-            Some(finder) => finder.marks(&self.terminal, self.size)?,
+            Some(finder) => finder.marks(terminal, self.size)?,
             None => Vec::new(),
         };
-        let snapshot = self.state.update(&self.terminal)?;
+        let snapshot = self.state.update(terminal)?;
         let colors = snapshot.colors()?;
         let palette = Palette(colors.palette);
         // Programs can change these.
@@ -349,7 +426,7 @@ impl Grid {
             background: colors.background,
             palette: &palette,
         };
-        let cursor = cursor(&snapshot, focus, colors.cursor.unwrap_or(inks.text))?;
+        let cursor = cursor(&snapshot, self.focus, colors.cursor.unwrap_or(inks.text))?;
         // Only a block hides the text under it, which is then drawn again on top.
         let split = cursor
             .as_ref()
@@ -391,7 +468,7 @@ impl Grid {
         self.split = split.map(|(row, _)| row);
         self.frame.background = inks.background;
         self.frame.cursor = cursor;
-        Ok(&self.frame)
+        Ok(())
     }
 }
 

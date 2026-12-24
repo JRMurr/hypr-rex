@@ -159,6 +159,35 @@ pub fn follow(server: Server, block: Block, size: Cells, theme: Theme) -> Ends {
     }
 }
 
+/// What the window asks, in order.
+struct Asked {
+    asked: mpsc::UnboundedReceiver<Input>,
+    /// Taken out already.
+    next: Option<Input>,
+}
+
+impl Asked {
+    /// The next thing asked. What was typed meanwhile comes as one: a distant Rex takes a while
+    /// to answer each, and a touchpad scrolls faster.
+    async fn next(&mut self) -> Option<Input> {
+        let mut input = match self.next.take() {
+            Some(input) => input,
+            None => self.asked.recv().await?,
+        };
+        while let Input::Typed(text) = &mut input {
+            match self.asked.try_recv() {
+                Ok(Input::Typed(more)) => text.push_str(&more),
+                Ok(other) => {
+                    self.next = Some(other);
+                    break;
+                }
+                Err(_) => break,
+            }
+        }
+        Some(input)
+    }
+}
+
 /// Does what the window asks.
 #[derive(Clone)]
 struct Asker {
@@ -174,8 +203,9 @@ struct Asker {
 impl Asker {
     /// In order, but for files: typing goes on while one is sent. What is typed while Rex is
     /// away is dropped: held, it would land in whatever runs once Rex is back.
-    async fn answer(mut self, mut asked: mpsc::UnboundedReceiver<Input>) {
-        while let Some(input) = asked.recv().await {
+    async fn answer(mut self, asked: mpsc::UnboundedReceiver<Input>) {
+        let mut asked = Asked { asked, next: None };
+        while let Some(input) = asked.next().await {
             let control = self.control.borrow().clone();
             match (input, control) {
                 (Input::Typed(text), Some(control)) => {
@@ -725,6 +755,30 @@ mod tests {
         ends.size.send_replace((100, 30));
         ends.input.send(Input::Claim).unwrap();
         called(&calls, ("resize", json!({"columns": 100, "rows": 30}))).await;
+    }
+
+    /// A swipe on a touchpad tells of more turns than there is time to ask Rex one by one.
+    #[tokio::test]
+    async fn what_piled_up_is_typed_at_once() {
+        const TURN: &str = "\x1b[<65;1;1M";
+        let (mut ends, calls) = linked("term-piles", |_| Play::Hold(Vec::new()));
+        while next(&mut ends).await != Update::Live(true) {}
+
+        for _ in 0..50 {
+            ends.input.send(Input::Typed(TURN.into())).unwrap();
+        }
+        ends.input.send(Input::Paste("text".into())).unwrap();
+        ends.input.send(Input::Typed("\r".into())).unwrap();
+        called(&calls, ("write", json!({"data": "\r"}))).await;
+
+        let mut calls = calls.lock().unwrap().clone();
+        calls.retain(|(name, _)| ["write", "input"].contains(&name.as_str()));
+        let expected = [
+            ("write", json!({"data": TURN.repeat(50)})),
+            ("input", json!({"parts": [{"paste": "text"}]})),
+            ("write", json!({"data": "\r"})),
+        ];
+        assert_eq!(calls, expected.map(|(name, args)| (name.into(), args)));
     }
 
     /// For Rex to tell programs that ask.

@@ -90,6 +90,8 @@ pub struct View {
     gallery: Gallery,
     /// Whether the next frame of a moving picture is awaited.
     playing: bool,
+    /// Whether a redraw that may take too long is awaited.
+    waiting: bool,
     /// Whether what is shown is up to date.
     live: bool,
 
@@ -191,6 +193,7 @@ impl View {
             grid: None,
             gallery: Gallery::default(),
             playing: false,
+            waiting: false,
             live: false,
             keyboard: Keyboard::new()?,
             focus,
@@ -804,6 +807,26 @@ impl View {
         Ok(())
     }
 
+    /// Show what a program has redrawn once it takes too long.
+    fn wait(&mut self, cx: &mut Context<Self>) -> Result<()> {
+        let held = self.grid.as_ref().map_or(Ok(None), Grid::held)?;
+        let Some(left) = held.filter(|_| !self.waiting) else {
+            return Ok(());
+        };
+
+        self.waiting = true;
+        cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(left).await;
+            // Fails once the window is gone.
+            let _ = view.update(cx, |view, cx| {
+                view.waiting = false;
+                cx.notify();
+            });
+        })
+        .detach();
+        Ok(())
+    }
+
     fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window) -> Result<()> {
         let link = self.link();
         let (Some(grid), Some((_, metrics))) = (&mut self.grid, &self.metrics) else {
@@ -956,6 +979,7 @@ impl Render for View {
                     Some(err) => Err(err),
                     None => painted.update(cx, |view, cx| {
                         view.play(cx)?;
+                        view.wait(cx)?;
                         view.paint(bounds, window)
                     }),
                 };

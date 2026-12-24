@@ -53,6 +53,40 @@ fn a_ligature_s_cells_stay_in_one_word() {
     );
 }
 
+/// Programs mark where a redraw begins and ends, so that none is shown half done.
+#[test]
+fn a_redraw_shows_once_it_is_whole() {
+    let mut grid = grid("old");
+    let mut shown = |output: &str| {
+        grid.write(output.as_bytes());
+        grid.frame(Focus::Here).unwrap().rows[0].words[0]
+            .text
+            .clone()
+    };
+    assert_eq!(shown(""), "old");
+    assert_eq!(shown("\x1b[?2026h\rnew"), "old");
+    assert_eq!(shown("er\x1b[?2026l"), "newer");
+    // The next one can begin before the last was ever shown.
+    assert_eq!(
+        shown("\x1b[?2026h\rnewest\x1b[?2026l\x1b[?2026h\r\x1b[K"),
+        "newest"
+    );
+}
+
+#[test]
+fn a_redraw_that_takes_too_long_shows() {
+    let mut grid = grid("old");
+    grid.write(b"\x1b[?2026h\rnew");
+    assert!(grid.held().unwrap().is_some());
+
+    grid.canvas().redrawing = Some(Instant::now() - LONGEST_REDRAW);
+    assert_eq!(grid.held().unwrap(), None);
+    assert_eq!(
+        texts(&grid.frame(Focus::Here).unwrap().rows[0]),
+        [(0, "new")]
+    );
+}
+
 #[test]
 fn a_change_of_look_splits_a_word() {
     let row = row("-\x1b[38;2;255;0;0m>\r\n");
@@ -224,7 +258,10 @@ fn a_frame_doesnt_depend_on_earlier_ones(tc: hegel::TestCase) {
         let focus = tc.draw(sampled_from(vec![Focus::Here, Focus::Elsewhere]));
         kept.write(output.as_bytes());
         all.push_str(&output);
-        assert_eq!(kept.frame(focus).unwrap(), grid(&all).frame(focus).unwrap());
+        assert_eq!(
+            *kept.frame(focus).unwrap(),
+            *grid(&all).frame(focus).unwrap()
+        );
     }
 }
 
