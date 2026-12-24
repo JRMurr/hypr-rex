@@ -4,9 +4,17 @@
   pkgs,
   rex,
   module,
+  terminal,
 }:
 let
-  base = import ./base.nix { inherit pkgs rex module; };
+  base = import ./base.nix {
+    inherit
+      pkgs
+      rex
+      module
+      terminal
+      ;
+  };
 
   settings = (pkgs.formats.json { }).generate "settings.json" {
     configVersion = 42;
@@ -38,7 +46,7 @@ let
   '';
 in
 pkgs.testers.runNixOSTest {
-  name = "rextile-vm-dms";
+  name = "rextile-vm-dms-${terminal}";
 
   nodes.machine = {
     imports = [ base.machine ];

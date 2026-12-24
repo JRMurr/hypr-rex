@@ -7,22 +7,29 @@
   module,
   # Those of rextile-mount, which need FUSE.
   mountTests,
-  # What shows the file browser: "kitty" or "rextile-term".
-  terminal ? "kitty",
+  terminal,
 }:
 let
   inherit (pkgs) lib;
 
-  # What shows Rex's file browser on this machine. Ghostty 1.4 takes no part in drags.
+  # What shows Rex's file browser on this machine. Ghostty 1.4 takes no part in drags: kitty
+  # stands in for it.
   browser =
     machine:
     {
-      kitty = ''${lib.getExe pkgs.kitty} --class "$REXTILE_CLASS" rextile pane "$REX_SESSION" "$REX_BLOCK"'';
+      ghostty = ''${lib.getExe pkgs.kitty} --class "$REXTILE_CLASS" rextile pane "$REX_SESSION" "$REX_BLOCK"'';
       rextile-term = lib.getExe' machine.services.rextile.term.package "rextile-term";
     }
     .${terminal};
 
-  base = import ./base.nix { inherit pkgs rex module; };
+  base = import ./base.nix {
+    inherit
+      pkgs
+      rex
+      module
+      terminal
+      ;
+  };
 
   # Not a socket, so rextile takes its files for another machine's.
   remoteUrl = "http://127.0.0.1:7999";

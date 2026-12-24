@@ -138,13 +138,13 @@ in
 
   vm =
     command "vm" { description = "VM test: Hyprland, Ghostty, Rex and the daemon in QEMU"; } ''
-      nix build .#checks.x86_64-linux.vm -L --no-link "$@"
+      nix build .#checks.x86_64-linux.vm-hyprland -L --no-link "$@"
     ''
     // {
       shell =
         command "vm-shell" { description = "start the VM test's Python driver, VM kept running"; }
           ''
-            nix run .#checks.x86_64-linux.vm.driverInteractive -- "$@"
+            nix run .#checks.x86_64-linux.vm-hyprland.driverInteractive -- "$@"
           '';
     };
 

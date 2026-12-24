@@ -4,15 +4,21 @@
   pkgs,
   rex,
   module,
+  terminal,
 }:
 let
   base = import ./base.nix {
-    inherit pkgs rex module;
+    inherit
+      pkgs
+      rex
+      module
+      terminal
+      ;
     hyprlandConfig = ./desk.lua;
   };
 in
 pkgs.testers.runNixOSTest {
-  name = "rextile-vm-mouse";
+  name = "rextile-vm-mouse-${terminal}";
 
   nodes.machine = {
     imports = [ base.machine ];
@@ -20,7 +26,7 @@ pkgs.testers.runNixOSTest {
       enable = true;
       settings = {
         server = base.rexSocket;
-        # Room for Ghostty under QEMU without KVM; see SLOW.
+        # Room for the terminal under QEMU without KVM; see SLOW.
         spawn_timeout_secs = 300;
       };
     };

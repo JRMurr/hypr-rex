@@ -4,13 +4,21 @@
   pkgs,
   rex,
   module,
+  terminal,
 }:
 let
-  base = import ./base.nix { inherit pkgs rex module; };
+  base = import ./base.nix {
+    inherit
+      pkgs
+      rex
+      module
+      terminal
+      ;
+  };
   keys = import "${pkgs.path}/nixos/tests/ssh-keys.nix" pkgs;
 in
 pkgs.testers.runNixOSTest {
-  name = "rextile-vm-ssh";
+  name = "rextile-vm-ssh-${terminal}";
 
   nodes.machine = {
     imports = [ base.machine ];

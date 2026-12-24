@@ -1,15 +1,19 @@
-# NixOS VM test: the daemon under sway, with Ghostty and a Rex server in QEMU. Run with
+# NixOS VM test: the daemon under sway, with a terminal and a Rex server in QEMU. Run with
 # `nix build .#checks.x86_64-linux.vm-sway -L`.
 {
   pkgs,
   rex,
   module,
-  # What shows panes and questions: "ghostty" or "rextile-term".
-  terminal ? "ghostty",
+  terminal,
 }:
 let
   base = import ./base.nix {
-    inherit pkgs rex module;
+    inherit
+      pkgs
+      rex
+      module
+      terminal
+      ;
     compositor = "sway";
   };
 
@@ -48,13 +52,12 @@ let
   '';
 in
 pkgs.testers.runNixOSTest {
-  name = "rextile-vm-sway${pkgs.lib.optionalString (terminal != "ghostty") "-${terminal}"}";
+  name = "rextile-vm-sway-${terminal}";
 
   nodes.machine = {
     imports = [ base.machine ];
     services.rextile = {
       enable = true;
-      term.enable = terminal == "rextile-term";
       settings = {
         server = base.rexSocket;
         menu = "${base.stubPicker}";

@@ -5,11 +5,17 @@
   pkgs,
   rex,
   module,
-  # What shows panes and questions: "ghostty" or "rextile-term".
-  terminal ? "ghostty",
+  terminal,
 }:
 let
-  base = import ./base.nix { inherit pkgs rex module; };
+  base = import ./base.nix {
+    inherit
+      pkgs
+      rex
+      module
+      terminal
+      ;
+  };
   inherit (base) atticSocket;
   # Actions that ask, each failing unless the answer is the one the test gives.
   actions = pkgs.writeText "init.lua" ''
@@ -37,13 +43,12 @@ let
   '';
 in
 pkgs.testers.runNixOSTest {
-  name = "rextile-vm-open${pkgs.lib.optionalString (terminal != "ghostty") "-${terminal}"}";
+  name = "rextile-vm-open-${terminal}";
 
   nodes.machine = {
     imports = [ base.machine ];
     services.rextile = {
       enable = true;
-      term.enable = terminal == "rextile-term";
       settings = {
         server = base.rexSocket;
         menu = "${base.stubPicker}";

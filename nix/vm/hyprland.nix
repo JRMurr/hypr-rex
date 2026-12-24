@@ -1,15 +1,21 @@
-# NixOS VM test: Hyprland, Ghostty, a Rex server and the rextile daemon in QEMU, checking
-# the daemon's behavior. Run with `nix build .#checks.x86_64-linux.vm -L`;
+# NixOS VM test: Hyprland, a terminal, a Rex server and the rextile daemon in QEMU, checking
+# the daemon's behavior. Run with `nix build .#checks.x86_64-linux.vm-hyprland -L`;
 # `.driverInteractive` gives a Python shell into the running VM.
 {
   pkgs,
   rex,
   module,
-  # What shows panes and questions: "ghostty" or "rextile-term".
-  terminal ? "ghostty",
+  terminal,
 }:
 let
-  base = import ./base.nix { inherit pkgs rex module; };
+  base = import ./base.nix {
+    inherit
+      pkgs
+      rex
+      module
+      terminal
+      ;
+  };
   inherit (base)
     runtimeDir
     rexSocket
@@ -82,7 +88,7 @@ let
   '';
 in
 pkgs.testers.runNixOSTest {
-  name = "rextile-vm${pkgs.lib.optionalString (terminal != "ghostty") "-${terminal}"}";
+  name = "rextile-vm-hyprland-${terminal}";
 
   nodes.machine =
     { ... }:
@@ -94,7 +100,6 @@ pkgs.testers.runNixOSTest {
 
       services.rextile = {
         enable = true;
-        term.enable = terminal == "rextile-term";
         settings = {
           server = rexSocket;
           menu = "${stubPicker}";

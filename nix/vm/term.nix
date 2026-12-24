@@ -6,7 +6,10 @@
   module,
 }:
 let
-  base = import ./base.nix { inherit pkgs rex module; };
+  base = import ./base.nix {
+    inherit pkgs rex module;
+    terminal = "rextile-term";
+  };
 in
 pkgs.testers.runNixOSTest {
   name = "rextile-vm-term";
@@ -15,10 +18,7 @@ pkgs.testers.runNixOSTest {
     imports = [ base.machine ];
     services.rextile = {
       enable = true;
-      term = {
-        enable = true;
-        theme = "Nord";
-      };
+      term.theme = "Nord";
       settings = {
         server = base.rexSocket;
         spawn_timeout_secs = 300;

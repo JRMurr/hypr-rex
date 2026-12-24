@@ -6,6 +6,8 @@
   module,
   # "hyprland" or "sway".
   compositor ? "hyprland",
+  # What shows the panes: "ghostty" or "rextile-term".
+  terminal,
   hyprlandConfig ? ./hyprland.lua,
 }:
 let
@@ -87,6 +89,7 @@ in
 
   machine = {
     imports = [ module ];
+    services.rextile.term.enable = terminal == "rextile-term";
 
     virtualisation = {
       memorySize = 4096;
