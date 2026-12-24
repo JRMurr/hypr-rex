@@ -651,8 +651,11 @@ async fn the_configured_server_asks_once() {
     })
     .await;
 
-    rig.until(|listing| listing.contains(r#"{"connected":true,"label":"desk"}"#))
-        .await;
+    rig.until(|listing| {
+        let listing: Value = serde_json::from_str(listing).unwrap();
+        listing["hosts"][0] == json!({"label": "desk", "connected": true})
+    })
+    .await;
     // The second would have come right after the host did.
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(rig.wm.popups().len(), 1);
