@@ -4,6 +4,16 @@ members = [
   "crates/rex-fake",
   "crates/rextile",
   "crates/rextile-mount",
+  "crates/rextile-term",
+  "crates/rextile-vt",
+  "crates/rextile-wm",
+]
+# Not rextile-term: gpui takes minutes to build.
+default-members = [
+  "crates/rex-client",
+  "crates/rex-fake",
+  "crates/rextile",
+  "crates/rextile-mount",
   "crates/rextile-vt",
   "crates/rextile-wm",
 ]

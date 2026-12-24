@@ -8,6 +8,24 @@
 }:
 let
   toml = pkgs.formats.toml { };
+
+  # The type of a pane that runs a shell or a command.
+  shell = "com.superlogical.terminal.shell";
+  termCommand = lib.escapeShellArgs (
+    [ (lib.getExe' cfg.term.package "rextile-term") ]
+    ++ lib.optionals (cfg.term.font != null) [
+      "--font"
+      cfg.term.font
+    ]
+    ++ [
+      "--font-size"
+      (toString cfg.term.fontSize)
+    ]
+  );
+  defaults = {
+    terminal = lib.getExe cfg.terminal;
+  }
+  // lib.optionalAttrs cfg.term.enable { programs.${shell} = termCommand; };
 in
 {
   options = {
@@ -21,6 +39,29 @@ in
 
     terminal = lib.mkPackageOption pkgs "ghostty" {
       extraDescription = "Each Rex block opens in it with options only Ghostty takes, so it must be a Ghostty.";
+    };
+
+    term = {
+      enable = lib.mkEnableOption "rextile's own terminal for shells, in place of Ghostty. It is experimental: it has no mouse, selection, clipboard, scrollback or images yet";
+
+      package = lib.mkOption {
+        type = lib.types.package;
+        default = self.packages.${pkgs.stdenv.hostPlatform.system}.term;
+        description = "The package that has `rextile-term`.";
+      };
+
+      font = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "Fira Code";
+        description = "Its font's family; `null` for the system's monospace font.";
+      };
+
+      fontSize = lib.mkOption {
+        type = lib.types.numbers.positive;
+        default = 14;
+        description = "Its font's size, in pixels.";
+      };
     };
 
     mount = {
@@ -44,5 +85,5 @@ in
   };
 
   # The daemon's config.toml.
-  configFile = toml.generate "rextile.toml" ({ terminal = lib.getExe cfg.terminal; } // cfg.settings);
+  configFile = toml.generate "rextile.toml" (lib.recursiveUpdate defaults cfg.settings);
 }

@@ -284,7 +284,7 @@ fn write_mode(mode: Mode, value: bool, out: &mut Vec<u8>) {
 }
 
 /// The snapshot at the start of `stream` and its length; `None` if `stream` ends before it does.
-fn decode(stream: &[u8]) -> Result<Option<(Terminal, usize)>> {
+pub(crate) fn decode(stream: &[u8]) -> Result<Option<(Terminal, usize)>> {
     // The decoder calls a source that ends early as invalid as a damaged one, but reports one
     // that fails apart.
     let mut decoder = Decoder::new(Arriving(stream))?;

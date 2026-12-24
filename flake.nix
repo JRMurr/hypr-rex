@@ -92,7 +92,8 @@
             pkgs.nixfmt
           ]
           ++ ghostty.inputs.nativeBuildInputs
-          ++ ghostty.inputs.buildInputs;
+          ++ ghostty.inputs.buildInputs
+          ++ rustAttrs.gpui.libraries;
 
           # tix stubs for commands.nix, pinned to the locked nargs (see tix.toml).
           shellHook = ''
@@ -107,6 +108,7 @@
         };
         packages.crate2nix = rustAttrs.crate2nix;
         packages.mount = rustAttrs.mount;
+        packages.term = rustAttrs.term;
 
         checks =
           rustAttrs.checks

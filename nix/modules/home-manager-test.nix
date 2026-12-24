@@ -28,6 +28,10 @@ let
             enable = true;
             inherit terminal;
             mount.enable = true;
+            term = {
+              enable = true;
+              font = "Fira Code";
+            };
             settings = {
               inherit server;
               programs."com.superlogical.viewer.file" = "my-viewer";
@@ -66,6 +70,9 @@ pkgs.runCommand "rextile-hm-module" { } ''
   grep -qx 'server = "${server}"' $config
 
   grep -qx '"com.superlogical.viewer.file" = "my-viewer"' $config
+
+  # Beside the user's own programs.
+  grep -q "^\"com.superlogical.terminal.shell\" = .*/bin/rextile-term --font 'Fira Code' --font-size 14" $config
 
   test -x ${home.config.home.path}/bin/rextile
   test -x ${home.config.home.path}/bin/rex-or

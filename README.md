@@ -254,6 +254,21 @@ shells:
 "com.superlogical.fs.browser" = 'kitty --class "$REXTILE_CLASS" rextile pane "$REX_SESSION" "$REX_BLOCK"'
 ```
 
+rextile has a terminal of its own, `rextile-term`, which will one day replace Ghostty. It draws
+ligatures, but has no mouse, selection, clipboard, scrollback or images yet. To try it for shells, set
+this in the Nix modules, and remove it to go back:
+
+```nix
+services.rextile.term = {
+  enable = true;
+  font = "Fira Code"; # by default the system's monospace font
+};
+```
+
+Elsewhere, build it with `cargo build --release -p rextile-term`, which needs the development packages
+of Wayland, xkbcommon, Fontconfig and FreeType, and name it for `com.superlogical.terminal.shell` in
+`[programs]`.
+
 To drag files out of another machine's folders, you also need `rextile-mount`, the flake's `mount`
 package, on your `PATH`. It shows them in a folder here, and copies them once an app reads them. In
 the Nix modules, set `services.rextile.mount.enable = true`. It needs `fusermount3`: the NixOS module
