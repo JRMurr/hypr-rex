@@ -1,5 +1,5 @@
 # Home-manager module check: builds a home with the daemon enabled and asserts its unit
-# and config file.
+# and config file, and that one without rextile-term needn't build gpui.
 {
   pkgs,
   home-manager,
@@ -12,7 +12,7 @@ let
 
   # As within a NixOS configuration, or `null` for home-manager by itself.
   homeOn =
-    nixosConfig:
+    nixosConfig: term:
     home-manager.lib.homeManagerConfiguration {
       inherit pkgs;
       extraSpecialArgs = { inherit nixosConfig; };
@@ -28,11 +28,7 @@ let
             enable = true;
             inherit terminal;
             mount.enable = true;
-            term = {
-              enable = true;
-              font = "Fira Code";
-              theme = "Nord";
-            };
+            inherit term;
             settings = {
               inherit server;
               programs."com.superlogical.viewer.file" = "my-viewer";
@@ -41,7 +37,12 @@ let
         }
       ];
     };
-  home = homeOn null;
+  term = {
+    enable = true;
+    font = "Fira Code";
+    theme = "Nord";
+  };
+  home = homeOn null term;
   files = home.config.home-files;
 
   # What the module warns of on a NixOS with or without FUSE.
@@ -54,7 +55,11 @@ let
         home-manager.useUserPackages = false;
       };
     in
-    (homeOn nixos).config.warnings;
+    (homeOn nixos term).config.warnings;
+
+  # The home's derivation, not built here.
+  recipe = home: builtins.unsafeDiscardOutputDependency home.activationPackage.drvPath;
+  plain = homeOn null { };
 in
 assert home.config.warnings == [ ];
 assert warnings true == [ ];
@@ -76,5 +81,24 @@ pkgs.runCommand "rextile-hm-module" { } ''
   test -x ${home.config.home.path}/bin/rextile
   test -x ${home.config.home.path}/bin/rex-or
   test -x ${home.config.home.path}/bin/rextile-mount
+
+  # What building a derivation may build.
+  parts() {
+    echo "$1" > new
+    : > all
+    while [ -s new ]; do
+      sort -u all new -o all
+      xargs grep -oh '/nix/store/[^"]*\.drv' < new | sort -u | comm -23 - all > next
+      mv next new
+    done
+    cat all
+  }
+
+  # gpui takes minutes to build, and only rextile-term needs it.
+  parts ${recipe home} | grep gpui > /dev/null
+  if parts ${recipe plain} | grep gpui; then
+    echo 'a home without rextile-term builds these' >&2
+    exit 1
+  fi
   touch $out
 ''
