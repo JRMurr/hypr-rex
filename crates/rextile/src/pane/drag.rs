@@ -10,7 +10,7 @@ use rex_client::{
     Server,
     control::{Block, Control},
 };
-use rextile_pane::drag::{self as files, FILE_SCHEME, Offer, Place, Role, path};
+use rextile_pane::drag::{self as files, FILE_SCHEME, News, Offer, Place, Role, path};
 use rextile_vt::drag::{self, Cell, End, Event, Files, Verdict};
 use tokio::sync::mpsc;
 
@@ -81,9 +81,9 @@ impl Drags {
         match event {
             Event::Grabbed(at) => {
                 let files = self.files(place, control, block);
-                let troubles = self.troubles();
+                let news = self.news();
                 self.spawn(async move {
-                    let offer = files.grab(at, troubles).await?;
+                    let offer = files.grab(at, news).await?;
                     Ok(offer.map(Outcome::Offer))
                 });
             }
@@ -164,17 +164,20 @@ impl Drags {
         }
     }
 
-    /// Where to tell what goes wrong with an offer later.
-    fn troubles(&self) -> mpsc::UnboundedSender<String> {
-        let (troubles, mut told) = mpsc::unbounded_channel();
+    /// Where to tell what becomes of an offer. Only troubles are worth a notification.
+    fn news(&self) -> mpsc::UnboundedSender<News> {
+        let (news, mut told) = mpsc::unbounded_channel();
         let outcomes = self.outcomes.clone();
         tokio::spawn(async move {
-            while let Some(trouble) = told.recv().await {
+            while let Some(news) = told.recv().await {
+                let News::Trouble(trouble) = news else {
+                    continue;
+                };
                 // Fails only once the pane is gone.
                 let _ = outcomes.send(Outcome::Say(trouble));
             }
         });
-        troubles
+        news
     }
 
     fn spawn(&self, work: impl Future<Output = Result<Option<Outcome>>> + Send + 'static) {

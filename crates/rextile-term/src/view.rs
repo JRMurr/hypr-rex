@@ -153,6 +153,8 @@ struct Dragged(WeakEntity<View>);
 /// A line over the terminal.
 enum Notice {
     Sending,
+    /// The files of a drag, with how far they are.
+    Copying(String),
     /// Until the next key or click.
     Said(String),
     /// Likewise.
@@ -299,6 +301,12 @@ impl View {
             Update::Part(part) => self.part = Some(part),
             Update::Sent(Upload::Begun) => self.notice = Some(Notice::Sending),
             Update::Sent(Upload::Done) => self.notice = None,
+            Update::Copying(what) => self.notice = Some(Notice::Copying(what)),
+            Update::Copied => {
+                if matches!(self.notice, Some(Notice::Copying(_))) {
+                    self.notice = None;
+                }
+            }
             Update::Said(what) => self.notice = Some(Notice::Said(what)),
             Update::Failed(why) => self.notice = Some(Notice::Failed(why)),
             Update::Closed => window.remove_window(),
@@ -1054,7 +1062,9 @@ impl Render for View {
         let line = match (&self.bar, &self.notice) {
             (Some(bar), _) => Some(self.line().children(self.lines(bar))),
             (None, Some(Notice::Sending)) => Some(self.line().child(SENDING)),
-            (None, Some(Notice::Said(what))) => Some(self.line().child(what.clone())),
+            (None, Some(Notice::Copying(what) | Notice::Said(what))) => {
+                Some(self.line().child(what.clone()))
+            }
             (None, Some(Notice::Failed(why))) => {
                 Some(self.line().text_color(self.problem()).child(why.clone()))
             }

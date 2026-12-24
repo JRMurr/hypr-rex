@@ -17,4 +17,5 @@ tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "
 uuid.workspace = true
 
 [dev-dependencies]
+hegeltest.workspace = true
 rex-fake.workspace = true

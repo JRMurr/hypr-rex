@@ -296,10 +296,11 @@ Elsewhere, build it with `cargo build --release -p rextile-term`, which needs th
 of Wayland, xkbcommon, Fontconfig and FreeType, and set `term` to it.
 
 To drag files out of another machine's folders, you also need `rextile-mount`, the flake's `mount`
-package, on your `PATH`. It shows them in a folder here, and copies them once an app reads them. In
-the Nix modules, set `services.rextile.mount.enable = true`. It needs `fusermount3`: the NixOS module
-installs it, and with home-manager on NixOS you set `programs.fuse.enable = true` yourself, unless
-your desktop already does. `rex cp` works without any of this.
+package, on your `PATH`. It shows them in a folder here, and copies them once an app reads them;
+`rextile-term` shows how far that is. A file that takes over a second to copy loses its mode and
+time. In the Nix modules, set `services.rextile.mount.enable = true`. It needs `fusermount3`: the
+NixOS module installs it, and with home-manager on NixOS you set `programs.fuse.enable = true`
+yourself, unless your desktop already does. `rex cp` works without any of this.
 
 A program's window must take `$REXTILE_CLASS` as its Wayland app ID: that is how rextile places it.
 `$REX_SERVER`, `$REX_SESSION` and `$REX_BLOCK` name its pane, so `rex` commands act on it and

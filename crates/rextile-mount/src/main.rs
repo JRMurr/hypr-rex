@@ -1,8 +1,8 @@
 //! A read-only folder with files of another machine, copied here once something reads them. So
 //! `rextile pane` can start a drag of any size at once.
 //!
-//! The first line it prints is the folder's path. Any other line is what went wrong. The folder
-//! lasts while stdin is open, and then until nothing has used it for a while.
+//! The first line it prints is the folder's path. Any other line is what went wrong, or with
+//! `--progress` a [`Progress`]. The folder lasts while stdin is open, and then until nothing has used it for a while.
 
 mod mount;
 mod tree;
@@ -14,11 +14,14 @@ use std::future::pending;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
-use rex_client::{Server, cp};
+use rex_client::{
+    Server,
+    cp::{self, Progress},
+};
 use tokio::{
     signal::unix::{Signal, SignalKind, signal},
     sync::mpsc,
@@ -31,6 +34,10 @@ use tree::{Item, Tree};
 /// already taken before they read.
 const IDLE_MS: u64 = 10 * 60 * 1000;
 const IDLE_CHECK: Duration = Duration::from_secs(10);
+/// Between two tellings of the progress.
+const TELL_EACH: Duration = Duration::from_millis(250);
+/// How many times longer to rest than it took to count what a big folder has.
+const REST: u32 = 10;
 
 #[derive(Parser)]
 #[command(about = "Show another machine's files in a folder, copied once they are read")]
@@ -40,6 +47,9 @@ struct Cli {
     endpoints: Vec<String>,
     /// JSON list of the files, each with its `kind`, `path` and `size`.
     items: String,
+    /// Tell how far the copies are.
+    #[arg(long)]
+    progress: bool,
     /// For tests.
     #[arg(long, hide = true, default_value_t = IDLE_MS)]
     idle_ms: u64,
@@ -95,27 +105,64 @@ async fn serve(cli: Cli) -> Result<()> {
         () = ends.wait() => {}
         () = unused(&tree, Duration::from_millis(cli.idle_ms)) => {}
         // Dropped with the rest, which stops `rex cp`.
-        never = copy(server, args, wanted) => match never {},
+        never = copy(server, args, cli.progress.then_some(&*folders.copies), wanted) => match never {},
     }
     drop(mounted);
     Ok(())
 }
 
-/// Copy the files when the tree wants them.
+/// Copy the files when the tree wants them. Tells how much `counted` has meanwhile.
 async fn copy(
     server: Server,
     args: Vec<OsString>,
+    counted: Option<&Path>,
     mut wanted: mpsc::UnboundedReceiver<std::sync::mpsc::Sender<bool>>,
 ) -> Infallible {
     while let Some(copied) = wanted.recv().await {
-        let done = cp::run(&server, &args).await;
+        let copying = cp::run(&server, &args);
+        let done = match counted {
+            Some(folder) => tokio::select! {
+                done = copying => done,
+                never = count(folder) => match never {},
+            },
+            None => copying.await,
+        };
         if let Err(err) = &done {
             tell(&format!("{err:#}"));
+        }
+        if counted.is_some() {
+            tell_progress(Progress::Over);
         }
         // The tree waits for it.
         let _ = copied.send(done.is_ok());
     }
     pending().await
+}
+
+async fn count(folder: &Path) -> Infallible {
+    let mut rest = TELL_EACH;
+    loop {
+        sleep(rest).await;
+        let begun = Instant::now();
+        tell_progress(Progress::Copying(size(folder)));
+        rest = TELL_EACH.max(begun.elapsed() * REST);
+    }
+}
+
+fn tell_progress(progress: Progress) {
+    tell(&serde_json::to_string(&progress).unwrap_or_default());
+}
+
+/// Of all files in a folder, as far as they can be read.
+fn size(folder: &Path) -> u64 {
+    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+    entries
+        .filter_map(|entry| Some((entry.path(), entry.metadata().ok()?)))
+        .map(|(path, metadata)| match metadata.is_dir() {
+            true => size(&path),
+            false => metadata.len(),
+        })
+        .sum()
 }
 
 /// Until nothing has used the files for `patience`, counted from the end of the drag.

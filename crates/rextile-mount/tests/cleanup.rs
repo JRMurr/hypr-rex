@@ -75,8 +75,10 @@ fn start(home: &Path, copying: Copying) -> Rig {
         Copying::Hangs => "exec sleep 60",
         Copying::Pauses => {
             r#"for to; do :; done
-            half() { head -c 1048576 /dev/zero | tr '\0' "$1" >> "$to/disk.img"; }
-            half a; until [ -e "$(dirname "$0")/go" ]; do sleep 0.01; done; half b"#
+            half() { head -c 1048576 /dev/zero | tr '\0' "$1" >> "$parts/disk.img"; }
+            parts="$to/.rex-fs-A1"; mkdir "$parts"
+            half a; until [ -e "$(dirname "$0")/go" ]; do sleep 0.01; done; half b
+            mv "$parts/disk.img" "$to"; rmdir "$parts""#
         }
     };
     let size = if copying == Copying::Pauses {
@@ -95,7 +97,13 @@ fn start(home: &Path, copying: Copying) -> Rig {
 
     let path = format!("{}:{}", home.display(), std::env::var("PATH").unwrap());
     let mut mount = Command::new(env!("CARGO_BIN_EXE_rextile-mount"))
-        .args(["--endpoint", "unix:///nowhere", &items, "--idle-ms"])
+        .args([
+            "--endpoint",
+            "unix:///nowhere",
+            &items,
+            "--progress",
+            "--idle-ms",
+        ])
         .arg(IDLE.as_millis().to_string())
         .env("PATH", path)
         .env("XDG_RUNTIME_DIR", home.join("run"))
@@ -291,11 +299,15 @@ fn a_big_file_is_read_while_it_is_copied() {
     let mut half = vec![0; HALF];
     disk.read_exact(&mut half).unwrap();
     assert!(rig.is_copying());
+    let mut told = BufReader::new(rig.mount.stdout.take().unwrap()).lines();
+    let mut tells = |line: String| told.any(|told| told.unwrap() == line);
+    assert!(tells(format!(r#"{{"copying":{HALF}}}"#)));
 
     fs::write(home.join("go"), "").unwrap();
     let mut rest = Vec::new();
     disk.read_to_end(&mut rest).unwrap();
     assert_eq!((half, rest), (vec![b'a'; HALF], vec![b'b'; HALF]));
+    assert!(tells(r#""over""#.into()));
     drop((disk, rig.mount.stdin.take()));
     rig.wait();
 }

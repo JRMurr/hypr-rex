@@ -16,7 +16,7 @@ use rex_client::{
 };
 use rextile_pane::{
     call::Call,
-    drag::{Files, Offer, Part, Place, Role as Drags, part},
+    drag::{Files, News, Offer, Part, Place, Role as Drags, part},
     ipc::{self, Open, Request},
     session::{Change, arrival, change, labels},
 };
@@ -56,6 +56,10 @@ pub enum Update {
     /// How it takes part in drags.
     Part(Part),
     Sent(Upload),
+    /// How far a drag's files are.
+    Copying(String),
+    /// They are here, or won't come.
+    Copied,
     /// Something the user asked for is done.
     Said(String),
     /// Why something the user asked for wasn't done.
@@ -307,8 +311,8 @@ impl Asker {
         let Some(part) = *self.part.borrow() else {
             return;
         };
-        let (troubles, mut told) = mpsc::unbounded_channel();
-        match self.files(control, part.place).grab(at, troubles).await {
+        let (news, mut told) = mpsc::unbounded_channel();
+        match self.files(control, part.place).grab(at, news).await {
             Ok(Some(found)) => {
                 // Fails if the drag is over, which stops what the offer has.
                 if let Err(late) = offer.send(found) {
@@ -318,9 +322,16 @@ impl Asker {
             Ok(None) => {}
             Err(err) => self.tell(Update::Failed(format!("{err:#}"))).await,
         }
-        while let Some(trouble) = told.recv().await {
-            self.tell(Update::Failed(trouble)).await;
+        while let Some(news) = told.recv().await {
+            self.tell(match news {
+                News::Copying(what) => Update::Copying(what),
+                News::Copied => Update::Copied,
+                News::Trouble(why) => Update::Failed(why),
+            })
+            .await;
         }
+        // It may have been stopped halfway.
+        self.tell(Update::Copied).await;
     }
 
     /// Give the block files dropped at `at`: a browser copies them, any other program gets their

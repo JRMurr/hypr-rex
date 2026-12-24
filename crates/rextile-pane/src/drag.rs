@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 use crate::mount::{self, Mount};
 
+pub(crate) const FILE: &str = "file";
 const DIRECTORY: &str = "directory";
 pub const FILE_SCHEME: &str = "file://";
 
@@ -29,6 +30,16 @@ pub struct Offer {
     pub files: Vec<PathBuf>,
     /// Shows files of another machine.
     pub mount: Option<Mount>,
+}
+
+/// What becomes of an offer later.
+#[derive(Clone, Debug, PartialEq)]
+pub enum News {
+    /// How far the files' copying is, for the user.
+    Copying(String),
+    /// The copying ended, well or not.
+    Copied,
+    Trouble(String),
 }
 
 impl Offer {
@@ -106,13 +117,9 @@ pub async fn part(server: &Server, control: &Control, block: &Block) -> Result<O
 }
 
 impl Files {
-    /// The files at `at`; `None` when there is nothing to drag. What goes wrong with them later
-    /// is told to `troubles`.
-    pub async fn grab(
-        self,
-        at: Cell,
-        troubles: mpsc::UnboundedSender<String>,
-    ) -> Result<Option<Offer>> {
+    /// The files at `at`; `None` when there is nothing to drag. What becomes of them
+    /// later is told to `news`.
+    pub async fn grab(self, at: Cell, news: mpsc::UnboundedSender<News>) -> Result<Option<Offer>> {
         #[derive(Deserialize)]
         struct Dragged {
             items: Option<Vec<Item>>,
@@ -134,7 +141,7 @@ impl Files {
                 }
             }
             Place::Beyond => bail!("can't drag from another host yet"),
-            Place::Elsewhere => mount::show(&self.server, &items, troubles).await?,
+            Place::Elsewhere => mount::show(&self.server, &items, news).await?,
         };
         Ok(Some(offer))
     }
@@ -184,15 +191,15 @@ impl Files {
 /// What Rex tells of a file under the pointer.
 #[derive(Deserialize, Serialize)]
 pub(crate) struct Item {
-    kind: String,
+    pub(crate) kind: String,
     pub(crate) path: Option<String>,
     #[serde(default)]
-    size: u64,
+    pub(crate) size: u64,
 }
 
 fn item(file: &Path) -> Value {
     json!({
-        "kind": if file.is_dir() { DIRECTORY } else { "file" },
+        "kind": if file.is_dir() { DIRECTORY } else { FILE },
         "name": file.file_name().map(OsStr::to_string_lossy),
         "path": file.to_string_lossy(),
     })

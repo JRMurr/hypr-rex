@@ -7,9 +7,20 @@ use std::process::Stdio;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
 use crate::Server;
+
+/// How far `rextile-mount` is with its copies: a line of its output, in JSON.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Progress {
+    /// Bytes that are here.
+    Copying(u64),
+    /// It ended, well or not.
+    Over,
+}
 
 /// A path as `rex cp` takes it, without its patterns.
 pub fn literal(path: &str) -> String {
