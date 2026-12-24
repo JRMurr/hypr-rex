@@ -42,7 +42,7 @@ in
     };
 
     term = {
-      enable = lib.mkEnableOption "rextile's own terminal for shells, in place of Ghostty. It is experimental: it has no mouse, selection, clipboard, scrollback or images yet";
+      enable = lib.mkEnableOption "rextile's own terminal for shells, in place of Ghostty. It is experimental: it shows no images and opens no links yet";
 
       package = lib.mkOption {
         type = lib.types.package;

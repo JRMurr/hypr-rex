@@ -44,3 +44,4 @@ serde_json = "1.0.157"
 tokio = "1.54.2"
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "logging", "tls12"] }
 tokio-tungstenite = "0.30.0"
+uuid = { version = "1", features = ["v4"] }

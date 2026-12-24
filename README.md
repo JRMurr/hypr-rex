@@ -255,8 +255,8 @@ shells:
 ```
 
 rextile has a terminal of its own, `rextile-term`, which will one day replace Ghostty. It draws
-ligatures, but has no mouse, selection, clipboard, scrollback or images yet. To try it for shells, set
-this in the Nix modules, and remove it to go back:
+ligatures, but shows no images and opens no links yet. To try it for shells, set this in the Nix
+modules, and remove it to go back:
 
 ```nix
 services.rextile.term = {
@@ -264,6 +264,11 @@ services.rextile.term = {
   font = "Fira Code"; # as `fc-list : family` names it; by default the system's monospace font
 };
 ```
+
+Its keys are Ghostty's: Ctrl+Shift+C and Ctrl+Shift+V copy and paste, Shift+PageUp and Shift+PageDown
+scroll, and Shift with the mouse selects in a program that takes the mouse. Selected text pastes with
+the middle button. Pasting an image puts it on the pane's machine and types its path, which is how
+Claude Code there takes one.
 
 Elsewhere, build it with `cargo build --release -p rextile-term`, which needs the development packages
 of Wayland, xkbcommon, Fontconfig and FreeType, and name it for `com.superlogical.terminal.shell` in

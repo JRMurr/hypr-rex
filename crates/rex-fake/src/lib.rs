@@ -5,6 +5,7 @@ pub mod model;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -58,6 +59,8 @@ pub enum Play {
     Cut(Vec<u8>),
     /// Accept the stream, send these bytes, and close it as the block's own end does.
     Close(Vec<u8>),
+    /// Take an uploaded file, and close as Rex does with this code.
+    Take(Sender<Vec<u8>>, u16),
     /// Drop the connection instead of answering.
     HangUp,
 }
@@ -177,10 +180,10 @@ async fn play(mut websocket: WebSocketStream<UnixStream>, play: Play) {
             });
             (bytes, true)
         }
+        Play::Take(file, code) => return take(websocket, file, code).await,
         Play::HangUp => return,
     };
-    let welcome = [&[STREAM_WELCOME][..], &[0; STREAM_WELCOME_REST]].concat();
-    for message in [welcome, bytes] {
+    for message in [welcome(), bytes] {
         if !message.is_empty() && websocket.send(Message::binary(message)).await.is_err() {
             return;
         }
@@ -190,4 +193,28 @@ async fn play(mut websocket: WebSocketStream<UnixStream>, play: Play) {
     }
     // Reading also answers pings.
     while held && matches!(websocket.next().await, Some(Ok(_))) {}
+}
+
+async fn take(mut websocket: WebSocketStream<UnixStream>, file: Sender<Vec<u8>>, code: u16) {
+    if websocket.send(Message::binary(welcome())).await.is_err() {
+        return;
+    }
+    let mut bytes = Vec::new();
+    while let Some(Ok(Message::Binary(part))) = websocket.next().await {
+        if part.is_empty() {
+            let _ = file.send(bytes);
+            let frame = CloseFrame {
+                code: code.into(),
+                reason: "".into(),
+            };
+            let _ = websocket.send(Message::Close(Some(frame))).await;
+            break;
+        }
+        bytes.extend(part);
+    }
+    while matches!(websocket.next().await, Some(Ok(_))) {}
+}
+
+fn welcome() -> Vec<u8> {
+    [&[STREAM_WELCOME][..], &[0; STREAM_WELCOME_REST]].concat()
 }

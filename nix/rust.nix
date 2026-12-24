@@ -118,6 +118,14 @@ in
           preRun = "export HOME=$TMPDIR";
         };
       };
+      term-rex = tests "rextile-term" {
+        name = "term-rex";
+        select = "--ignored";
+        attrs = {
+          nativeBuildInputs = [ rex ];
+          preRun = "export HOME=$TMPDIR";
+        };
+      };
       sway-client = tests "rextile-wm" {
         name = "sway-client";
         select = "--ignored";

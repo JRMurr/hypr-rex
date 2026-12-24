@@ -1,23 +1,37 @@
 //! A block's terminal as a window draws it: each row as words to shape, over fills and rules.
 
-use std::ops::Range;
+use std::{ops::Range, time::Duration};
 
 use anyhow::Result;
-pub use ghostty_vt::style::{RgbColor, Underline};
 use ghostty_vt::{
     RenderState, Terminal,
     render::{CellIteration, CellIterator, CursorVisualStyle, Dirty, RowIterator, Snapshot},
     screen::CellWide,
+    selection::FormatOptions,
     style::{Palette, Style, StyleColor},
+    terminal::Event,
+};
+pub use ghostty_vt::{
+    style::{RgbColor, Underline},
+    terminal::{ClipboardLocation, ScrollViewport},
 };
 
-use crate::screen::decode;
+use crate::{
+    mouse::{Motion, Mouse, Spot, Told},
+    screen::decode,
+};
 
-/// The colors of cells that set none.
+/// Until the first resize.
+const UNKNOWN_CELL: (u32, u32) = (1, 1);
+/// The media type of the copies that count.
+const PLAIN: &str = "text/plain";
+
+/// The colors of cells that set none, and behind selected ones.
 #[derive(Clone, Copy, Debug)]
 pub struct Theme {
     pub text: RgbColor,
     pub background: RgbColor,
+    pub selection: RgbColor,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,9 +134,19 @@ pub struct Frame {
     pub cursor: Option<Cursor>,
 }
 
+/// What a program copied.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Copy {
+    pub to: ClipboardLocation,
+    pub text: String,
+}
+
 /// One block's terminal.
 pub struct Grid {
     terminal: Terminal,
+    size: Size,
+    mouse: Mouse,
+    selection: RgbColor,
     state: RenderState,
     rows: RowIterator,
     cells: CellIterator,
@@ -142,12 +166,20 @@ impl Grid {
         Ok(Some((Self::new(terminal, theme)?, len)))
     }
 
-    fn new(mut terminal: Terminal, theme: Theme) -> Result<Self> {
+    pub(crate) fn new(mut terminal: Terminal, theme: Theme) -> Result<Self> {
         terminal
             .set_default_fg_color(Some(theme.text))?
             .set_default_bg_color(Some(theme.background))?;
+        let size = Size {
+            columns: terminal.cols()?,
+            rows: terminal.rows()?,
+            cell: UNKNOWN_CELL,
+        };
         Ok(Self {
             terminal,
+            size,
+            mouse: Mouse::new()?,
+            selection: theme.selection,
             state: RenderState::new()?,
             rows: RowIterator::new()?,
             cells: CellIterator::new()?,
@@ -160,10 +192,11 @@ impl Grid {
         &self.terminal
     }
 
-    pub fn write(&mut self, output: &[u8]) {
+    /// Show a program's output. Gives what it copied.
+    pub fn write(&mut self, output: &[u8]) -> Vec<Copy> {
         self.terminal.vt_write(output);
         // Answers to what programs ask are Rex's to give.
-        self.terminal.events();
+        self.terminal.events().filter_map(copy).collect()
     }
 
     pub fn resize(&mut self, size: Size) -> Result<()> {
@@ -171,6 +204,44 @@ impl Grid {
         self.terminal
             .resize(size.columns, size.rows, width, height)?;
         self.terminal.events();
+        self.size = size;
+        Ok(())
+    }
+
+    /// `time` is since any fixed moment: it tells double clicks.
+    pub fn mouse(&mut self, motion: Motion, spot: Spot, time: Duration) -> Result<Told> {
+        self.mouse
+            .moved(&self.terminal, self.size, motion, spot, time)
+    }
+
+    /// Turn the wheel by `lines`, up if positive.
+    pub fn wheel(&mut self, lines: f64, spot: Spot) -> Result<Told> {
+        self.mouse.wheel(&mut self.terminal, self.size, lines, spot)
+    }
+
+    /// Whether a selection is being dragged past the top or bottom, to [`Grid::tick`] on.
+    pub fn dragging_past(&self) -> Result<bool> {
+        self.mouse.dragging_past(&self.terminal)
+    }
+
+    /// Scroll a line on, and select up to there.
+    pub fn tick(&mut self, spot: Spot) -> Result<()> {
+        self.mouse.tick(&self.terminal, self.size, spot)
+    }
+
+    pub fn scroll(&mut self, to: ScrollViewport) {
+        self.terminal.scroll_viewport(to);
+    }
+
+    /// The selected text, with wrapped lines as one.
+    pub fn selected(&self) -> Result<Option<String>> {
+        let options = FormatOptions::new().with_unwrap(true).with_trim(true);
+        let text = self.terminal.format_selection_alloc(options)?;
+        Ok(text.map(|text| String::from_utf8_lossy(&text).into_owned()))
+    }
+
+    pub fn deselect(&mut self) -> Result<()> {
+        self.terminal.set_selection(None)?;
         Ok(())
     }
 
@@ -181,6 +252,7 @@ impl Grid {
         let theme = Theme {
             text: colors.foreground,
             background: colors.background,
+            selection: self.selection,
         };
         let cursor = cursor(&snapshot, focus, colors.cursor.unwrap_or(theme.text))?;
         // Only a block hides the text under it, which is then drawn again on top.
@@ -205,7 +277,8 @@ impl Grid {
                 continue;
             }
 
-            let mut painter = Painter::new(theme, &palette, under);
+            let selected = row.selection()?.map(|range| range.start_x..range.end_x + 1);
+            let mut painter = Painter::new(theme, &palette, under, selected);
             let mut cells = self.cells.update(row)?;
             let mut column = 0;
             while let Some(cell) = cells.next() {
@@ -221,6 +294,18 @@ impl Grid {
         self.frame.cursor = cursor;
         Ok(&self.frame)
     }
+}
+
+fn copy(event: Event) -> Option<Copy> {
+    let Event::ClipboardWrite(write) = event else {
+        return None;
+    };
+    let mut contents = write.contents.into_iter();
+    let plain = contents.find(|content| content.mime.starts_with(PLAIN))?;
+    Some(Copy {
+        to: write.location,
+        text: String::from_utf8(plain.data).ok()?,
+    })
 }
 
 fn cursor(snapshot: &Snapshot, focus: Focus, color: RgbColor) -> Result<Option<Cursor>> {
@@ -253,17 +338,24 @@ struct Painter<'a> {
     palette: &'a Palette,
     /// The column of a block cursor on this row.
     under: Option<u16>,
+    selected: Option<Range<u16>>,
     row: Row,
     /// Whether the last cell's word may go on.
     open: bool,
 }
 
 impl<'a> Painter<'a> {
-    fn new(theme: Theme, palette: &'a Palette, under: Option<u16>) -> Self {
+    fn new(
+        theme: Theme,
+        palette: &'a Palette,
+        under: Option<u16>,
+        selected: Option<Range<u16>>,
+    ) -> Self {
         Self {
             theme,
             palette,
             under,
+            selected,
             row: Row::default(),
             open: false,
         }
@@ -274,7 +366,13 @@ impl<'a> Painter<'a> {
         let style = cell.style()?;
         let text = cell.fg_color()?.unwrap_or(self.theme.text);
         let own = cell.bg_color()?;
-        let (text, fill) = if style.inverse {
+        let selected = self
+            .selected
+            .as_ref()
+            .is_some_and(|columns| columns.contains(&column));
+        let (text, fill) = if selected {
+            (text, Some(self.theme.selection))
+        } else if style.inverse {
             (own.unwrap_or(self.theme.background), Some(text))
         } else {
             (text, own)

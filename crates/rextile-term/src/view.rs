@@ -1,31 +1,40 @@
-//! One block in a window: draws its terminal and types into it.
+//! One block in a window: draws its terminal, and gives it the keyboard, mouse and clipboard.
+
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, ensure};
 use gpui::{
-    App, BorderStyle, Bounds, Context, FocusHandle, Focusable, Hsla, Keystroke, Pixels, Point,
-    Rgba, SharedString, TextRun, UnderlineStyle, Window, canvas, div, fill, outline, point,
-    prelude::*, px, rgb, size,
+    App, BorderStyle, Bounds, ClipboardEntry, ClipboardItem, Context, CursorStyle, DispatchPhase,
+    Entity, FocusHandle, Focusable, Hsla, Keystroke, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, ScrollDelta, ScrollEvent, SharedString,
+    TextRun, UnderlineStyle, Window, canvas, div, fill, outline, point, prelude::*, px, rgb, size,
 };
 use rex_client::apc::{Piece, Splitter};
 use rextile_vt::{
     grid::{
-        Cursor, Focus, Grid, RgbColor, Row, Rule, Ruled, Shape, Size, Strength, Theme, Underline,
-        Word,
+        ClipboardLocation, Copy, Cursor, Focus, Grid, RgbColor, Row, Rule, Ruled, ScrollViewport,
+        Shape, Size, Strength, Theme, Underline, Word,
     },
     keys::{Action, Keyboard, Mods, Stroke},
+    mouse::{Button, Motion, Spot, Told},
     title::DISCONNECTED,
 };
 
 use crate::{
     font::{Metrics, place},
-    link::{Ends, Input, Update},
+    keys::{Shortcut, shortcut},
+    link::{Ends, Input, Update, Upload},
 };
 
 const TEXT: u32 = 0xcdd6f4;
 const BACKGROUND: u32 = 0x1e1e2e;
+const SELECTION: u32 = 0x585b70;
 const PROBLEM: u32 = 0xf38ba8;
 /// Around the cells.
 const PADDING: Pixels = px(2.);
+/// Between the lines that a drag past the top or bottom scrolls.
+const DRAG_SCROLL: Duration = Duration::from_millis(15);
+const PASTING: &str = "Pasting the image…";
 const FAINT: f32 = 0.5;
 /// A damaged snapshot can claim to be longer than any real one; scrollback takes 10 MB by default.
 const LONGEST_SNAPSHOT: usize = 64 << 20;
@@ -58,7 +67,23 @@ pub struct View {
     /// For the display's scale, which it is read at.
     metrics: Option<(f32, Metrics)>,
     size: Option<Size>,
+    /// The first cell's top left, in the window.
+    origin: Point<Pixels>,
+    /// Where the mouse is.
+    spot: Spot,
+    /// What the mouse's times count from.
+    opened: Instant,
+    /// Whether a drag past the top or bottom is scrolling.
+    scrolling: bool,
+    notice: Option<Notice>,
     title: String,
+}
+
+/// A line over the bottom of the terminal.
+enum Notice {
+    Pasting,
+    /// Until the next key.
+    Failed(String),
 }
 
 impl View {
@@ -95,6 +120,14 @@ impl View {
             font_size,
             metrics: None,
             size: None,
+            origin: Point::default(),
+            spot: Spot {
+                at: (0., 0.),
+                mods: Mods::empty(),
+            },
+            opened: Instant::now(),
+            scrolling: false,
+            notice: None,
             title: String::new(),
         })
     }
@@ -107,10 +140,10 @@ impl View {
         cx.spawn_in(window, async move |view, cx| {
             while let Some(first) = updates.recv().await {
                 let taken = view.update_in(cx, |view, window, cx| {
-                    view.take(first, window);
+                    view.take(first, window, cx);
                     // Drawn once for all that has arrived.
                     while let Ok(next) = updates.try_recv() {
-                        view.take(next, window);
+                        view.take(next, window, cx);
                     }
                     view.retitle(window);
                     cx.notify();
@@ -123,7 +156,7 @@ impl View {
         .detach();
     }
 
-    fn take(&mut self, update: Update, window: &mut Window) {
+    fn take(&mut self, update: Update, window: &mut Window, cx: &mut Context<Self>) {
         match update {
             Update::Started { nonce } => {
                 self.stream = Stream::Arriving {
@@ -131,26 +164,32 @@ impl View {
                     received: Vec::new(),
                 };
             }
-            Update::Bytes(bytes) => {
-                if let Err(err) = self.show(bytes) {
+            Update::Bytes(bytes) => match self.show(bytes) {
+                Ok(copies) => copies.into_iter().for_each(|copy| put(copy, cx)),
+                Err(err) => {
                     self.grid = None;
                     self.stream = Stream::Failed(format!("{err:#}"));
                 }
-            }
+            },
             Update::Live(live) => self.live = live,
+            Update::Image(Upload::Begun) => self.notice = Some(Notice::Pasting),
+            Update::Image(Upload::Done) => self.notice = None,
+            Update::Failed(why) => self.notice = Some(Notice::Failed(why)),
             Update::Closed => window.remove_window(),
         }
     }
 
-    fn show(&mut self, bytes: Vec<u8>) -> Result<()> {
+    /// Gives what programs copied.
+    fn show(&mut self, bytes: Vec<u8>) -> Result<Vec<Copy>> {
         let output = match &mut self.stream {
-            Stream::Failed(_) => return Ok(()),
+            Stream::Failed(_) => return Ok(Vec::new()),
             Stream::Live(_) => bytes,
             Stream::Arriving { nonce, received } => {
                 received.extend(bytes);
                 let theme = Theme {
                     text: color(TEXT),
                     background: color(BACKGROUND),
+                    selection: color(SELECTION),
                 };
                 let opened = Grid::open(received, theme)
                     .context("can't read Rex's snapshot; its Rex may be newer than this")?;
@@ -159,7 +198,7 @@ impl View {
                         received.len() <= LONGEST_SNAPSHOT,
                         "Rex's snapshot is too long"
                     );
-                    return Ok(());
+                    return Ok(Vec::new());
                 };
                 if let Some(size) = self.size {
                     grid.resize(size)?;
@@ -172,17 +211,18 @@ impl View {
         };
 
         let (Stream::Live(splitter), Some(grid)) = (&mut self.stream, &mut self.grid) else {
-            return Ok(());
+            return Ok(Vec::new());
         };
+        let mut copies = Vec::new();
         for piece in splitter.split(&output) {
             match piece {
-                Piece::Output(output) => grid.write(&output),
+                Piece::Output(output) => copies.extend(grid.write(&output)),
                 // None is needed: the window sets the size, and the stream's end tells of the
                 // block's.
                 Piece::Message(_) => {}
             }
         }
-        Ok(())
+        Ok(copies)
     }
 
     // TODO: show the labels of the block's session and tab, as `rextile pane` does.
@@ -205,20 +245,176 @@ impl View {
     }
 
     fn key(&mut self, action: Action, key: &Keystroke, cx: &mut Context<Self>) {
-        let Some(grid) = &self.grid else {
+        cx.stop_propagation();
+        if action == Action::Press && matches!(self.notice, Some(Notice::Failed(_))) {
+            self.notice = None;
+            cx.notify();
+        }
+        if let Some(shortcut) = shortcut(key) {
+            // The program hears of neither its press nor its release.
+            if action != Action::Release {
+                self.act(shortcut, cx);
+            }
+            return;
+        }
+
+        let Some(grid) = &mut self.grid else {
             return;
         };
         let stroke = Stroke {
             action,
             name: &key.key,
             text: key.key_char.as_deref(),
-            mods: mods(key),
+            mods: mods(&key.modifiers),
         };
-        cx.stop_propagation();
-        match self.keyboard.encode(grid.terminal(), &stroke) {
-            Ok(sent) if !sent.is_empty() => self.ask(Input::Typed(sent)),
+        let sent = match self.keyboard.encode(grid.terminal(), &stroke) {
+            Ok(sent) if !sent.is_empty() => sent,
             // A key that means nothing to the program.
-            Ok(_) | Err(_) => {}
+            Ok(_) | Err(_) => return,
+        };
+        if action != Action::Release {
+            // To where the typing shows.
+            grid.scroll(ScrollViewport::Bottom);
+            let _ = grid.deselect();
+            cx.notify();
+        }
+        self.ask(Input::Typed(sent));
+    }
+
+    fn act(&mut self, shortcut: Shortcut, cx: &mut Context<Self>) {
+        let page = self.size.map_or(0, |size| size.rows) as isize;
+        match shortcut {
+            Shortcut::Copy => {
+                if let Some(text) = self.selected() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+            }
+            Shortcut::Paste => self.paste(cx.read_from_clipboard(), cx),
+            Shortcut::PasteSelection => self.paste(cx.read_from_primary(), cx),
+            Shortcut::PageUp => self.scroll(ScrollViewport::Delta(-page), cx),
+            Shortcut::PageDown => self.scroll(ScrollViewport::Delta(page), cx),
+            Shortcut::Top => self.scroll(ScrollViewport::Top, cx),
+            Shortcut::Bottom => self.scroll(ScrollViewport::Bottom, cx),
+        }
+    }
+
+    fn scroll(&mut self, to: ScrollViewport, cx: &mut Context<Self>) {
+        if let Some(grid) = &mut self.grid {
+            grid.scroll(to);
+            cx.notify();
+        }
+    }
+
+    fn selected(&self) -> Option<String> {
+        let text = self.grid.as_ref()?.selected().ok()??;
+        Some(text).filter(|text| !text.is_empty())
+    }
+
+    /// Give the program what was copied: text as it is, an image as a file.
+    fn paste(&mut self, item: Option<ClipboardItem>, cx: &mut Context<Self>) {
+        let Some(item) = item else {
+            return;
+        };
+        self.scroll(ScrollViewport::Bottom, cx);
+        for entry in item.entries {
+            match entry {
+                ClipboardEntry::String(text) => self.ask(Input::Paste(text.text().clone())),
+                ClipboardEntry::Image(image) => self.ask(Input::Image {
+                    name: format!("pasted.{}", image.format.extension()),
+                    bytes: image.bytes,
+                }),
+                // TODO: upload copied files too; gpui gives none on Wayland so far.
+                ClipboardEntry::ExternalPaths(_) => {}
+            }
+        }
+    }
+
+    fn mouse(
+        &mut self,
+        motion: Motion,
+        at: Point<Pixels>,
+        held: &Modifiers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.spot = self.spot(at, held, window);
+        let Some(grid) = &mut self.grid else {
+            return;
+        };
+        let told = grid.mouse(motion, self.spot, self.opened.elapsed());
+        self.told(told, cx);
+
+        let past = self.grid.as_ref().is_some_and(is_dragged_past);
+        if past && !self.scrolling {
+            self.scrolling = true;
+            self.drag_on(cx);
+        }
+    }
+
+    /// Scroll for as long as a drag is past the top or bottom, though the mouse stays still.
+    fn drag_on(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |view, cx| {
+            loop {
+                cx.background_executor().timer(DRAG_SCROLL).await;
+                let on = view.update(cx, |view, cx| {
+                    view.scrolling = view.grid.as_ref().is_some_and(is_dragged_past);
+                    if let Some(grid) = view.grid.as_mut().filter(|_| view.scrolling) {
+                        let _ = grid.tick(view.spot);
+                        cx.notify();
+                    }
+                    view.scrolling
+                });
+                if !matches!(on, Ok(true)) {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn wheel(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.spot = self.spot(event.position, &event.modifiers, window);
+        let (Some(grid), Some((_, metrics))) = (&mut self.grid, &self.metrics) else {
+            return;
+        };
+        let lines = match event.delta {
+            ScrollDelta::Lines(lines) => lines.y,
+            ScrollDelta::Pixels(pixels) => pixels.y / metrics.cell.height,
+        };
+        let told = grid.wheel(lines.into(), self.spot);
+        self.told(told, cx);
+    }
+
+    fn told(&mut self, told: Result<Told>, cx: &mut Context<Self>) {
+        match told {
+            Ok(Told::Send(sent)) => self.ask(Input::Typed(sent)),
+            Ok(Told::Selected) => {
+                if let Some(text) = self.selected() {
+                    cx.write_to_primary(ClipboardItem::new_string(text));
+                }
+            }
+            Ok(Told::Paste) => self.paste(cx.read_from_primary(), cx),
+            Ok(Told::Redraw) => cx.notify(),
+            Ok(Told::Nothing) => {}
+            Err(err) => eprintln!("rextile-term: the mouse: {err:#}"),
+        }
+    }
+
+    fn spot(&self, at: Point<Pixels>, held: &Modifiers, window: &Window) -> Spot {
+        let scale = window.scale_factor();
+        let from = |at: Pixels, origin: Pixels| f64::from((at - origin).as_f32() * scale);
+        Spot {
+            at: (from(at.x, self.origin.x), from(at.y, self.origin.y)),
+            mods: mods(held),
+        }
+    }
+
+    /// Whether the program takes the mouse, for its pointer to look the part.
+    fn pointer(&self) -> CursorStyle {
+        let terminal = self.grid.as_ref().map(Grid::terminal);
+        match terminal.map(|terminal| terminal.is_mouse_tracking()) {
+            Some(Ok(true)) => CursorStyle::Arrow,
+            _ => CursorStyle::IBeam,
         }
     }
 
@@ -230,6 +426,7 @@ impl View {
             self.metrics = Some((scale, metrics));
         }
         let (_, metrics) = self.metrics.as_ref().context("just measured")?;
+        self.origin = bounds.origin + point(PADDING, PADDING);
 
         let cell = metrics.cell;
         let count =
@@ -267,7 +464,7 @@ impl View {
 
         let mut brush = Brush {
             metrics,
-            origin: bounds.origin + point(PADDING, PADDING),
+            origin: self.origin,
             window,
         };
         for (y, row) in frame.rows.iter().enumerate() {
@@ -299,6 +496,7 @@ impl Render for View {
         let page = div()
             .size_full()
             .bg(rgb(BACKGROUND))
+            .cursor(self.pointer())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, _, cx| {
                 let action = if event.is_held {
@@ -315,24 +513,96 @@ impl Render for View {
             return page.p_4().text_color(rgb(PROBLEM)).child(why.clone());
         }
 
+        let notice = self.notice.as_ref().map(|notice| {
+            let line = div()
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .px_2()
+                .bg(rgb(SELECTION));
+            match notice {
+                Notice::Pasting => line.text_color(rgb(TEXT)).child(PASTING),
+                Notice::Failed(why) => line.text_color(rgb(PROBLEM)).child(why.clone()),
+            }
+        });
         let (fitted, painted) = (cx.entity(), cx.entity());
-        page.child(
-            canvas(
-                move |bounds, window, cx| {
-                    fitted.update(cx, |view, _| view.fit(bounds, window)).err()
-                },
-                move |bounds, failed, window, cx| {
-                    let drawn = match failed {
-                        Some(err) => Err(err),
-                        None => painted.update(cx, |view, _| view.paint(bounds, window)),
-                    };
-                    if let Err(err) = drawn {
-                        eprintln!("rextile-term: drawing: {err:#}");
-                    }
-                },
-            )
-            .size_full(),
+        let screen = canvas(
+            move |bounds, window, cx| fitted.update(cx, |view, _| view.fit(bounds, window)).err(),
+            move |bounds, failed, window, cx| {
+                listen_to_mouse(&painted, bounds, window);
+                let drawn = match failed {
+                    Some(err) => Err(err),
+                    None => painted.update(cx, |view, _| view.paint(bounds, window)),
+                };
+                if let Err(err) = drawn {
+                    eprintln!("rextile-term: drawing: {err:#}");
+                }
+            },
         )
+        .size_full();
+        page.child(screen).children(notice)
+    }
+}
+
+/// Of the whole window, as a drag that leaves the terminal goes on.
+fn listen_to_mouse(view: &Entity<View>, bounds: Bounds<Pixels>, window: &mut Window) {
+    let pressed = view.clone();
+    window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+        let Some(button) = button(event.button).filter(|_| phase == DispatchPhase::Bubble) else {
+            return;
+        };
+        if bounds.contains(&event.position) {
+            pressed.update(cx, |view, cx| {
+                let motion = Motion::Press(button);
+                view.mouse(motion, event.position, &event.modifiers, window, cx);
+            });
+        }
+    });
+    let released = view.clone();
+    window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+        let Some(button) = button(event.button).filter(|_| phase == DispatchPhase::Bubble) else {
+            return;
+        };
+        released.update(cx, |view, cx| {
+            let motion = Motion::Release(button);
+            view.mouse(motion, event.position, &event.modifiers, window, cx);
+        });
+    });
+    let moved = view.clone();
+    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+        if phase == DispatchPhase::Bubble {
+            moved.update(cx, |view, cx| {
+                view.mouse(Motion::Move, event.position, &event.modifiers, window, cx);
+            });
+        }
+    });
+    let turned = view.clone();
+    window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+        if phase == DispatchPhase::Bubble {
+            turned.update(cx, |view, cx| view.wheel(event, window, cx));
+        }
+    });
+}
+
+fn button(button: MouseButton) -> Option<Button> {
+    match button {
+        MouseButton::Left => Some(Button::Left),
+        MouseButton::Right => Some(Button::Right),
+        MouseButton::Middle => Some(Button::Middle),
+        MouseButton::Navigate(_) => None,
+    }
+}
+
+fn is_dragged_past(grid: &Grid) -> bool {
+    grid.dragging_past().unwrap_or(false)
+}
+
+/// Put a program's copy where it asks.
+fn put(copy: Copy, cx: &mut App) {
+    let item = ClipboardItem::new_string(copy.text);
+    match copy.to {
+        ClipboardLocation::Standard => cx.write_to_clipboard(item),
+        ClipboardLocation::Selection | ClipboardLocation::Primary => cx.write_to_primary(item),
     }
 }
 
@@ -455,8 +725,7 @@ impl Brush<'_> {
     }
 }
 
-fn mods(key: &Keystroke) -> Mods {
-    let held = key.modifiers;
+fn mods(held: &Modifiers) -> Mods {
     [
         (held.shift, Mods::SHIFT),
         (held.control, Mods::CTRL),

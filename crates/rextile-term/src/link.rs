@@ -7,7 +7,7 @@ use anyhow::{Result, bail};
 use rex_client::{
     Server,
     control::{Block, Control, Refusal, Role},
-    data::{Next, Resume, Stream},
+    data::{self, Next, Resume, Stream},
     link::{Signal, link},
 };
 use serde_json::{Value, json};
@@ -31,14 +31,32 @@ pub enum Update {
     Bytes(Vec<u8>),
     /// Whether what is shown is live.
     Live(bool),
+    Image(Upload),
+    /// Why something the user asked for wasn't done.
+    Failed(String),
     /// The block is gone; nothing follows.
     Closed,
+}
+
+/// How far a pasted image is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Upload {
+    Begun,
+    /// Rex has pasted its path.
+    Done,
 }
 
 /// What the window asks of the block.
 #[derive(Debug)]
 pub enum Input {
     Typed(String),
+    /// Text, for Rex to mark as a paste where the program wants that.
+    Paste(String),
+    /// An image, which the program is given as a file on its own machine.
+    Image {
+        name: String,
+        bytes: Vec<u8>,
+    },
     /// Own the block, at the window's size.
     Claim,
 }
@@ -59,7 +77,14 @@ pub fn follow(server: Server, block: Block, size: Cells) -> Ends {
     let (input, asked) = mpsc::unbounded_channel();
     let (sized, size) = watch::channel(size);
     let (control, to) = watch::channel(None);
-    tokio::spawn(answer(block.clone(), to, size.clone(), asked));
+    let asker = Asker {
+        server: server.clone(),
+        block: block.clone(),
+        control: to,
+        size: size.clone(),
+        updates: updates.downgrade(),
+    };
+    tokio::spawn(asker.answer(asked));
     let link = Link {
         server,
         block,
@@ -79,26 +104,74 @@ pub fn follow(server: Server, block: Block, size: Cells) -> Ends {
     }
 }
 
-/// Do what the window asks, in order. What is typed while Rex is away is dropped: held, it would
-/// land in whatever runs once Rex is back.
-async fn answer(
+/// Does what the window asks.
+#[derive(Clone)]
+struct Asker {
+    server: Server,
     block: Block,
     control: watch::Receiver<Option<Control>>,
     size: watch::Receiver<Cells>,
-    mut asked: mpsc::UnboundedReceiver<Input>,
-) {
-    while let Some(input) = asked.recv().await {
-        let Some(control) = control.borrow().clone() else {
-            continue;
-        };
-        // Refused or lost: the stream's end tells what became of the block.
-        let _ = match input {
-            Input::Typed(text) => control
-                .terminal::<Value>(&block, "write", json!({"data": text}))
-                .await
-                .map(drop),
-            Input::Claim => claim(&control, &block, &size).await,
-        };
+    /// Weak: the updates end with the link.
+    updates: mpsc::WeakSender<Update>,
+}
+
+impl Asker {
+    /// In order, but for images: typing goes on while one is sent. What is typed while Rex is
+    /// away is dropped: held, it would land in whatever runs once Rex is back.
+    async fn answer(self, mut asked: mpsc::UnboundedReceiver<Input>) {
+        while let Some(input) = asked.recv().await {
+            let control = self.control.borrow().clone();
+            match (input, control) {
+                // Refused or lost: the stream's end tells what became of the block.
+                (Input::Typed(text), Some(control)) => {
+                    let _ = self.call(&control, "write", json!({"data": text})).await;
+                }
+                (Input::Claim, Some(control)) => {
+                    let _ = claim(&control, &self.block, &self.size).await;
+                }
+                (Input::Typed(_) | Input::Claim, None) => {}
+
+                (Input::Paste(text), Some(control)) => {
+                    let args = json!({"parts": [{"paste": text}]});
+                    if let Err(err) = self.call(&control, "input", args).await {
+                        self.tell(Update::Failed(format!("Can't paste: {err:#}")))
+                            .await;
+                    }
+                }
+                (Input::Image { name, bytes }, Some(control)) => {
+                    let asker = self.clone();
+                    tokio::spawn(async move { asker.upload(&control, &name, &bytes).await });
+                }
+                (Input::Paste(_) | Input::Image { .. }, None) => {
+                    self.tell(Update::Failed("Can't paste: Rex is away".into()))
+                        .await;
+                }
+            }
+        }
+    }
+
+    async fn upload(&self, control: &Control, name: &str, bytes: &[u8]) {
+        self.tell(Update::Image(Upload::Begun)).await;
+        let sent = data::upload(&self.server, control, &self.block, name, bytes).await;
+        self.tell(match sent {
+            Ok(()) => Update::Image(Upload::Done),
+            Err(err) => Update::Failed(format!("Can't paste the image: {err:#}")),
+        })
+        .await;
+    }
+
+    async fn call(&self, control: &Control, method: &str, args: Value) -> Result<()> {
+        control
+            .terminal::<Value>(&self.block, method, args)
+            .await
+            .map(drop)
+    }
+
+    async fn tell(&self, update: Update) {
+        if let Some(updates) = self.updates.upgrade() {
+            // Fails once the window is gone.
+            let _ = updates.send(update).await;
+        }
     }
 }
 
@@ -261,6 +334,11 @@ mod tests {
     /// 16 zero bytes, as `data.connect` gives a ticket.
     const TICKET: &str = "AAAAAAAAAAAAAAAAAAAAAA";
     const SIZE: Cells = (80, 24);
+    /// How Rex closes an upload it took, and one it couldn't.
+    const OK: u16 = 1000;
+    const FAILED: u16 = 1011;
+    const PASTE_START: &str = "\x1b[200~";
+    const PASTE_END: &str = "\x1b[201~";
 
     type Calls = Arc<Mutex<Vec<(String, Value)>>>;
 
@@ -274,7 +352,11 @@ mod tests {
             }
             if method == "block.method" {
                 let name = payload["method"].as_str().unwrap().to_string();
+                let upload = name == "upload_begin";
                 called.lock().unwrap().push((name, payload["args"].clone()));
+                if upload {
+                    return Answer::Ok(json!({"ticket": TICKET}));
+                }
             }
             Answer::Ok(json!({}))
         };
@@ -340,10 +422,154 @@ mod tests {
                 // Resumed: not from a snapshot again.
                 Update::Started { .. } => assert!(shown.is_empty()),
                 Update::Live(true) => {}
-                Update::Closed => panic!("closed"),
+                other => panic!("{other:?}"),
             }
         }
         assert_eq!(lapses, 1);
+    }
+
+    #[tokio::test]
+    async fn text_is_pasted_by_rex() {
+        let (ends, calls) = linked("term-pastes", |_| Play::Hold(Vec::new()));
+        called(&calls, ("resize", json!({"columns": 80, "rows": 24}))).await;
+        ends.input.send(Input::Paste("a\nb".into())).unwrap();
+        called(&calls, ("input", json!({"parts": [{"paste": "a\nb"}]}))).await;
+    }
+
+    /// Ask for an image, once the link is up. Gives what the window is told of it.
+    async fn paste(ends: &mut Ends, bytes: &[u8]) -> [Update; 2] {
+        while next(ends).await != Update::Live(true) {}
+        let image = Input::Image {
+            name: "pasted.png".into(),
+            bytes: bytes.to_vec(),
+        };
+        ends.input.send(image).unwrap();
+        let mut told = async || {
+            loop {
+                match next(ends).await {
+                    Update::Bytes(_) => {}
+                    other => return other,
+                }
+            }
+        };
+        [told().await, told().await]
+    }
+
+    #[tokio::test]
+    async fn an_image_is_sent_whole() {
+        // Of several messages, the last not full.
+        let image: Vec<u8> = (0..200_000u32).map(|at| at as u8).collect();
+        let (file, taken) = std::sync::mpsc::channel();
+        let (mut ends, calls) = linked("term-uploads", move |nth| match nth {
+            0 => Play::Hold(Vec::new()),
+            _ => Play::Take(file.clone(), OK),
+        });
+        let told = paste(&mut ends, &image).await;
+        assert_eq!(told, [Upload::Begun, Upload::Done].map(Update::Image));
+        assert!(taken.recv().unwrap() == image);
+
+        let calls = calls.lock().unwrap();
+        let begun = calls.iter().find(|(name, _)| name == "upload_begin");
+        let (_, args) = begun.unwrap();
+        assert_eq!(args["name"], "pasted.png");
+        assert_eq!(args["size"], 200_000);
+    }
+
+    #[tokio::test]
+    async fn an_image_that_fails_is_told() {
+        let (file, _taken) = std::sync::mpsc::channel();
+        let (mut ends, _) = linked("term-upload-fails", move |nth| match nth {
+            0 => Play::Hold(Vec::new()),
+            _ => Play::Take(file.clone(), FAILED),
+        });
+        let [_, told] = paste(&mut ends, b"image").await;
+        let Update::Failed(why) = told else {
+            panic!("{told:?}");
+        };
+        assert!(why.contains("the upload failed: "), "{why}");
+    }
+
+    /// As a program like Claude Code gets it: the path of a file on its own machine.
+    #[tokio::test]
+    #[ignore = "needs rex; the term-rex check runs it"]
+    async fn rex_pastes_the_path_of_an_image() {
+        let dir = scratch("term-real-rex");
+        let endpoint = format!("unix://{}", dir.join("rex.sock").display());
+        std::fs::write(dir.join("init.lua"), "").unwrap();
+        let _rex = tokio::process::Command::new("rex")
+            .args(["server", "run", "--listen", &endpoint, "--state-dir"])
+            .arg(dir.join("state"))
+            .arg("--config")
+            .arg(dir.join("init.lua"))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let server = Server::parse(&endpoint);
+        let subscribe = async {
+            loop {
+                match Control::subscribe(&server, Role::Other).await {
+                    Ok(open) => return open,
+                    Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+                }
+            }
+        };
+        let (control, _events) = timeout(PATIENCE, subscribe).await.expect("rex to start");
+
+        // Asks for pastes to be marked, then writes what it reads to a file.
+        let typed = dir.join("typed");
+        let path = typed.display();
+        let script = format!("stty raw -echo; printf '\\033[?2004h'; exec cat > {path}");
+        let new = tokio::process::Command::new("rex")
+            .args(["-S", &endpoint, "new", "--shell=none", "--", "sh", "-c"])
+            .arg(script)
+            .output()
+            .await
+            .unwrap();
+        let session = String::from_utf8(new.stdout).unwrap().trim().to_string();
+        let attach = json!({"session_id": session});
+        control
+            .call::<Value>("session.attach", attach)
+            .await
+            .unwrap();
+        let view: Value = control
+            .call("session.view", json!({"session_id": session}))
+            .await
+            .unwrap();
+        let block = Block {
+            id: view["windows"][0]["focused_block_id"]
+                .as_str()
+                .unwrap_or_else(|| panic!("no block in {view}"))
+                .into(),
+            session,
+        };
+        let started = async {
+            while !typed.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        timeout(PATIENCE, started)
+            .await
+            .expect("the program to start");
+
+        let mut ends = follow(server, block, SIZE);
+        let image: Vec<u8> = (0..200_000u32).map(|at| at as u8).collect();
+        let told = paste(&mut ends, &image).await;
+        assert_eq!(told, [Upload::Begun, Upload::Done].map(Update::Image));
+
+        let mut read = String::new();
+        let arrived = async {
+            while !read.ends_with(PASTE_END) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                read = std::fs::read_to_string(&typed).unwrap();
+            }
+        };
+        timeout(PATIENCE, arrived).await.expect("a marked paste");
+        let marked = read.strip_prefix(PASTE_START).unwrap();
+        let path = marked.strip_suffix(PASTE_END).unwrap().trim();
+        assert!(path.ends_with(".png"), "{path}");
+        assert!(std::fs::read(path).unwrap() == image);
     }
 
     #[tokio::test]

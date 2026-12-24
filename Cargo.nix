@@ -27353,6 +27353,11 @@ let
             ];
           }
           "tokio-tungstenite"
+          {
+            name = "uuid";
+            packageId = "uuid";
+            features = [ "v4" ];
+          }
         ];
         devDependencies = [
           "hegeltest"

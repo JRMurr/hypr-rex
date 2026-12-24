@@ -7,6 +7,7 @@ const SHELL: &[u8] = include_bytes!("../../../../fixtures/stream/shell.bin");
 const THEME: Theme = Theme {
     text: rgb(0xcd, 0xd6, 0xf4),
     background: rgb(0x1e, 0x1e, 0x2e),
+    selection: rgb(0x58, 0x5b, 0x70),
 };
 const RED: RgbColor = rgb(0xff, 0, 0);
 const COLUMNS: u16 = 20;

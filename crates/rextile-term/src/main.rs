@@ -1,6 +1,7 @@
 //! `rextile-term`: one Rex terminal block in a window of its own.
 
 mod font;
+mod keys;
 mod link;
 mod view;
 
