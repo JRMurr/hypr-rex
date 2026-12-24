@@ -1,15 +1,26 @@
 # NixOS VM test: files dragged with the mouse between Rex's file browser and Thunar, on this machine
-# and with another. Run with `nix build .#checks.x86_64-linux.vm-drag -L`.
+# and with another. Run with `nix build .#checks.x86_64-linux.vm-drag -L`,
+# or `vm-term-drag`.
 {
   pkgs,
   rex,
   module,
   # Those of rextile-mount, which need FUSE.
   mountTests,
+  # What shows the file browser: "kitty" or "rextile-term".
+  terminal ? "kitty",
 }:
 let
-  # Ghostty 1.4 takes no part in drags.
-  kitty = ''${pkgs.lib.getExe pkgs.kitty} --class "$REXTILE_CLASS" rextile pane "$REX_SESSION" "$REX_BLOCK"'';
+  inherit (pkgs) lib;
+
+  # What shows Rex's file browser on this machine. Ghostty 1.4 takes no part in drags.
+  browser =
+    machine:
+    {
+      kitty = ''${lib.getExe pkgs.kitty} --class "$REXTILE_CLASS" rextile pane "$REX_SESSION" "$REX_BLOCK"'';
+      rextile-term = lib.getExe' machine.services.rextile.term.package "rextile-term";
+    }
+    .${terminal};
 
   base = import ./base.nix { inherit pkgs rex module; };
 
@@ -23,33 +34,36 @@ let
   '';
 in
 pkgs.testers.runNixOSTest {
-  name = "rextile-vm-drag";
+  name = "rextile-vm-drag-${terminal}";
 
-  nodes.machine = {
-    imports = [ base.machine ];
-    services.rextile = {
-      enable = true;
-      mount.enable = true;
-      settings = {
-        server = base.rexSocket;
-        programs = {
-          "com.superlogical.fs.browser" = kitty;
+  nodes.machine =
+    { config, ... }:
+    {
+      imports = [ base.machine ];
+      services.rextile = {
+        enable = true;
+        mount.enable = true;
+        settings = {
+          server = base.rexSocket;
+          programs = {
+            "com.superlogical.fs.browser" = browser config;
+          };
         };
       };
+      # Rex takes no uploads when the disk has little room left.
+      virtualisation.diskSize = 4096;
+      environment.systemPackages = [ pkgs.thunar ];
     };
-    # Rex takes no uploads when the disk has little room left.
-    virtualisation.diskSize = 4096;
-    environment.systemPackages = [ pkgs.thunar ];
-  };
 
   testScript =
+    { nodes, ... }:
     let
       remoteConfig = pkgs.writeText "remote.toml" ''
         server = "${remoteUrl}"
-        terminal = "${pkgs.lib.getExe pkgs.ghostty}"
+        terminal = "${lib.getExe pkgs.ghostty}"
 
         [programs]
-        "com.superlogical.fs.browser" = '${kitty}'
+        "com.superlogical.fs.browser" = '${browser nodes.machine}'
       '';
     in
     ''
@@ -189,6 +203,9 @@ pkgs.testers.runNixOSTest {
           notes = content("notes.txt")
           drag_out("notes.txt")
           arrives("notes.txt", notes)
+          # Thunar would move it if offered to.
+          time.sleep(SLOW)
+          assert content("notes.txt") == notes
 
       with subtest("a file is dragged from Thunar into this machine's folder"):
           machine.succeed(f"rm -f {OUTBOX}/notes.txt")

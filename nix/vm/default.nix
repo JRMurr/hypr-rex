@@ -19,4 +19,8 @@ in
   vm-term = vmTest ./term.nix { };
   vm-viewer = vmTest ./viewer.nix { };
   vm-drag = vmTest ./drag.nix { inherit mountTests; };
+  vm-term-drag = vmTest ./drag.nix {
+    inherit mountTests;
+    terminal = "rextile-term";
+  };
 }

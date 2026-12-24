@@ -6,14 +6,16 @@ edition.workspace = true
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
-gpui = "0.3.0"
-gpui_platform = { version = "0.3.0", default-features = false, features = ["wayland"] }
+# 0.3.0, but its drags to other apps only copy files: file managers would move them.
+gpui = { git = "https://github.com/JRMurr/gpui", rev = "ae7385ef033a10371e51e8db35e484c82bc2e9ba" }
+gpui_platform = { git = "https://github.com/JRMurr/gpui", rev = "ae7385ef033a10371e51e8db35e484c82bc2e9ba", default-features = false, features = ["wayland"] }
 rex-client.workspace = true
+rextile-pane.workspace = true
 rextile-vt.workspace = true
 rextile-wm.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 # Finds the default monospace font; the one gpui uses.
 zed-font-kit = "0.3.0"
 

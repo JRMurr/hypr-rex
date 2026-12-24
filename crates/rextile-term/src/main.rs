@@ -1,6 +1,7 @@
 //! `rextile-term`: one Rex terminal block in a window of its own. All windows are one process's.
 
 mod font;
+mod grab;
 mod keys;
 mod link;
 mod share;

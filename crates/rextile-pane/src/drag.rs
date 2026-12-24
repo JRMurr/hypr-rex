@@ -31,6 +31,15 @@ pub struct Offer {
     pub mount: Option<Mount>,
 }
 
+impl Offer {
+    /// Nobody will read from it.
+    pub fn withdraw(self) {
+        if let Some(mount) = self.mount {
+            mount.stop();
+        }
+    }
+}
+
 /// Whether a block's files are this machine's.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Place {
@@ -38,6 +47,21 @@ pub enum Place {
     Elsewhere,
     /// On a host that only its server reaches.
     Beyond,
+}
+
+/// How a block takes part in drags.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Part {
+    pub place: Place,
+    pub role: Role,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// It shows files, to drag and to drop among, such as Rex's file browser.
+    Browser,
+    /// It knows nothing of drags.
+    None,
 }
 
 /// A block with files to drag.
@@ -49,8 +73,8 @@ pub struct Files {
     pub place: Place,
 }
 
-/// Where `block`'s files are; `None` if it has none to drag.
-pub async fn place(server: &Server, control: &Control, block: &Block) -> Result<Option<Place>> {
+/// `block`'s part in drags; `None` if its session lacks it.
+pub async fn part(server: &Server, control: &Control, block: &Block) -> Result<Option<Part>> {
     #[derive(Deserialize)]
     struct Blocks {
         blocks: Option<Vec<Listed>>,
@@ -66,11 +90,18 @@ pub async fn place(server: &Server, control: &Control, block: &Block) -> Result<
         .call("session.list_blocks", json!({"session_id": block.session}))
         .await?;
     let mut blocks = blocks.blocks.unwrap_or_default().into_iter();
-    let listed = blocks.find(|listed| listed.block_id == block.id && listed.drag);
-    Ok(listed.map(|listed| match listed.host {
-        Some(_) => Place::Beyond,
-        None if server.is_here() => Place::Here,
-        None => Place::Elsewhere,
+    let listed = blocks.find(|listed| listed.block_id == block.id);
+    Ok(listed.map(|listed| Part {
+        place: match listed.host {
+            Some(_) => Place::Beyond,
+            None if server.is_here() => Place::Here,
+            None => Place::Elsewhere,
+        },
+        role: if listed.drag {
+            Role::Browser
+        } else {
+            Role::None
+        },
     }))
 }
 

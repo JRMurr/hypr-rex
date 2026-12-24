@@ -6820,7 +6820,12 @@ let
         version = "0.3.0";
         edition = "2024";
         readme = "README.md";
-        sha256 = "0p03271y8wl4gabrk719r90a8h302nfpagwa0hw2367350b95j4j";
+        workspace_member = "crates/gpui";
+        src = pkgs.fetchgit {
+          url = "https://github.com/JRMurr/gpui";
+          rev = "ae7385ef033a10371e51e8db35e484c82bc2e9ba";
+          sha256 = "1d89nzf4pgxrxpximrcww9b8zg3wfrs894fk1yq300z1kk1iww2k";
+        };
         libPath = "src/gpui.rs";
         dependencies = [
           {
@@ -7223,7 +7228,12 @@ let
         crateName = "gpui-macros";
         version = "0.3.0";
         edition = "2024";
-        sha256 = "1zidcr84mgskrgdr2f146i1qa9qg9pmh6knm0fpz82i4m49w8bqn";
+        workspace_member = "crates/gpui_macros";
+        src = pkgs.fetchgit {
+          url = "https://github.com/JRMurr/gpui";
+          rev = "ae7385ef033a10371e51e8db35e484c82bc2e9ba";
+          sha256 = "1d89nzf4pgxrxpximrcww9b8zg3wfrs894fk1yq300z1kk1iww2k";
+        };
         procMacro = true;
         libPath = "src/gpui_macros.rs";
         dependencies = [
@@ -7251,7 +7261,12 @@ let
         crateName = "gpui_derive_refineable";
         version = "0.3.0";
         edition = "2024";
-        sha256 = "00m958473zx5fsd75k6yf6nrnw8wv7jmc653hripfh1jkp5k7cgh";
+        workspace_member = "crates/refineable/derive_refineable";
+        src = pkgs.fetchgit {
+          url = "https://github.com/JRMurr/gpui";
+          rev = "ae7385ef033a10371e51e8db35e484c82bc2e9ba";
+          sha256 = "1d89nzf4pgxrxpximrcww9b8zg3wfrs894fk1yq300z1kk1iww2k";
+        };
         procMacro = true;
         libName = "derive_refineable";
         libPath = "src/derive_refineable.rs";
@@ -7271,7 +7286,12 @@ let
         crateName = "gpui_http_client";
         version = "0.3.0";
         edition = "2024";
-        sha256 = "0ny8niw5ak80mb1r0rlnrlcax18d6znddmwikahz1gcplbjxlbid";
+        workspace_member = "crates/http_client";
+        src = pkgs.fetchgit {
+          url = "https://github.com/JRMurr/gpui";
+          rev = "ae7385ef033a10371e51e8db35e484c82bc2e9ba";
+          sha256 = "1d89nzf4pgxrxpximrcww9b8zg3wfrs894fk1yq300z1kk1iww2k";
+        };
         libName = "http_client";
         libPath = "src/http_client.rs";
         libDoctest = false;
@@ -7306,7 +7326,12 @@ let
         crateName = "gpui_platform";
         version = "0.3.0";
         edition = "2024";
-        sha256 = "1la2dl82li77v52fijhnyv60hhnp00cvhgrm8bjz1k94n2ndzz3y";
+        workspace_member = "crates/gpui_platform";
+        src = pkgs.fetchgit {
+          url = "https://github.com/JRMurr/gpui";
+          rev = "ae7385ef033a10371e51e8db35e484c82bc2e9ba";
+          sha256 = "1d89nzf4pgxrxpximrcww9b8zg3wfrs894fk1yq300z1kk1iww2k";
+        };
         libPath = "src/gpui_platform.rs";
         libDoctest = false;
         dependencies = [
@@ -7406,7 +7431,12 @@ let
         crateName = "gpui_platform_apple";
         version = "0.3.0";
         edition = "2024";
-        sha256 = "0lkwxqan7vbf88gsyjvyfrhccnqncw32hsq0y054gp8yfrf6xij0";
+        workspace_member = "crates/gpui_platform_apple";
+        src = pkgs.fetchgit {
+          url = "https://github.com/JRMurr/gpui";
+          rev = "ae7385ef033a10371e51e8db35e484c82bc2e9ba";
+          sha256 = "1d89nzf4pgxrxpximrcww9b8zg3wfrs894fk1yq300z1kk1iww2k";
+        };
         libPath = "src/gpui_platform_apple.rs";
         libDoctest = false;
         dependencies = [
@@ -7740,7 +7770,12 @@ let
         crateName = "gpui_platform_ios";
         version = "0.3.0";
         edition = "2024";
-        sha256 = "1zav7rkgrdq3wai6sj8c6bkz2iz3bm4i5rbr2zjri9cn17a55xv8";
+        workspace_member = "crates/gpui_platform_ios";
+        src = pkgs.fetchgit {
+          url = "https://github.com/JRMurr/gpui";
+          rev = "ae7385ef033a10371e51e8db35e484c82bc2e9ba";
+          sha256 = "1d89nzf4pgxrxpximrcww9b8zg3wfrs894fk1yq300z1kk1iww2k";
+        };
         libPath = "src/gpui_platform_ios.rs";
         libDoctest = false;
         type = [
@@ -7909,7 +7944,12 @@ let
         crateName = "gpui_platform_linux";
         version = "0.3.0";
         edition = "2024";
-        sha256 = "0l9gy6y5vf646jsbdhflqq1as4zw3n9zrpsb7w48yxyxqgdis7v6";
+        workspace_member = "crates/gpui_platform_linux";
+        src = pkgs.fetchgit {
+          url = "https://github.com/JRMurr/gpui";
+          rev = "ae7385ef033a10371e51e8db35e484c82bc2e9ba";
+          sha256 = "1d89nzf4pgxrxpximrcww9b8zg3wfrs894fk1yq300z1kk1iww2k";
+        };
         libPath = "src/gpui_platform_linux.rs";
         libDoctest = false;
         dependencies = [
@@ -8267,7 +8307,12 @@ let
         crateName = "gpui_platform_macos";
         version = "0.3.0";
         edition = "2024";
-        sha256 = "1z9sgmjkgxqsciml86al114fk2aahh91kdkwgi0dc66pnynsw968";
+        workspace_member = "crates/gpui_platform_macos";
+        src = pkgs.fetchgit {
+          url = "https://github.com/JRMurr/gpui";
+          rev = "ae7385ef033a10371e51e8db35e484c82bc2e9ba";
+          sha256 = "1d89nzf4pgxrxpximrcww9b8zg3wfrs894fk1yq300z1kk1iww2k";
+        };
         libPath = "src/gpui_platform_macos.rs";
         libDoctest = false;
         dependencies = [
@@ -8589,7 +8634,12 @@ let
         crateName = "gpui_platform_web";
         version = "0.3.0";
         edition = "2024";
-        sha256 = "1ypmbj1wxllbqas8yyqqykdh610gkdj36mrvdgq2fm9mzdn9fz9d";
+        workspace_member = "crates/gpui_platform_web";
+        src = pkgs.fetchgit {
+          url = "https://github.com/JRMurr/gpui";
+          rev = "ae7385ef033a10371e51e8db35e484c82bc2e9ba";
+          sha256 = "1d89nzf4pgxrxpximrcww9b8zg3wfrs894fk1yq300z1kk1iww2k";
+        };
         libPath = "src/gpui_platform_web.rs";
         libDoctest = false;
         dependencies = [
@@ -8775,7 +8825,12 @@ let
         crateName = "gpui_platform_windows";
         version = "0.3.0";
         edition = "2024";
-        sha256 = "005p61dklv2024kv1i94rcrv8335b6xzlhd3hbvrfrqlhj57la4m";
+        workspace_member = "crates/gpui_platform_windows";
+        src = pkgs.fetchgit {
+          url = "https://github.com/JRMurr/gpui";
+          rev = "ae7385ef033a10371e51e8db35e484c82bc2e9ba";
+          sha256 = "1d89nzf4pgxrxpximrcww9b8zg3wfrs894fk1yq300z1kk1iww2k";
+        };
         libPath = "src/gpui_platform_windows.rs";
         libDoctest = false;
         dependencies = [
@@ -8989,7 +9044,12 @@ let
         crateName = "gpui_refineable";
         version = "0.3.0";
         edition = "2024";
-        sha256 = "03y4z64ma6lys90vc18z4k2wkafnd3q284l0x1aqy4xsvvil2iwj";
+        workspace_member = "crates/refineable";
+        src = pkgs.fetchgit {
+          url = "https://github.com/JRMurr/gpui";
+          rev = "ae7385ef033a10371e51e8db35e484c82bc2e9ba";
+          sha256 = "1d89nzf4pgxrxpximrcww9b8zg3wfrs894fk1yq300z1kk1iww2k";
+        };
         libName = "refineable";
         libPath = "src/refineable.rs";
         libDoctest = false;
@@ -9006,7 +9066,12 @@ let
         crateName = "gpui_renderer_d3d11";
         version = "0.3.0";
         edition = "2024";
-        sha256 = "0ivlw095aig8dra48s6bwiqraga6xsdvh282qj7cxcjipflpgla5";
+        workspace_member = "crates/gpui_renderer_d3d11";
+        src = pkgs.fetchgit {
+          url = "https://github.com/JRMurr/gpui";
+          rev = "ae7385ef033a10371e51e8db35e484c82bc2e9ba";
+          sha256 = "1d89nzf4pgxrxpximrcww9b8zg3wfrs894fk1yq300z1kk1iww2k";
+        };
         libPath = "src/gpui_renderer_d3d11.rs";
         libDoctest = false;
         dependencies = [
@@ -9095,7 +9160,12 @@ let
         crateName = "gpui_renderer_wgpu";
         version = "0.3.0";
         edition = "2024";
-        sha256 = "0q0smcj3c1p50cfabiwqabiq07v0i89lgn0li9w5i37wsqgcc62f";
+        workspace_member = "crates/gpui_renderer_wgpu";
+        src = pkgs.fetchgit {
+          url = "https://github.com/JRMurr/gpui";
+          rev = "ae7385ef033a10371e51e8db35e484c82bc2e9ba";
+          sha256 = "1d89nzf4pgxrxpximrcww9b8zg3wfrs894fk1yq300z1kk1iww2k";
+        };
         libPath = "src/gpui_renderer_wgpu.rs";
         libDoctest = false;
         dependencies = [
@@ -9211,7 +9281,12 @@ let
         crateName = "gpui_scheduler";
         version = "0.3.0";
         edition = "2024";
-        sha256 = "0bdndsh7rkrdv0j1q97a20y2rk4igassipqy86f2dyfkxis412l8";
+        workspace_member = "crates/gpui_scheduler";
+        src = pkgs.fetchgit {
+          url = "https://github.com/JRMurr/gpui";
+          rev = "ae7385ef033a10371e51e8db35e484c82bc2e9ba";
+          sha256 = "1d89nzf4pgxrxpximrcww9b8zg3wfrs894fk1yq300z1kk1iww2k";
+        };
         libPath = "src/gpui_scheduler.rs";
         libDoctest = false;
         dependencies = [
@@ -9248,7 +9323,12 @@ let
         crateName = "gpui_shared_string";
         version = "0.3.0";
         edition = "2024";
-        sha256 = "0k1d3bzdbwvkxyp8q1c9w9cclzm3sjcjl5mqwyf3c3krni0qv5sc";
+        workspace_member = "crates/gpui_shared_string";
+        src = pkgs.fetchgit {
+          url = "https://github.com/JRMurr/gpui";
+          rev = "ae7385ef033a10371e51e8db35e484c82bc2e9ba";
+          sha256 = "1d89nzf4pgxrxpximrcww9b8zg3wfrs894fk1yq300z1kk1iww2k";
+        };
         libPath = "gpui_shared_string.rs";
         libDoctest = false;
         dependencies = [
@@ -9279,7 +9359,12 @@ let
         crateName = "gpui_sum_tree";
         version = "0.3.0";
         edition = "2024";
-        sha256 = "11nrf1p56hj1qzyiz6p6clzlpclgwnlc4ks34il9s1pp24d6ipsw";
+        workspace_member = "crates/sum_tree";
+        src = pkgs.fetchgit {
+          url = "https://github.com/JRMurr/gpui";
+          rev = "ae7385ef033a10371e51e8db35e484c82bc2e9ba";
+          sha256 = "1d89nzf4pgxrxpximrcww9b8zg3wfrs894fk1yq300z1kk1iww2k";
+        };
         libName = "sum_tree";
         libPath = "src/sum_tree.rs";
         libDoctest = false;
@@ -9296,7 +9381,12 @@ let
         crateName = "gpui_util";
         version = "0.3.0";
         edition = "2024";
-        sha256 = "1alhbp5a38a7b05y0sc4s5crnnn3il0axyx57j9damkfndkx75d0";
+        workspace_member = "crates/gpui_util";
+        src = pkgs.fetchgit {
+          url = "https://github.com/JRMurr/gpui";
+          rev = "ae7385ef033a10371e51e8db35e484c82bc2e9ba";
+          sha256 = "1d89nzf4pgxrxpximrcww9b8zg3wfrs894fk1yq300z1kk1iww2k";
+        };
         libDoctest = false;
         dependencies = [
           "anyhow"
@@ -27651,6 +27741,7 @@ let
             features = [ "wayland" ];
           }
           "rex-client"
+          "rextile-pane"
           "rextile-vt"
           "rextile-wm"
           {
@@ -27663,6 +27754,7 @@ let
             name = "tokio";
             packageId = "tokio";
             features = [
+              "fs"
               "io-util"
               "macros"
               "net"
@@ -31130,6 +31222,7 @@ let
         resolvedDefaultFeatures = [
           "bytes"
           "default"
+          "fs"
           "io-std"
           "io-util"
           "libc"

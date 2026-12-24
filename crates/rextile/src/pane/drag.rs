@@ -10,7 +10,7 @@ use rex_client::{
     Server,
     control::{Block, Control},
 };
-use rextile_pane::drag::{self as files, FILE_SCHEME, Offer, Place, path};
+use rextile_pane::drag::{self as files, FILE_SCHEME, Offer, Place, Role, path};
 use rextile_vt::drag::{self, Cell, End, Event, Files, Verdict};
 use tokio::sync::mpsc;
 
@@ -59,7 +59,9 @@ impl Drags {
 
     /// Learn whether the block has files to drag.
     pub async fn look(&mut self, control: &Control, block: &Block) -> Result<()> {
-        self.place = files::place(&self.server, control, block).await?;
+        let part = files::part(&self.server, control, block).await?;
+        let part = part.filter(|part| part.role == Role::Browser);
+        self.place = part.map(|part| part.place);
         Ok(())
     }
 
@@ -86,9 +88,8 @@ impl Drags {
                 });
             }
             Event::Refused | Event::Ended(End::Cancelled) => {
-                let mount = self.own.take().and_then(|offer| offer.mount);
-                if let Some(mount) = mount {
-                    mount.stop();
+                if let Some(offer) = self.own.take() {
+                    offer.withdraw();
                 }
             }
             // The mount goes once nothing has read from it for a while.

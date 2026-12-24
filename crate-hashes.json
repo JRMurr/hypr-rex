@@ -1,0 +1,20 @@
+{
+  "git+https://github.com/JRMurr/gpui?rev=ae7385ef033a10371e51e8db35e484c82bc2e9ba#0.3.0": "1d89nzf4pgxrxpximrcww9b8zg3wfrs894fk1yq300z1kk1iww2k",
+  "git+https://github.com/JRMurr/gpui?rev=ae7385ef033a10371e51e8db35e484c82bc2e9ba#gpui-macros@0.3.0": "1d89nzf4pgxrxpximrcww9b8zg3wfrs894fk1yq300z1kk1iww2k",
+  "git+https://github.com/JRMurr/gpui?rev=ae7385ef033a10371e51e8db35e484c82bc2e9ba#gpui_derive_refineable@0.3.0": "1d89nzf4pgxrxpximrcww9b8zg3wfrs894fk1yq300z1kk1iww2k",
+  "git+https://github.com/JRMurr/gpui?rev=ae7385ef033a10371e51e8db35e484c82bc2e9ba#gpui_http_client@0.3.0": "1d89nzf4pgxrxpximrcww9b8zg3wfrs894fk1yq300z1kk1iww2k",
+  "git+https://github.com/JRMurr/gpui?rev=ae7385ef033a10371e51e8db35e484c82bc2e9ba#gpui_platform@0.3.0": "1d89nzf4pgxrxpximrcww9b8zg3wfrs894fk1yq300z1kk1iww2k",
+  "git+https://github.com/JRMurr/gpui?rev=ae7385ef033a10371e51e8db35e484c82bc2e9ba#gpui_platform_apple@0.3.0": "1d89nzf4pgxrxpximrcww9b8zg3wfrs894fk1yq300z1kk1iww2k",
+  "git+https://github.com/JRMurr/gpui?rev=ae7385ef033a10371e51e8db35e484c82bc2e9ba#gpui_platform_ios@0.3.0": "1d89nzf4pgxrxpximrcww9b8zg3wfrs894fk1yq300z1kk1iww2k",
+  "git+https://github.com/JRMurr/gpui?rev=ae7385ef033a10371e51e8db35e484c82bc2e9ba#gpui_platform_linux@0.3.0": "1d89nzf4pgxrxpximrcww9b8zg3wfrs894fk1yq300z1kk1iww2k",
+  "git+https://github.com/JRMurr/gpui?rev=ae7385ef033a10371e51e8db35e484c82bc2e9ba#gpui_platform_macos@0.3.0": "1d89nzf4pgxrxpximrcww9b8zg3wfrs894fk1yq300z1kk1iww2k",
+  "git+https://github.com/JRMurr/gpui?rev=ae7385ef033a10371e51e8db35e484c82bc2e9ba#gpui_platform_web@0.3.0": "1d89nzf4pgxrxpximrcww9b8zg3wfrs894fk1yq300z1kk1iww2k",
+  "git+https://github.com/JRMurr/gpui?rev=ae7385ef033a10371e51e8db35e484c82bc2e9ba#gpui_platform_windows@0.3.0": "1d89nzf4pgxrxpximrcww9b8zg3wfrs894fk1yq300z1kk1iww2k",
+  "git+https://github.com/JRMurr/gpui?rev=ae7385ef033a10371e51e8db35e484c82bc2e9ba#gpui_refineable@0.3.0": "1d89nzf4pgxrxpximrcww9b8zg3wfrs894fk1yq300z1kk1iww2k",
+  "git+https://github.com/JRMurr/gpui?rev=ae7385ef033a10371e51e8db35e484c82bc2e9ba#gpui_renderer_d3d11@0.3.0": "1d89nzf4pgxrxpximrcww9b8zg3wfrs894fk1yq300z1kk1iww2k",
+  "git+https://github.com/JRMurr/gpui?rev=ae7385ef033a10371e51e8db35e484c82bc2e9ba#gpui_renderer_wgpu@0.3.0": "1d89nzf4pgxrxpximrcww9b8zg3wfrs894fk1yq300z1kk1iww2k",
+  "git+https://github.com/JRMurr/gpui?rev=ae7385ef033a10371e51e8db35e484c82bc2e9ba#gpui_scheduler@0.3.0": "1d89nzf4pgxrxpximrcww9b8zg3wfrs894fk1yq300z1kk1iww2k",
+  "git+https://github.com/JRMurr/gpui?rev=ae7385ef033a10371e51e8db35e484c82bc2e9ba#gpui_shared_string@0.3.0": "1d89nzf4pgxrxpximrcww9b8zg3wfrs894fk1yq300z1kk1iww2k",
+  "git+https://github.com/JRMurr/gpui?rev=ae7385ef033a10371e51e8db35e484c82bc2e9ba#gpui_sum_tree@0.3.0": "1d89nzf4pgxrxpximrcww9b8zg3wfrs894fk1yq300z1kk1iww2k",
+  "git+https://github.com/JRMurr/gpui?rev=ae7385ef033a10371e51e8db35e484c82bc2e9ba#gpui_util@0.3.0": "1d89nzf4pgxrxpximrcww9b8zg3wfrs894fk1yq300z1kk1iww2k"
+}

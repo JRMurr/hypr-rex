@@ -5,23 +5,29 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, ensure};
 use gpui::{
     App, BorderStyle, Bounds, ClipboardEntry, ClipboardItem, Context, CursorStyle, DispatchPhase,
-    Entity, FocusHandle, Focusable, Hsla, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, ScrollDelta, ScrollEvent, SharedString,
-    TextRun, UnderlineStyle, Window, canvas, div, fill, outline, point, prelude::*, px, rgb, size,
+    Empty, Entity, ExternalPaths, FileDropEvent, FocusHandle, Focusable, Hsla, Keystroke,
+    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba,
+    ScrollDelta, ScrollEvent, SharedString, TextRun, UnderlineStyle, WeakEntity, Window, canvas,
+    div, fill, outline, point, prelude::*, px, rgb, size,
 };
 use rex_client::apc::{Piece, Splitter};
+use rextile_pane::drag::{Part, Role};
 use rextile_vt::{
+    drag::Cell,
     grid::{
         ClipboardLocation, Copy, Cursor, Focus, Grid, RgbColor, Row, Rule, Ruled, ScrollViewport,
         Shape, Size, Strength, Theme, Underline, Word,
     },
     keys::{Action, Keyboard, Mods, Stroke},
     mouse::{Button, Motion, Spot, Told},
-    title::DISCONNECTED,
+    title::{DISCONNECTED, compose},
 };
+use rextile_wm::model::Labels;
+use tokio::sync::oneshot;
 
 use crate::{
     font::{Metrics, place},
+    grab::Grab,
     keys::{Shortcut, shortcut},
     link::{Ends, Input, Update, Upload},
 };
@@ -34,7 +40,7 @@ const PROBLEM: u32 = 0xf38ba8;
 const PADDING: Pixels = px(2.);
 /// Between the lines that a drag past the top or bottom scrolls.
 const DRAG_SCROLL: Duration = Duration::from_millis(15);
-const PASTING: &str = "Pasting the image…";
+const SENDING: &str = "Sending the file…";
 const FAINT: f32 = 0.5;
 /// A damaged snapshot can claim to be longer than any real one; scrollback takes 10 MB by default.
 const LONGEST_SNAPSHOT: usize = 64 << 20;
@@ -77,12 +83,24 @@ pub struct View {
     scrolling: bool,
     notice: Option<Notice>,
     title: String,
+    labels: Option<Labels>,
+    /// How the block takes part in drags; `None` until known.
+    part: Option<Part>,
+    /// Where the left button went down.
+    pressed: Cell,
+    /// The drag that began here.
+    grab: Option<Grab>,
 }
+
+/// What gpui drags: files of this view's block.
+struct Dragged(WeakEntity<View>);
 
 /// A line over the bottom of the terminal.
 enum Notice {
-    Pasting,
-    /// Until the next key.
+    Sending,
+    /// Until the next key or click.
+    Said(String),
+    /// Likewise.
     Failed(String),
 }
 
@@ -130,6 +148,10 @@ impl View {
             scrolling: false,
             notice: None,
             title: String::new(),
+            labels: None,
+            part: None,
+            pressed: Cell { x: 0, y: 0 },
+            grab: None,
         })
     }
 
@@ -174,8 +196,11 @@ impl View {
                 }
             },
             Update::Live(live) => self.live = live,
-            Update::Image(Upload::Begun) => self.notice = Some(Notice::Pasting),
-            Update::Image(Upload::Done) => self.notice = None,
+            Update::Labels(labels) => self.labels = labels,
+            Update::Part(part) => self.part = Some(part),
+            Update::Sent(Upload::Begun) => self.notice = Some(Notice::Sending),
+            Update::Sent(Upload::Done) => self.notice = None,
+            Update::Said(what) => self.notice = Some(Notice::Said(what)),
             Update::Failed(why) => self.notice = Some(Notice::Failed(why)),
             Update::Closed => window.remove_window(),
         }
@@ -227,14 +252,18 @@ impl View {
         Ok(copies)
     }
 
-    // TODO: show the labels of the block's session and tab, as `rextile pane` does.
     fn retitle(&mut self, window: &mut Window) {
         let program = self.grid.as_ref().and_then(|grid| {
             let title = grid.terminal().title().ok()?;
             Some(title.to_string())
         });
         let away = if self.live { "" } else { DISCONNECTED };
-        let title = format!("{away}{}", program.unwrap_or_default());
+        let program = program.unwrap_or_default();
+        let title = match &self.labels {
+            Some(labels) => compose(&labels.session, &labels.tab, &labels.block, &program),
+            None => compose("", "", "", &program),
+        };
+        let title = format!("{away}{title}");
         if title != self.title {
             window.set_window_title(&title);
             self.title = title;
@@ -259,9 +288,8 @@ impl View {
 
     fn key(&mut self, action: Action, key: &Keystroke, cx: &mut Context<Self>) {
         cx.stop_propagation();
-        if action == Action::Press && matches!(self.notice, Some(Notice::Failed(_))) {
-            self.notice = None;
-            cx.notify();
+        if action == Action::Press {
+            self.dismiss(cx);
         }
         if let Some(shortcut) = shortcut(key) {
             // The program hears of neither its press nor its release.
@@ -292,6 +320,14 @@ impl View {
             cx.notify();
         }
         self.ask(Input::Typed(sent));
+    }
+
+    /// Take away a notice once the user goes on.
+    fn dismiss(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.notice, Some(Notice::Said(_) | Notice::Failed(_))) {
+            self.notice = None;
+            cx.notify();
+        }
     }
 
     fn act(&mut self, shortcut: Shortcut, cx: &mut Context<Self>) {
@@ -351,6 +387,23 @@ impl View {
         cx: &mut Context<Self>,
     ) {
         self.spot = self.spot(at, held, window);
+        match motion {
+            Motion::Press(button) => {
+                self.dismiss(cx);
+                if button == Button::Left {
+                    self.pressed = self.cell(at);
+                }
+            }
+            // The files under the pointer move, not it.
+            Motion::Move if self.grab.as_mut().is_some_and(Grab::has_files) => return,
+            Motion::Move => {}
+            Motion::Release(_) => {
+                if let Some(grab) = self.grab.take() {
+                    grab.cancel();
+                }
+            }
+        }
+
         let Some(grid) = &mut self.grid else {
             return;
         };
@@ -420,6 +473,44 @@ impl View {
             at: (from(at.x, self.origin.x), from(at.y, self.origin.y)),
             mods: mods(held),
         }
+    }
+
+    /// The cell at a place in the window, or the nearest one.
+    fn cell(&self, at: Point<Pixels>) -> Cell {
+        let (Some(size), Some((_, metrics))) = (self.size, &self.metrics) else {
+            return Cell { x: 0, y: 0 };
+        };
+        let from = at - self.origin;
+        let count = |along: Pixels, each: Pixels, most: u16| {
+            // Below 0 it becomes 0.
+            ((along / each) as u16).min(most.saturating_sub(1))
+        };
+        Cell {
+            x: count(from.x, metrics.cell.width, size.columns),
+            y: count(from.y, metrics.cell.height, size.rows),
+        }
+    }
+
+    /// The left button moved off from where it went down, on a block with files.
+    fn grab(&mut self) {
+        let (offer, answer) = oneshot::channel();
+        self.grab = Some(Grab::Asked(answer));
+        self.ask(Input::Grab {
+            at: self.pressed,
+            offer,
+        });
+    }
+
+    /// The desktop is done with the drag. Another app may still be reading the files.
+    fn dragged(&mut self) {
+        self.grab = None;
+    }
+
+    fn dropped(&mut self, files: &ExternalPaths, at: Point<Pixels>) {
+        self.ask(Input::Drop {
+            at: self.cell(at),
+            files: files.paths().to_vec(),
+        });
     }
 
     /// Whether the program takes the mouse, for its pointer to look the part.
@@ -502,6 +593,7 @@ impl Focusable for View {
 impl Render for View {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page = div()
+            .id("terminal")
             .size_full()
             .bg(rgb(BACKGROUND))
             .cursor(self.pointer())
@@ -516,7 +608,25 @@ impl Render for View {
             }))
             .on_key_up(cx.listener(|view, event: &gpui::KeyUpEvent, _, cx| {
                 view.key(Action::Release, &event.keystroke, cx);
+            }))
+            .on_drop(cx.listener(|view, files: &ExternalPaths, window, _| {
+                view.dropped(files, window.mouse_position());
             }));
+        let page = match self.part {
+            Some(part) if part.role == Role::Browser => page
+                .on_drag(Dragged(cx.weak_entity()), |dragged: &Dragged, _, _, cx| {
+                    // Fails once the window is gone.
+                    let _ = dragged.0.update(cx, |view, _| view.grab());
+                    cx.new(|_| Empty)
+                })
+                .external_drag_payload(|dragged: &Dragged, _, cx| {
+                    let files = dragged
+                        .0
+                        .update(cx, |view, _| view.grab.as_mut()?.payload());
+                    files.ok()?
+                }),
+            _ => page,
+        };
         if let Stream::Failed(why) = &self.stream {
             return page.p_4().text_color(rgb(PROBLEM)).child(why.clone());
         }
@@ -529,7 +639,8 @@ impl Render for View {
                 .px_2()
                 .bg(rgb(SELECTION));
             match notice {
-                Notice::Pasting => line.text_color(rgb(TEXT)).child(PASTING),
+                Notice::Sending => line.text_color(rgb(TEXT)).child(SENDING),
+                Notice::Said(what) => line.text_color(rgb(TEXT)).child(what.clone()),
                 Notice::Failed(why) => line.text_color(rgb(PROBLEM)).child(why.clone()),
             }
         });
@@ -582,6 +693,12 @@ fn listen_to_mouse(view: &Entity<View>, bounds: Bounds<Pixels>, window: &mut Win
             moved.update(cx, |view, cx| {
                 view.mouse(Motion::Move, event.position, &event.modifiers, window, cx);
             });
+        }
+    });
+    let ended = view.clone();
+    window.on_mouse_event(move |event: &FileDropEvent, phase, _, cx| {
+        if phase == DispatchPhase::Bubble && matches!(event, FileDropEvent::Ended) {
+            ended.update(cx, |view, _| view.dragged());
         }
     });
     let turned = view.clone();

@@ -89,6 +89,8 @@
           buildInputs = [
             rustAttrs.rust-shell
             pkgs.cargo-nextest
+            # For `dev crates`: it hashes the crates that come from git.
+            pkgs.nix-prefetch-git
             pkgs.nixfmt
           ]
           ++ ghostty.inputs.nativeBuildInputs
