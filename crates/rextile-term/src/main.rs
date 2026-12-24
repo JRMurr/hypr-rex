@@ -4,6 +4,7 @@ mod font;
 mod grab;
 mod keys;
 mod link;
+mod picture;
 mod share;
 mod view;
 

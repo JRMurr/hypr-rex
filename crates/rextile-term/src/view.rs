@@ -1,25 +1,30 @@
 //! One block in a window: draws its terminal, and gives it the keyboard, mouse and clipboard.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context as _, Result, ensure};
 use gpui::{
-    App, BorderStyle, Bounds, ClipboardEntry, ClipboardItem, Context, CursorStyle, DispatchPhase,
-    Empty, Entity, ExternalPaths, FileDropEvent, FocusHandle, Focusable, Hsla, Keystroke,
-    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba,
-    ScrollDelta, ScrollEvent, SharedString, TextRun, UnderlineStyle, WeakEntity, Window, canvas,
-    div, fill, outline, point, prelude::*, px, rgb, size,
+    App, BorderStyle, Bounds, ClipboardEntry, ClipboardItem, ContentMask, Context, Corners,
+    CursorStyle, DispatchPhase, Empty, Entity, ExternalPaths, FileDropEvent, FocusHandle,
+    Focusable, Hsla, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, RenderImage, Rgba, ScrollDelta, ScrollEvent, SharedString,
+    TextRun, UnderlineStyle, WeakEntity, Window, canvas, div, fill, outline, point, prelude::*, px,
+    rgb, size,
 };
 use rex_client::apc::{Piece, Splitter};
 use rextile_pane::drag::{Part, Role};
 use rextile_vt::{
     drag::Cell,
     grid::{
-        ClipboardLocation, Copy, Cursor, Focus, Grid, RgbColor, Row, Rule, Ruled, ScrollViewport,
-        Shape, Size, Strength, Theme, Underline, Word,
+        ClipboardLocation, Copy, Cursor, Focus, Frame, Grid, RgbColor, Row, Rule, Ruled,
+        ScrollViewport, Shape, Size, Strength, Theme, Underline, Word,
     },
     keys::{Action, Keyboard, Mods, Stroke},
     mouse::{Button, Motion, Spot, Told},
+    picture::{Layer, Picture},
     title::{DISCONNECTED, compose},
 };
 use rextile_wm::model::Labels;
@@ -30,6 +35,7 @@ use crate::{
     grab::Grab,
     keys::{Shortcut, shortcut},
     link::{Ends, Input, Update, Upload},
+    picture::Gallery,
 };
 
 const TEXT: u32 = 0xcdd6f4;
@@ -40,6 +46,8 @@ const PROBLEM: u32 = 0xf38ba8;
 const PADDING: Pixels = px(2.);
 /// Between the lines that a drag past the top or bottom scrolls.
 const DRAG_SCROLL: Duration = Duration::from_millis(15);
+/// Of a moving picture.
+const SHORTEST_FRAME: Duration = Duration::from_millis(10);
 const SENDING: &str = "Sending the file…";
 const FAINT: f32 = 0.5;
 /// A damaged snapshot can claim to be longer than any real one; scrollback takes 10 MB by default.
@@ -62,6 +70,9 @@ pub struct View {
     stream: Stream,
     /// What the window shows: the last stream's, until the next one's snapshot is whole.
     grid: Option<Grid>,
+    gallery: Gallery,
+    /// Whether the next frame of a moving picture is awaited.
+    playing: bool,
     /// Whether what is shown is up to date.
     live: bool,
 
@@ -132,6 +143,8 @@ impl View {
                 received: Vec::new(),
             },
             grid: None,
+            gallery: Gallery::default(),
+            playing: false,
             live: false,
             keyboard: Keyboard::new()?,
             focus,
@@ -554,11 +567,39 @@ impl View {
         Ok(())
     }
 
+    /// Move pictures on, and draw again when the next one of them moves.
+    fn play(&mut self, cx: &mut Context<Self>) -> Result<()> {
+        let now = self.opened.elapsed();
+        let Some(grid) = &mut self.grid else {
+            return Ok(());
+        };
+        let Some(due) = grid.play(now)? else {
+            return Ok(());
+        };
+        if self.playing {
+            return Ok(());
+        }
+
+        self.playing = true;
+        let wait = due.saturating_sub(now).max(SHORTEST_FRAME);
+        cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(wait).await;
+            // Fails once the window is gone.
+            let _ = view.update(cx, |view, cx| {
+                view.playing = false;
+                cx.notify();
+            });
+        })
+        .detach();
+        Ok(())
+    }
+
     fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window) -> Result<()> {
         let (Some(grid), Some((_, metrics))) = (&mut self.grid, &self.metrics) else {
             return Ok(());
         };
-        let frame = grid.frame(focus(window))?;
+        let frame = grid.frame(focus(window))?.clone();
+        self.gallery.hang(&frame.pictures, grid, window)?;
         window.paint_quad(fill(bounds, hsla(frame.background)));
 
         let mut brush = Brush {
@@ -566,9 +607,11 @@ impl View {
             origin: self.origin,
             window,
         };
+        brush.pictures(&frame, Layer::BelowBackground, &self.gallery)?;
         for (y, row) in frame.rows.iter().enumerate() {
             brush.fills(y, row);
         }
+        brush.pictures(&frame, Layer::BelowText, &self.gallery)?;
         if let Some(cursor) = &frame.cursor {
             brush.cursor(cursor);
         }
@@ -580,7 +623,7 @@ impl View {
                 brush.word(y, word)?;
             }
         }
-        Ok(())
+        brush.pictures(&frame, Layer::AboveText, &self.gallery)
     }
 }
 
@@ -651,7 +694,10 @@ impl Render for View {
                 listen_to_mouse(&painted, bounds, window);
                 let drawn = match failed {
                     Some(err) => Err(err),
-                    None => painted.update(cx, |view, _| view.paint(bounds, window)),
+                    None => painted.update(cx, |view, cx| {
+                        view.play(cx)?;
+                        view.paint(bounds, window)
+                    }),
                 };
                 if let Err(err) = drawn {
                     eprintln!("rextile-term: drawing: {err:#}");
@@ -764,6 +810,49 @@ impl Brush<'_> {
             let bounds = self.cells(&filled.columns, y);
             self.window.paint_quad(fill(bounds, hsla(filled.color)));
         }
+    }
+
+    fn pictures(&mut self, frame: &Frame, layer: Layer, gallery: &Gallery) -> Result<()> {
+        for picture in &frame.pictures {
+            if picture.layer != layer {
+                continue;
+            }
+            if let Some(image) = gallery.image(picture) {
+                self.picture(picture, image)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn picture(&mut self, picture: &Picture, image: Arc<RenderImage>) -> Result<()> {
+        let scale = self.window.scale_factor();
+        let length = |pixels: u32| px(pixels as f32 / scale);
+        let cell = self.metrics.cell;
+        let (column, row) = picture.cell;
+        let (left, top) = picture.offset;
+        let place = Bounds::new(
+            self.origin
+                + point(
+                    cell.width * column as f32 + length(left),
+                    cell.height * row as f32 + length(top),
+                ),
+            size(length(picture.size.0), length(picture.size.1)),
+        );
+
+        // The whole image is drawn, cut to the piece: gpui would round a piece to whole pixels of
+        // the image, and pieces next to each other wouldn't meet.
+        let whole = image.size(0);
+        let across = place.size.width / picture.piece.0.max(1) as f32;
+        let down = place.size.height / picture.piece.1.max(1) as f32;
+        let start = point(across * picture.from.0 as f32, down * picture.from.1 as f32);
+        let bounds = Bounds::new(
+            place.origin - start,
+            size(across * whole.width.0 as f32, down * whole.height.0 as f32),
+        );
+        self.window
+            .with_content_mask(Some(ContentMask { bounds: place }), |window| {
+                window.paint_image(bounds, bounds, Corners::default(), image, 0, false)
+            })
     }
 
     fn cursor(&mut self, cursor: &Cursor) {

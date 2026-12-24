@@ -5,6 +5,7 @@ pub mod grid;
 pub mod input;
 pub mod keys;
 pub mod mouse;
+pub mod picture;
 pub mod queries;
 pub mod screen;
 pub mod title;

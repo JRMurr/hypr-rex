@@ -18,6 +18,7 @@ pub use ghostty_vt::{
 
 use crate::{
     mouse::{Motion, Mouse, Spot, Told},
+    picture::{self, Album, Picture, Pixels},
     screen::decode,
 };
 
@@ -134,6 +135,8 @@ pub struct Frame {
     pub background: RgbColor,
     pub rows: Vec<Row>,
     pub cursor: Option<Cursor>,
+    /// In the order to draw them.
+    pub pictures: Vec<Picture>,
 }
 
 /// What a program copied.
@@ -152,6 +155,7 @@ pub struct Grid {
     state: RenderState,
     rows: RowIterator,
     cells: CellIterator,
+    album: Album,
     /// As last drawn: rows that didn't change are kept.
     frame: Frame,
     /// The row that was drawn around the cursor.
@@ -174,6 +178,7 @@ impl Grid {
         terminal
             .set_default_fg_color(Some(theme.text))?
             .set_default_bg_color(Some(theme.background))?;
+        picture::allow(&mut terminal)?;
         let size = Size {
             columns: terminal.cols()?,
             rows: terminal.rows()?,
@@ -187,6 +192,7 @@ impl Grid {
             state: RenderState::new()?,
             rows: RowIterator::new()?,
             cells: CellIterator::new()?,
+            album: Album::new()?,
             frame: Frame::default(),
             split: None,
             focus: None,
@@ -266,6 +272,19 @@ impl Grid {
         Ok(Some(String::from_utf8(report[..len].to_vec())?))
     }
 
+    /// The pixels of one of the frame's pictures.
+    pub fn pixels(&self, picture: &Picture) -> Result<Option<Pixels>> {
+        picture::pixels(&self.terminal, picture)
+    }
+
+    /// Move animated pictures on to where they are at `time`, since any fixed moment. Gives when
+    /// they next change.
+    pub fn play(&mut self, time: Duration) -> Result<Option<Duration>> {
+        let now = u64::try_from(time.as_millis())?;
+        let due = self.terminal.tick_kitty_animations(now)?;
+        Ok(due.map(Duration::from_millis))
+    }
+
     pub fn frame(&mut self, focus: Focus) -> Result<&Frame> {
         let snapshot = self.state.update(&self.terminal)?;
         let colors = snapshot.colors()?;
@@ -308,6 +327,7 @@ impl Grid {
             }
             self.frame.rows[usize::from(y)] = painter.row;
         }
+        self.frame.pictures = self.album.pictures(&snapshot)?;
         snapshot.clean()?;
 
         self.split = split.map(|(row, _)| row);
@@ -471,7 +491,8 @@ impl<'a> Painter<'a> {
     ) -> Result<()> {
         let mut text = String::new();
         cell.graphemes_utf8(&mut text)?;
-        if text.is_empty() || text == " " || invisible {
+        let blank = text.is_empty() || text == " " || text.starts_with(picture::PLACEHOLDER);
+        if blank || invisible {
             self.open = false;
             return Ok(());
         }

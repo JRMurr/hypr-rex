@@ -9,6 +9,8 @@ clap.workspace = true
 # 0.3.0, but its drags to other apps only copy files: file managers would move them.
 gpui = { git = "https://github.com/JRMurr/gpui", rev = "ae7385ef033a10371e51e8db35e484c82bc2e9ba" }
 gpui_platform = { git = "https://github.com/JRMurr/gpui", rev = "ae7385ef033a10371e51e8db35e484c82bc2e9ba", default-features = false, features = ["wayland"] }
+# The one gpui draws pictures from.
+image = { version = "0.25", default-features = false }
 rex-client.workspace = true
 rextile-pane.workspace = true
 rextile-vt.workspace = true

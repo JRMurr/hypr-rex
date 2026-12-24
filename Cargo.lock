@@ -4756,6 +4756,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "hegeltest",
+ "image",
  "rex-client",
  "rex-fake",
  "rextile-pane",
@@ -4777,6 +4778,7 @@ dependencies = [
  "ghostty-vt",
  "ghostty-vt-sys",
  "hegeltest",
+ "png",
 ]
 
 [[package]]
