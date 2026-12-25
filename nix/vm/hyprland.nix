@@ -566,6 +566,84 @@ pkgs.testers.runNixOSTest {
           wait_panes(before)
           rextile("show mirrored")
 
+      with subtest("a pane zoomed in Rex fills its tab, and the other way round"):
+          rex_call("session.create", {"label": "zooms", "initial_windows": [{"layout": {
+              "split": {"direction": "horizontal", "before": SHELL, "after": SHELL},
+          }}]})
+          machine.wait_until_succeeds("as-user rextile ls | grep -q zooms", timeout=10 * PATIENCE)
+          here, there = tab("zooms")["blocks"]
+          ids = {"session_id": session_id("zooms")}
+
+          def zoomed_in_rex():
+              window = rex_call("session.view", ids)["windows"][0]
+              return window.get("zoomed_block_id") or window.get("tiled_zoomed_block_id")
+
+          def fills(block):
+              """Whether the block's window, alone, fills the tab; without one, whether none does."""
+              filling = [b for b in (here, there) if (c := client(b)) and c["fullscreen"] == 1]
+              if filling != ([block] if block else []):
+                  return False
+              # With the focus: keys go where the user looks.
+              return not block or client(block)["size"][0] > MONITOR_WIDTH * 0.9 and client(block)["focusHistoryID"] == 0
+
+          def agree(block, what):
+              wait_for(lambda: fills(block) and zoomed_in_rex() == block, what, 60)
+              # What follows changes nothing.
+              time.sleep(1)
+              assert fills(block) and zoomed_in_rex() == block, (what, zoomed_in_rex(), client(here), client(there))
+
+          # Before its windows open.
+          rex_call("session.zoom_block", ids | {"block_id": here, "zoom": True})
+          rextile("show zooms")
+          wait_for(lambda: client(here) and client(there), "both windows", 60)
+          agree(here, "a tab zoomed before it was shown")
+          machine.screenshot("zoomed")
+          rex_call("session.zoom_block", ids | {"block_id": there, "zoom": True})
+          agree(there, "Rex zooming the other")
+          rex_call("session.zoom_block", ids | {"block_id": there, "zoom": False})
+          agree(None, "Rex restoring it")
+
+          focus(here)
+          dispatch('hl.dsp.window.fullscreen({ mode = "maximized" })')
+          agree(here, "a maximize in Hyprland")
+          focus(there)
+          agree(None, "focus on the other pane")
+          rextile("zoom")
+          agree(there, "rextile zoom")
+          rextile("zoom")
+          agree(None, "rextile zoom again")
+
+          # While hidden.
+          rextile("hide zooms")
+          rex_call("session.zoom_block", ids | {"block_id": here, "zoom": True})
+          rextile("show zooms")
+          agree(here, "a tab zoomed while hidden")
+          rextile("hide zooms")
+          rextile("show zooms")
+          agree(here, "the zoomed tab shown again")
+
+          # A new pane takes the focus, in Rex too.
+          rextile("split right")
+          agree(None, "a split beside the zoomed pane")
+
+          area = [0.2, 0.2, 0.5, 0.5]
+          rex_call("session.float_block", ids | {"block_id": there, "bounds": area})
+          wait_for(lambda: floats_at(there, area), "the block to float")
+          rex_call("session.zoom_block", ids | {"block_id": there, "zoom": True})
+          agree(there, "a floating pane zoomed")
+          rex_call("session.zoom_block", ids | {"block_id": there, "zoom": False})
+          agree(None, "a floating pane restored")
+          assert floats_at(there, area), client(there)
+
+          # The user's own fullscreen is theirs.
+          focus(here)
+          dispatch('hl.dsp.window.fullscreen({ mode = "fullscreen" })')
+          time.sleep(1)
+          assert client(here)["fullscreen"] == 2 and not zoomed_in_rex(), client(here)
+          dispatch('hl.dsp.window.fullscreen({ mode = "fullscreen" })')
+          rextile("kill zooms")
+          rextile("show mirrored")
+
       with subtest("a resize in Rex moves the border in Hyprland"):
           rex_call("session.resize_pane", {
               "session_id": session_id("mirrored"), "direction": "horizontal",

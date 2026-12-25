@@ -17,7 +17,7 @@ use tokio::net::unix::OwnedReadHalf;
 
 use self::layout::Told;
 use crate::model::{Area, Tree};
-use crate::wm::{self, Event, Manner, Placed, Wm, answers, dial, newest};
+use crate::wm::{self, Event, Manner, Placed, Wm, Zoom, answers, dial, newest};
 
 /// Holds a directory for each instance.
 const INSTANCES: &str = "hypr";
@@ -47,6 +47,8 @@ struct Client {
     workspace: WorkspaceRef,
     at: [i64; 2],
     size: [i64; 2],
+    /// One of Hyprland's modes, such as [`MAXIMIZED`].
+    fullscreen: u8,
 }
 
 #[derive(Debug, Deserialize)]
@@ -268,6 +270,14 @@ impl Wm for Hypr {
         Ok(())
     }
 
+    fn zooms(&self) -> bool {
+        true
+    }
+
+    async fn zoom(&self, address: &str, zoom: Zoom) -> Result<()> {
+        self.dispatch(&maximize(address, zoom)).await
+    }
+
     async fn give_focus(&self, address: &str) -> Result<()> {
         self.dispatch(&focus(address)).await
     }
@@ -307,6 +317,10 @@ impl Wm for Hypr {
             class: client.class,
             hidden: special_name(&client.workspace.name),
             pid: client.pid,
+            zoom: match client.fullscreen {
+                MAXIMIZED => Zoom::In,
+                _ => Zoom::Out,
+            },
         });
         Ok(placed.collect())
     }
@@ -396,6 +410,7 @@ fn parse(line: &str) -> Event {
             Some(Told::Moved(address)) => Event::WindowMoved { address },
             None => layout::parse(args).map_or(Event::Other, Event::Arranged),
         },
+        "fullscreen" => Event::Zoomed,
         "configreloaded" => Event::ConfigReloaded,
         _ => Event::Other,
     }
@@ -429,6 +444,8 @@ fn exec(command: &str) -> String {
 }
 
 const FLOATS: &str = "float = true";
+/// Fills what bars leave of the screen.
+const MAXIMIZED: u8 = 1;
 
 /// Lua that has the window of `class` open in `workspace`.
 fn place(class: &str, workspace: &str, manner: Manner) -> String {
@@ -499,6 +516,17 @@ fn float(address: &str, rect: Rect) -> [String; 3] {
 fn raise(address: &str) -> String {
     format!(
         "hl.dsp.window.alter_zorder({{ mode = \"top\", window = {} }})",
+        window(address)
+    )
+}
+
+fn maximize(address: &str, zoom: Zoom) -> String {
+    let action = match zoom {
+        Zoom::In => "set",
+        Zoom::Out => "unset",
+    };
+    format!(
+        "hl.dsp.window.fullscreen({{ mode = \"maximized\", action = \"{action}\", window = {} }})",
         window(address)
     )
 }
@@ -598,6 +626,7 @@ mod tests {
         assert_eq!(parse("custom>>rextile>>float firefox"), Event::Other);
         assert_eq!(parse("custom>>rextile>>pong B,C"), Event::Other);
         assert_eq!(parse("configreloaded>>"), Event::ConfigReloaded);
+        assert_eq!(parse("fullscreen>>1"), Event::Zoomed);
     }
 
     #[test]

@@ -189,6 +189,7 @@ impl Daemon {
             Request::Close => self.close().await,
             Request::UndoClose => self.undo_close().await,
             Request::Float => self.toggle_float().await,
+            Request::Zoom => self.toggle_zoom().await,
             Request::Minimize => self.minimize().await,
             Request::Restore => self.restore().await,
             Request::Resized => {

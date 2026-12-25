@@ -49,6 +49,11 @@ function M.float()
     return hl.dsp.exec_cmd(M.bin .. " float")
 end
 
+-- Have the focused pane fill its tab, or put it back.
+function M.zoom()
+    return hl.dsp.exec_cmd(M.bin .. " zoom")
+end
+
 -- Hide the focused floating pane; its program runs on.
 function M.minimize()
     return hl.dsp.exec_cmd(M.bin .. " minimize")

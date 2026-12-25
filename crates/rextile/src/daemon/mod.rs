@@ -19,6 +19,7 @@ pub mod rig;
 mod serve;
 mod sessions;
 mod state;
+mod zoom;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -97,6 +98,9 @@ struct Daemon {
     /// The tree the window manager was last given for each tab, by workspace; `None` where it
     /// had nothing to lay out.
     pushed: BTreeMap<String, Option<Tree>>,
+    /// The block that Rex and the window manager last agreed fills each tab on screen, by
+    /// workspace. A tab with windows yet to open is left out.
+    zooms: BTreeMap<String, Option<String>>,
 }
 
 /// Run against the Rex server at `endpoint`, and the hosts in its `hosts.list`.
@@ -156,6 +160,7 @@ async fn run_in(
         last,
         closed: Vec::new(),
         pushed: BTreeMap::new(),
+        zooms: BTreeMap::new(),
         held: None,
     };
     daemon.install().await?;
@@ -489,6 +494,7 @@ impl Daemon {
                     return Ok(());
                 }
             }
+            Event::Zoomed => self.zoomed().await?,
             Event::ConfigReloaded => self.install().await?,
             Event::TabShown(name) => {
                 self.look().await?;
@@ -560,6 +566,8 @@ impl Daemon {
                 eprintln!("rextile: {err:#}");
             }
         }
+        // Last, so that it knows which windows are yet to open.
+        self.zoom().await;
         Ok(())
     }
 

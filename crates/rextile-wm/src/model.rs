@@ -56,6 +56,8 @@ pub struct Window {
     pub floats: Vec<Float>,
     /// The terminal blocks that run on without a window, from back to front.
     pub minimized: Vec<Float>,
+    /// The block that fills the tab, in front of the others.
+    pub zoomed: Option<String>,
 }
 
 /// A block over a tab's layout.
@@ -334,6 +336,9 @@ impl Session {
                         false => floats.extend(shown),
                     }
                 }
+                let zoomed = window.zoomed_block_id.as_ref();
+                let zoomed = zoomed.or(window.tiled_zoomed_block_id.as_ref());
+                let zoomed = zoomed.filter(|block| blocks.contains(block)).cloned();
                 Window {
                     id: window.window_id.clone(),
                     label: window.label.clone(),
@@ -341,6 +346,7 @@ impl Session {
                     tree,
                     floats,
                     minimized,
+                    zoomed,
                 }
             })
             .collect::<Vec<Window>>();
@@ -483,6 +489,12 @@ pub struct ViewWindow {
     pub label: String,
     #[serde(default)]
     pub layers: Vec<Layer>,
+    /// The focused block, if zoomed.
+    #[serde(default)]
+    pub zoomed_block_id: Option<String>,
+    /// The zoomed block of the tiled layer, focused or not.
+    #[serde(default)]
+    pub tiled_zoomed_block_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

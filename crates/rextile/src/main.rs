@@ -108,6 +108,8 @@ enum Command {
     UndoClose,
     /// Float the focused pane over its tab, or put it back in the layout if it floats.
     Float,
+    /// Have the focused pane fill its tab, or put it back. On Hyprland only.
+    Zoom,
     /// Hide the focused floating pane. Its program runs on until `restore` brings it back.
     Minimize,
     /// Bring back the pane minimized last in the focused tab, or in the one shown last.
@@ -202,6 +204,7 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Close => Request::Close,
         Command::UndoClose => Request::UndoClose,
         Command::Float => Request::Float,
+        Command::Zoom => Request::Zoom,
         Command::Minimize => Request::Minimize,
         Command::Restore => Request::Restore,
         Command::Ports { json } => return print_ports(ipc::send(&Request::Ports).await?, json),

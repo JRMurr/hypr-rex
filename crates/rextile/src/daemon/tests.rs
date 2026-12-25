@@ -5,7 +5,8 @@ use crate::model::{
     workspace,
 };
 use crate::testing::{Answer, PATIENCE, eventually, fake_rex, scratch, view};
-use crate::wm::{Event, Rearranged, Wm};
+use crate::wm::{Event, Rearranged, Wm, Zoom};
+use hegel::generators as gs;
 use rextile_pane::ipc::{MoveTab, NewSession, Rename, RunAction, open};
 use rextile_pane::ipc::{Request, send};
 use serde_json::{Value, json};
@@ -1107,4 +1108,177 @@ async fn a_dragged_float_goes_to_rex() {
         .await;
         assert_eq!(methods(), ["session.resize_layer"]);
     }
+}
+
+/// Which block of the tab a fake Rex has zoomed.
+type Zoomed = Arc<Mutex<Option<String>>>;
+
+/// A daemon that shows a tab of three blocks. A rename of the session to a block's ID has another
+/// client of Rex zoom it, and one to anything else restore it.
+async fn zooming(name: &str, refusal: Option<&'static str>) -> (Rig, Zoomed) {
+    let zoomed = Zoomed::default();
+    let rexs = zoomed.clone();
+    let revision = Mutex::new(1);
+    let rig = Rig::start(name, move |method, payload| {
+        let mut zoomed = rexs.lock().unwrap();
+        let mut revision = revision.lock().unwrap();
+        match method {
+            "session.view" => {
+                let mut view = view(SESSION, TAB, &[BLOCK, FLOATED, OVER]);
+                view["revision"] = json!(*revision);
+                view["windows"][0]["tiled_zoomed_block_id"] = json!(*zoomed);
+                return Answer::Ok(view);
+            }
+            "session.zoom_block" => {
+                if let Some(code) = refusal {
+                    return Answer::Refuse(code);
+                }
+                let block = payload["block_id"].as_str().map(str::to_string);
+                if payload["zoom"] == true {
+                    *zoomed = block;
+                } else if *zoomed == block {
+                    *zoomed = None;
+                }
+            }
+            "session.set_label" => {
+                let label = payload["label"].as_str().unwrap();
+                *zoomed = label.starts_with("block:").then(|| label.to_string());
+            }
+            _ => return one_session(method, payload),
+        }
+        *revision += 1;
+        Answer::Ok(json!({}))
+    })
+    .await;
+    rig.until(|listing| listing.contains(SESSION)).await;
+    (rig, zoomed)
+}
+
+async fn zoom_elsewhere(block: Option<&str>) {
+    let rename = Rename {
+        target: SESSION.into(),
+        label: block.unwrap_or("none").into(),
+    };
+    send(&Request::Rename(rename)).await.unwrap();
+}
+
+/// Wait until both the windows and Rex have `block` fill the tab, or none.
+async fn fills(rig: &Rig, rexs: &Zoomed, block: Option<&str>) {
+    let (tab, class) = (workspace(SESSION, TAB), block.map(block_class));
+    eventually(&format!("{block:?} to fill the tab"), || {
+        rig.wm.filling(&tab) == class && rexs.lock().unwrap().as_deref() == block
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn zoom_zooms_the_focused_pane_and_restores_it() {
+    let (rig, rexs) = zooming("zoom-key", None).await;
+    send(&Request::Show(TAB.into())).await.unwrap();
+    assert!(send(&Request::Zoom).await.is_err(), "nothing is focused");
+
+    rig.wm.focus(Some(&block_class(FLOATED)));
+    send(&Request::Zoom).await.unwrap();
+    fills(&rig, &rexs, Some(FLOATED)).await;
+    send(&Request::Zoom).await.unwrap();
+    fills(&rig, &rexs, None).await;
+}
+
+/// Windows that open beside a zoomed one take the focus, and with it the zoom: that is no wish of
+/// the user's.
+#[tokio::test]
+async fn a_tab_zoomed_before_it_opens_stays_so() {
+    let (rig, rexs) = zooming("zoom-open", None).await;
+    zoom_elsewhere(Some(BLOCK)).await;
+    send(&Request::Show(TAB.into())).await.unwrap();
+    fills(&rig, &rexs, Some(BLOCK)).await;
+
+    // It gets another window, zoomed too.
+    rig.wm.quit(&block_class(BLOCK)).await;
+    eventually("another window", || rig.wm.spawns(&block_class(BLOCK)) == 2).await;
+    fills(&rig, &rexs, Some(BLOCK)).await;
+}
+
+/// The pane that fills the tab has the focus, if the tab has.
+#[tokio::test]
+async fn a_tab_zoomed_while_hidden_shows_zoomed() {
+    let (rig, rexs) = zooming("zoom-hidden", None).await;
+    send(&Request::Show(TAB.into())).await.unwrap();
+    rig.wm.focus(Some(&block_class(BLOCK)));
+    send(&Request::Hide(TAB.into())).await.unwrap();
+    zoom_elsewhere(Some(OVER)).await;
+
+    send(&Request::Show(TAB.into())).await.unwrap();
+    fills(&rig, &rexs, Some(OVER)).await;
+    assert_eq!(rig.wm.focused_class(), Some(block_class(OVER)));
+
+    rig.wm.focus(Some("firefox"));
+    zoom_elsewhere(Some(BLOCK)).await;
+    fills(&rig, &rexs, Some(BLOCK)).await;
+    assert_eq!(rig.wm.focused_class().as_deref(), Some("firefox"));
+}
+
+#[tokio::test]
+async fn a_zoom_that_rex_refuses_is_undone() {
+    let (rig, rexs) = zooming("zoom-refused", Some("conflict")).await;
+    send(&Request::Show(TAB.into())).await.unwrap();
+    fills(&rig, &rexs, None).await;
+
+    rig.wm.zoom_by_hand(BLOCK, Zoom::In);
+    fills(&rig, &rexs, None).await;
+}
+
+/// Who zooms or restores what.
+#[derive(Clone, Debug)]
+enum Zooming {
+    Elsewhere(Option<&'static str>),
+    ByHand(&'static str, Zoom),
+    /// The tab is hidden and shown again.
+    Reshown,
+}
+
+/// Whoever zooms or restores a pane, the other side follows.
+#[hegel::test(test_cases = 15)]
+fn windows_and_rex_agree_on_the_zoom(tc: hegel::TestCase) {
+    let blocks = || gs::sampled_from(vec![BLOCK, FLOATED, OVER]);
+    let mut steps = Vec::new();
+    for _ in 0..tc.draw(gs::integers::<usize>().min_value(1).max_value(6)) {
+        let block = tc.draw(blocks());
+        steps.push(match tc.draw(gs::integers::<u8>().max_value(4)) {
+            0 => Zooming::Elsewhere(None),
+            1 => Zooming::Elsewhere(Some(block)),
+            2 => Zooming::ByHand(block, Zoom::In),
+            3 => Zooming::ByHand(block, Zoom::Out),
+            _ => Zooming::Reshown,
+        });
+    }
+
+    let mut runtime = tokio::runtime::Builder::new_current_thread();
+    let runtime = runtime.enable_all().build().unwrap();
+    runtime.block_on(async {
+        let (rig, rexs) = zooming("zoom-any", None).await;
+        send(&Request::Show(TAB.into())).await.unwrap();
+        fills(&rig, &rexs, None).await;
+
+        let mut wanted = None;
+        for step in steps {
+            wanted = match step {
+                Zooming::Elsewhere(block) => {
+                    zoom_elsewhere(block).await;
+                    block
+                }
+                Zooming::ByHand(block, zoom) => {
+                    rig.wm.zoom_by_hand(block, zoom);
+                    (zoom == Zoom::In).then_some(block)
+                }
+                Zooming::Reshown => {
+                    send(&Request::Hide(TAB.into())).await.unwrap();
+                    send(&Request::Show(TAB.into())).await.unwrap();
+                    wanted
+                }
+            };
+            fills(&rig, &rexs, wanted).await;
+        }
+        rig.daemon.abort();
+    });
 }

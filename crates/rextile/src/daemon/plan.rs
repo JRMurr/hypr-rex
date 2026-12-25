@@ -140,6 +140,7 @@ mod tests {
 
     use super::*;
     use crate::model::{Float, SHELF, Window, block_class};
+    use crate::wm::Zoom;
 
     const SESSION: &str = "session:00000000-0000-0000-0000-00000000000a";
     const TAB_1: &str = "window:00000000-0000-0000-0000-000000000001";
@@ -159,6 +160,7 @@ mod tests {
                 tree: None,
                 floats: vec![],
                 minimized: vec![],
+                zoomed: None,
             })
             .collect();
         Session {
@@ -184,6 +186,7 @@ mod tests {
             class: class.into(),
             hidden: hidden.map(str::to_string),
             pid: 0,
+            zoom: Zoom::Out,
         }
     }
 

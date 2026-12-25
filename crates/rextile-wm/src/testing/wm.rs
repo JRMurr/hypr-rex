@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::model::{Area, Tree, block_class};
-use crate::wm::{Event, Events, Manner, Placed, Rearranged, Wm};
+use crate::wm::{Event, Events, Manner, Placed, Rearranged, Wm, Zoom};
 
 /// Where a floating window ends up once it goes to another workspace.
 const ASTRAY: [f64; 4] = [0.9, 0.9, 1.0, 1.0];
@@ -51,6 +51,27 @@ struct State {
 impl State {
     fn tell(&mut self, event: Event) {
         self.listeners.retain(|l| l.send(event.clone()).is_ok());
+    }
+
+    /// What Hyprland does when another window of the tab gets the focus.
+    fn end_zoom(&mut self, tab: &str) {
+        let mut windows = self.windows.iter_mut();
+        let filling = windows.find(|w| w.zoom == Zoom::In && w.hidden.as_deref() == Some(tab));
+        if let Some(window) = filling {
+            window.zoom = Zoom::Out;
+            self.tell(Event::Zoomed);
+        }
+    }
+
+    /// One window at most fills a tab.
+    fn zoom(&mut self, address: &str, zoom: Zoom) -> Result<()> {
+        let tab = self.window(address)?.hidden.clone();
+        for window in self.windows.iter_mut().filter(|w| w.hidden == tab) {
+            window.zoom = Zoom::Out;
+        }
+        self.window(address)?.zoom = zoom;
+        self.tell(Event::Zoomed);
+        Ok(())
     }
 
     fn window(&mut self, address: &str) -> Result<&mut Placed> {
@@ -140,6 +161,27 @@ impl FakeWm {
         state.tell(Event::FloatDropped {
             block: block.into(),
         });
+    }
+
+    /// The user has the window of `block` fill its tab, or puts it back.
+    pub fn zoom_by_hand(&self, block: &str, zoom: Zoom) {
+        let mut state = self.state();
+        let class = block_class(block);
+        let mut windows = state.windows.iter();
+        let window = windows.find(|w| w.class == class).expect("it is open");
+        let address = window.address.clone();
+        state.zoom(&address, zoom).expect("it is open");
+    }
+
+    /// The class of the window that fills a tab.
+    pub fn filling(&self, tab: &str) -> Option<String> {
+        let state = self.state();
+        let mut within = state
+            .windows
+            .iter()
+            .filter(|w| w.hidden.as_deref() == Some(tab));
+        let filling = within.find(|w| w.zoom == Zoom::In)?;
+        Some(filling.class.clone())
     }
 
     /// The user holds the window of `block` over `tab`, or over a plain workspace.
@@ -232,11 +274,14 @@ impl Wm for FakeWm {
         state.opened += 1;
         state.spawned.push(class.into());
         let address = state.opened.to_string();
+        // It takes the focus.
+        state.end_zoom(tab);
         state.windows.push(Placed {
             address: address.clone(),
             class: class.into(),
             hidden: Some(tab.into()),
             pid: NOBODY,
+            zoom: Zoom::Out,
         });
         state.tell(Event::WindowOpened {
             address,
@@ -278,6 +323,14 @@ impl Wm for FakeWm {
         Ok(())
     }
 
+    fn zooms(&self) -> bool {
+        true
+    }
+
+    async fn zoom(&self, address: &str, zoom: Zoom) -> Result<()> {
+        self.state().zoom(address, zoom)
+    }
+
     async fn give_focus(&self, address: &str) -> Result<()> {
         let mut state = self.state();
         state.focused = Some(state.window(address)?.class.clone());
@@ -296,6 +349,7 @@ impl Wm for FakeWm {
             class: class.into(),
             hidden,
             pid: NOBODY,
+            zoom: Zoom::Out,
         });
         state.tell(Event::WindowOpened {
             address,
@@ -306,6 +360,10 @@ impl Wm for FakeWm {
 
     async fn show(&self, tab: &str) -> Result<()> {
         let mut state = self.state();
+        // As Hyprland does: the window used last gets the focus, and it tells of that first.
+        if state.shown.as_deref() != Some(tab) {
+            state.end_zoom(tab);
+        }
         state.shown = Some(tab.into());
         state.tell(Event::TabShown(Some(tab.into())));
         Ok(())

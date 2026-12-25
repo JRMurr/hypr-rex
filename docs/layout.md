@@ -26,6 +26,10 @@ what the mouse does too.
 
 ## Hyprland
 
+A pane zoomed in Rex (`session.zoom_block`) is maximized here, and one you maximize is zoomed in
+Rex. `rextile zoom` does both. Focusing another pane of the tab ends it. Fullscreen, which covers
+the bar too, stays yours: Rex isn't told.
+
 The daemon loads a Lua layout into Hyprland (0.57, Lua config) and gives it each tab's split
 tree; windows go where Rex puts their blocks. Changes made in Hyprland go to Rex, which sends the
 new tree back:
@@ -49,5 +53,6 @@ Tried with sway 1.12. The daemon nests and sizes a tab's containers as Rex split
 splits too. A few limits:
 
 - Sway makes no pane smaller than 100x60 px by command, so narrower Rex splits show wider.
+- Sway can't maximize a window, so Rex's zoom does nothing.
 - Tabbed and stacked containers stay in sway: Rex has none. The next change in Rex undoes them.
 - `swaymsg swap` from a script, not a bind, goes unseen if both panes have the same size.

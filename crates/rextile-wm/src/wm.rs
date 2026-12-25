@@ -29,6 +29,7 @@ pub struct Placed {
     pub hidden: Option<String>,
     /// The process that opened it, which may have others.
     pub pid: i32,
+    pub zoom: Zoom,
 }
 
 /// How a window sits in its tab.
@@ -36,6 +37,13 @@ pub struct Placed {
 pub enum Manner {
     Tiled,
     Floating,
+}
+
+/// Whether a window fills its tab, over the tab's layout.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Zoom {
+    In,
+    Out,
 }
 
 /// A tab whose windows the user laid out anew.
@@ -82,6 +90,8 @@ pub enum Event {
     FloatDropped {
         block: String,
     },
+    /// A window was zoomed or restored, by the user or by [`Wm::zoom`].
+    Zoomed,
     /// A key or button binding ran: it may have changed what no other event tells.
     BindingRan,
     /// The config was read again, which drops what [`Wm::install`] loaded.
@@ -141,6 +151,16 @@ pub trait Wm: Send + Sync {
 
     /// Put floating windows of a tab over one another, from back to front.
     async fn stack(&self, tab: &str, addresses: &[String]) -> Result<()>;
+
+    /// Whether it can [`Self::zoom`]. One that can tells [`Event::Zoomed`].
+    fn zooms(&self) -> bool {
+        false
+    }
+
+    /// Have a window fill its tab, in place of any other, or put it back.
+    async fn zoom(&self, _address: &str, _zoom: Zoom) -> Result<()> {
+        Ok(())
+    }
 
     /// Focus a window of a tab, which this shows.
     async fn give_focus(&self, address: &str) -> Result<()>;

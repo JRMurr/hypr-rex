@@ -124,6 +124,7 @@ hl.bind("SUPER + SHIFT + Q", rex.either(rex.close(), hl.dsp.window.close()))
 hl.bind("SUPER + SHIFT + B", rex.back())
 hl.bind("SUPER + SHIFT + Z", rex.undo_close())
 hl.bind("SUPER + F", rex.either(rex.float(), hl.dsp.window.float({ action = "toggle" })))
+hl.bind("SUPER + Z", rex.either(rex.zoom(), hl.dsp.window.fullscreen({ mode = "maximized" })))
 hl.bind("SUPER + M", rex.minimize())
 hl.bind("SUPER + SHIFT + M", rex.restore())
 hl.bind("SUPER + R", hl.dsp.exec_cmd("rextile menu"))
@@ -204,6 +205,7 @@ If nothing opens, run `rextile daemon` in a terminal to see its errors, or
 | `rextile back` | Returns the focused pane to its tab, if its window was moved elsewhere, and shows the tab |
 | `rextile undo-close` | Brings back the pane `rextile close` closed last, up to 5 minutes later |
 | `rextile float` | Floats the focused pane over its tab, or puts it back in the layout |
+| `rextile zoom` | Has the focused pane fill its tab, or puts it back; on Hyprland only |
 | `rextile minimize` | Hides the focused floating pane; its program runs on |
 | `rextile restore` | Brings back the pane minimized last in the focused tab, or in the one shown last |
 | `rextile run <action> [--host H]` | Runs an action that Rex's config defines with `rex.action`, on the focused pane if there is one |

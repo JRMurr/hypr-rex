@@ -66,6 +66,8 @@ pub enum Request {
     UndoClose,
     /// Float the focused window's block, or tile it if it floats.
     Float,
+    /// Have the focused window's block fill its tab, or put it back.
+    Zoom,
     /// Minimize the floating layer that holds the focused window's block.
     Minimize,
     /// Bring back the layer minimized last in the focused tab, else in the last shown one.

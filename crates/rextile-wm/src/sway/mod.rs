@@ -20,7 +20,7 @@ use tokio::io::AsyncRead;
 use tokio::net::UnixStream;
 
 use crate::model::{Area, Tree, is_workspace};
-use crate::wm::{self, Event, Manner, Placed, Rearranged, Wm, answers, dial, newest};
+use crate::wm::{self, Event, Manner, Placed, Rearranged, Wm, Zoom, answers, dial, newest};
 use layout::{Held, Size};
 use wire::{Kind, Reader};
 
@@ -552,6 +552,7 @@ impl Node {
                 class: self.class().unwrap_or_default().into(),
                 hidden: workspace.filter(|w| is_workspace(w)).map(str::to_string),
                 pid,
+                zoom: Zoom::Out,
             });
         }
         for child in self.children() {
